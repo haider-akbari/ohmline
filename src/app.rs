@@ -105,6 +105,14 @@ pub(crate) enum BottomTab {
     Results,
 }
 
+/// What the last click in a project tree picked; the Preview window shows it (as in the original).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TreePick {
+    Sheet(Id),
+    Device(Id),
+    Gate(Id),
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum LibSel {
     Comp(String, u32),
@@ -226,6 +234,10 @@ pub struct App {
     pub(crate) new_sheet: Option<NewSheetDraft>,
     /// symbols marked in the device tree (Ctrl/Shift+click) for "Place One-by-One"
     pub(crate) dev_tree_sel: Vec<Id>,
+    /// last item clicked in the Sheets/Devices tree, shown in the Preview window
+    pub(crate) tree_pick: Option<TreePick>,
+    /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
+    pub(crate) props_base: Option<(Props, Project)>,
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
@@ -363,6 +375,8 @@ impl App {
             devtable_filter: Default::default(),
             new_sheet: None,
             dev_tree_sel: vec![],
+            tree_pick: None,
+            props_base: None,
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
@@ -1150,8 +1164,48 @@ fn setup_style(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
         s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(15.0));
         s.visuals.panel_fill = PANEL_BG;
-        s.visuals.window_fill = Color32::from_rgb(248, 248, 248);
-        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 214, 214));
+        s.visuals.window_fill = crate::dialog::DLG_BG;
+        // controls finished like the reference's Windows 11 common controls: white fields and
+        // buttons with a thin grey border and small rounding, light-blue hover, blue focus,
+        // no "growing" on hover, flat menus and popups with a soft shadow
+        let w = &mut s.visuals.widgets;
+        let r = egui::CornerRadius::same(3);
+        w.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 214, 214));
+        w.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(20, 20, 20));
+        w.noninteractive.corner_radius = r;
+        w.inactive.weak_bg_fill = Color32::from_rgb(253, 253, 253);
+        w.inactive.bg_fill = Color32::WHITE;
+        w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(196, 196, 196));
+        w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(20, 20, 20));
+        w.inactive.corner_radius = r;
+        w.inactive.expansion = 0.0;
+        w.hovered.weak_bg_fill = Color32::from_rgb(229, 241, 251);
+        w.hovered.bg_fill = Color32::from_rgb(229, 241, 251);
+        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0, 120, 215));
+        w.hovered.fg_stroke = Stroke::new(1.0, Color32::BLACK);
+        w.hovered.corner_radius = r;
+        w.hovered.expansion = 0.0;
+        w.active.weak_bg_fill = Color32::from_rgb(204, 228, 247);
+        w.active.bg_fill = Color32::from_rgb(204, 228, 247);
+        w.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0, 84, 153));
+        w.active.fg_stroke = Stroke::new(1.0, Color32::BLACK);
+        w.active.corner_radius = r;
+        w.active.expansion = 0.0;
+        w.open.weak_bg_fill = Color32::from_rgb(229, 241, 251);
+        w.open.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0, 120, 215));
+        w.open.corner_radius = r;
+        w.open.expansion = 0.0;
+        s.visuals.extreme_bg_color = Color32::WHITE;
+        s.visuals.text_edit_bg_color = Some(Color32::WHITE);
+        s.visuals.selection.bg_fill = Color32::from_rgb(204, 228, 247);
+        s.visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0, 95, 184));
+        s.visuals.window_corner_radius = egui::CornerRadius::same(8);
+        s.visuals.window_stroke = Stroke::new(1.0, crate::dialog::DLG_BORDER);
+        s.visuals.menu_corner_radius = egui::CornerRadius::same(4);
+        s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(45) };
+        s.visuals.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(60) };
+        s.visuals.striped = true;
+        s.visuals.faint_bg_color = Color32::from_rgb(246, 246, 246);
     });
 }
 

@@ -45,6 +45,8 @@ enum SheetCmd {
 }
 
 enum DevCmd {
+    /// select a device or symbol in the tree (the Preview shows it), no jump
+    Pick(TreePick),
     Goto(Id),
     Place(Id),
     OneByOne,
@@ -175,9 +177,8 @@ fn header(ui: &mut egui::Ui, cols: &[&str]) {
 
 fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
     let id = ui.make_persistent_id(("ptree", key));
-    // folders start open; devices, strips and symbols start collapsed (as in the reference)
-    let default = !(key.starts_with("dev") || key.starts_with("sym") || key.starts_with("strip"));
-    let open = ui.data_mut(|d| *d.get_temp_mut_or(id, default));
+    // everything below the project starts collapsed, as the original opens a project
+    let open = ui.data_mut(|d| *d.get_temp_mut_or(id, false));
     (id, open)
 }
 
@@ -609,11 +610,19 @@ impl App {
                         }
                         item(ui, "Insert File...", "", false);
                         ui.separator();
-                        if item(ui, "Open", "", true) {
-                            cmd = Some(SheetCmd::Open(id));
+                        // an open sheet offers Close, a closed one Open (as in the original);
+                        // Ohmline always shows one sheet, so the open one cannot be closed
+                        if id == self.cur_sheet {
+                            item(ui, "Open Referenced Sheets Read-Only", "", false);
+                            ui.separator();
+                            ui.add_enabled(false, egui::Button::new("Close")).on_disabled_hover_text("Ohmline always keeps one sheet open – open another sheet instead");
+                        } else {
+                            if item(ui, "Open", "", true) {
+                                cmd = Some(SheetCmd::Open(id));
+                            }
+                            item(ui, "Open read only", "", false);
+                            item(ui, "Open Referenced Sheets Read-Only", "", false);
                         }
-                        item(ui, "Open read only", "", false);
-                        item(ui, "Open Referenced Sheets Read-Only", "", false);
                         ui.separator();
                         item(ui, "Export Drawing...", "", false);
                         item(ui, "Export DXF/DWG...", "", false);
@@ -648,6 +657,9 @@ impl App {
                         if item(ui, "Sheet Properties...", "", true) {
                             cmd = Some(if n_sel > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
                         }
+                        if item(ui, "Device Table...", "", true) {
+                            cmd = Some(SheetCmd::DeviceTable);
+                        }
                         ui.separator();
                         item(ui, "Tree Control Properties...", "", false);
                         item(ui, "Search Configuration...", "", false);
@@ -672,6 +684,9 @@ impl App {
             self.goto_sheet(id);
         }
         if let Some(id) = clicked {
+            // the Preview window shows the clicked sheet
+            self.tree_pick = Some(TreePick::Sheet(id));
+            self.lib_sel = None;
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             if ctrl {
                 if !self.sheet_sel.remove(&id) {
@@ -846,13 +861,15 @@ impl App {
         let Some(comp) = self.project.device_comp(dev) else { return };
         let gates: Vec<GateInst> = self.project.device_gates(id).into_iter().cloned().collect();
         let (key, open) = open_state(ui, &format!("dev{id}"));
-        let sel_here = matches!(self.sel, Some(Sel::Gate(g)) if gates.iter().any(|x| x.id == g));
+        let sel_here = self.tree_pick == Some(TreePick::Device(id));
         let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here).on_hover_text(format!("{}  {}", comp.part_number, comp.description));
-        if r.clicked() {
+        // as in the original: the +/- box or a double-click opens/closes the device, a click on
+        // the name selects it (the Preview window shows its symbol)
+        let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        if r.double_clicked() || (r.clicked() && exp_hit) {
             ui.data_mut(|d| d.insert_temp(key, !open));
-        }
-        if r.double_clicked() {
-            *cmd = Some(DevCmd::Props(id));
+        } else if r.clicked() {
+            *cmd = Some(DevCmd::Pick(TreePick::Device(id)));
         }
         self.device_menu(&r, id, &gates, cmd);
         if !open {
@@ -874,11 +891,17 @@ impl App {
         let (key, open) = open_state(ui, &format!("sym{}", g.id));
         let selected = self.sel == Some(Sel::Gate(g.id)) || self.dev_tree_sel.contains(&g.id);
         let r = row(ui, ind, Some(open), if g.sheet.is_some() { Icon::SymPlaced } else { Icon::SymOpen }, &text, &place, "", selected);
-        let hint = if g.sheet.is_some() { "placed (blue) – click to jump, double-click for properties" } else { "not placed (yellow) – click or drag onto the sheet to place" };
+        let hint = if g.sheet.is_some() { "placed (blue) – double-click to jump to it on its sheet" } else { "not placed (yellow) – drag onto the sheet, or double-click, to place" };
         let r = r.on_hover_text(hint);
-        // expander toggles pins; the row selects / jumps / places
+        // as in the original: the +/- box toggles the pins, a click selects (Preview shows it),
+        // a double-click jumps to the placed symbol (zoomed in, highlighted) or places it
         let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
-        if r.clicked() {
+        if r.double_clicked() && !exp_hit {
+            *cmd = Some(match g.sheet {
+                Some(_) => DevCmd::Goto(g.id),
+                None => DevCmd::Place(g.id),
+            });
+        } else if r.clicked() {
             let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             if exp_hit {
                 ui.data_mut(|d| d.insert_temp(key, !open));
@@ -886,17 +909,11 @@ impl App {
                 // collect several symbols for "Place One-by-One"
                 *cmd = Some(DevCmd::Place(u64::MAX - g.id));
             } else {
-                match g.sheet {
-                    Some(_) => *cmd = Some(DevCmd::Goto(g.id)),
-                    None => *cmd = Some(DevCmd::Place(g.id)),
-                }
+                *cmd = Some(DevCmd::Pick(TreePick::Gate(g.id)));
             }
         }
         if r.drag_started() && g.sheet.is_none() {
             *cmd = Some(DevCmd::Place(g.id));
-        }
-        if r.double_clicked() {
-            *cmd = Some(DevCmd::Props(dev.id));
         }
         let n_open = self.dev_tree_sel.iter().filter(|x| self.project.gates.get(x).map(|g| g.sheet.is_none()).unwrap_or(false)).count();
         r.context_menu(|ui| {
@@ -941,6 +958,8 @@ impl App {
     /// Device menu in the Devices tree (observed in the original).
     fn device_menu(&self, r: &egui::Response, id: Id, gates: &[GateInst], cmd: &mut Option<DevCmd>) {
         r.context_menu(|ui| {
+            // Ohmline has no device views (cabinet/panel views) yet
+            item(ui, "Place New Device View...", "", false);
             if item(ui, "Insert Terminal Plan...", "", true) {
                 *cmd = Some(DevCmd::TermReport);
             }
@@ -998,12 +1017,16 @@ impl App {
         let sep = &self.project.settings;
         let (key, open) = open_state(ui, &format!("strip{hla}|{loc}|{strip}"));
         let part = terms.first().and_then(|t| self.project.devices.get(&t.1)).and_then(|d| self.project.device_comp(d)).map(|c| c.part_number.clone()).unwrap_or_default();
-        let r = row(ui, ind, Some(open), Icon::Strip, &format!("{}{}", sep.sep_dev, strip), "", "", false)
-            .on_hover_text(format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number", terms.len()));
-        if r.clicked() {
-            ui.data_mut(|d| d.insert_temp(key, !open));
-        }
         let first = terms.first().map(|t| t.1);
+        let picked = first.is_some() && self.tree_pick == first.map(TreePick::Device);
+        let r = row(ui, ind, Some(open), Icon::Strip, &format!("{}{}", sep.sep_dev, strip), "", "", picked)
+            .on_hover_text(format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number", terms.len()));
+        let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        if r.double_clicked() || (r.clicked() && exp_hit) {
+            ui.data_mut(|d| d.insert_temp(key, !open));
+        } else if r.clicked() {
+            *cmd = first.map(|f| DevCmd::Pick(TreePick::Device(f)));
+        }
         if r.drag_started() {
             if let Some(f) = first {
                 *cmd = Some(DevCmd::NewTerminal(f));
@@ -1055,16 +1078,20 @@ impl App {
             let gates: Vec<GateInst> = self.project.device_gates(*id).into_iter().cloned().collect();
             let Some(g) = gates.first().cloned() else { continue };
             let (tkey, topen) = open_state(ui, &format!("dev{id}"));
-            let r = row(ui, ind + 16.0, Some(topen), Icon::Terminal, no, "", "", self.sel == Some(Sel::Gate(g.id)));
+            let picked = self.tree_pick == Some(TreePick::Device(*id)) || self.sel == Some(Sel::Gate(g.id));
+            let r = row(ui, ind + 16.0, Some(topen), Icon::Terminal, no, "", "", picked);
             let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 30.0).unwrap_or(false);
-            if r.clicked() {
+            // like a device: +/- box opens it, click selects, double-click jumps (or places)
+            if r.double_clicked() && !exp_hit {
+                *cmd = Some(match g.sheet {
+                    Some(_) => DevCmd::Goto(g.id),
+                    None => DevCmd::Place(g.id),
+                });
+            } else if r.clicked() {
                 if exp_hit {
                     ui.data_mut(|d| d.insert_temp(tkey, !topen));
                 } else {
-                    *cmd = Some(match g.sheet {
-                        Some(_) => DevCmd::Goto(g.id),
-                        None => DevCmd::Place(g.id),
-                    });
+                    *cmd = Some(DevCmd::Pick(TreePick::Device(*id)));
                 }
             }
             if r.drag_started() {
@@ -1072,9 +1099,6 @@ impl App {
                     None => DevCmd::Place(g.id),
                     Some(_) => DevCmd::NewTerminal(*id),
                 });
-            }
-            if r.double_clicked() {
-                *cmd = Some(DevCmd::Props(dev.id));
             }
             // terminal menu (observed)
             r.context_menu(|ui| {
@@ -1140,15 +1164,34 @@ impl App {
                     self.highlight_selected_signal();
                 }
             }
+            DevCmd::Pick(p) => {
+                self.tree_pick = Some(p);
+                self.lib_sel = None;
+                self.dev_tree_sel = match p {
+                    TreePick::Gate(g) => vec![g],
+                    _ => vec![],
+                };
+            }
             DevCmd::Goto(g) => {
+                // as in the original: open the sheet, zoom in on the symbol and outline it in
+                // magenta (the highlight stays until Reset Highlight, Shift+F3)
                 if let Some(gi) = self.project.gates.get(&g).cloned() {
                     if let Some(s) = gi.sheet {
                         self.goto_sheet(s);
                         self.sel = Some(Sel::Gate(g));
                         self.extra_sel.clear();
-                        self.center_on = Some([gi.x, gi.y]);
+                        match self.gate_bbox(&gi) {
+                            Some((lo, hi)) => {
+                                let m = ((hi[0] - lo[0]).max(hi[1] - lo[1]) * 0.6).max(6.0);
+                                self.zoom_req = Some(([lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m]));
+                            }
+                            None => self.center_on = Some([gi.x, gi.y]),
+                        }
+                        self.hi_net = None;
+                        self.hi_gates = vec![g];
                     }
                 }
+                self.tree_pick = Some(TreePick::Gate(g));
                 self.dev_tree_sel = vec![g];
             }
             DevCmd::Place(g) if g > u64::MAX / 2 => {

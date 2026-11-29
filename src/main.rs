@@ -3,6 +3,7 @@
 
 mod app;
 mod devprops;
+mod dialog;
 mod dialogs;
 mod editor;
 mod framedit;

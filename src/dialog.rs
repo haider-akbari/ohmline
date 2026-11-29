@@ -1,0 +1,183 @@
+//! Dialog windows finished like the reference's (native Windows 11 dialogs): a light grey
+//! #F0F0F0 body, a title bar of the same colour with the title on the left and a plain ×
+//! that turns red under the mouse, a thin grey border with a soft shadow, and a buttons row
+//! (OK · Cancel · Apply · Help) in the bottom right corner with the default button outlined
+//! in blue. Same builder calls as `egui::Window`, so every dialog of the program uses it.
+
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Sense, Stroke, Vec2};
+
+pub(crate) const DLG_BG: Color32 = Color32::from_rgb(240, 240, 240);
+pub(crate) const DLG_BORDER: Color32 = Color32::from_rgb(150, 150, 150);
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(0, 95, 184);
+const TITLE_H: f32 = 31.0;
+const CLOSE_W: f32 = 46.0;
+
+pub(crate) struct Dialog<'a> {
+    title: String,
+    open: Option<&'a mut bool>,
+    default_size: Option<Vec2>,
+    default_width: Option<f32>,
+    resizable: bool,
+}
+
+impl<'a> Dialog<'a> {
+    pub(crate) fn new(title: impl Into<String>) -> Self {
+        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false }
+    }
+    pub(crate) fn open(mut self, open: &'a mut bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+    pub(crate) fn default_size(mut self, size: impl Into<Vec2>) -> Self {
+        self.default_size = Some(size.into());
+        self
+    }
+    pub(crate) fn default_width(mut self, w: f32) -> Self {
+        self.default_width = Some(w);
+        self
+    }
+    pub(crate) fn resizable(mut self, r: bool) -> Self {
+        self.resizable = r;
+        self
+    }
+    /// Windows dialogs cannot be collapsed; kept so call sites read like `egui::Window`.
+    pub(crate) fn collapsible(self, _c: bool) -> Self {
+        self
+    }
+
+    pub(crate) fn show<R>(self, ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+        let Dialog { title, open, default_size, default_width, resizable } = self;
+        if let Some(o) = &open {
+            if !**o {
+                return None;
+            }
+        }
+        let id = Id::unique(("ohm_dialog", title.as_str()));
+        let frame = Frame::new()
+            .fill(DLG_BG)
+            .stroke(Stroke::new(1.0, DLG_BORDER))
+            .corner_radius(CornerRadius::same(8))
+            .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(60) })
+            .inner_margin(Margin::same(0));
+        let mut w = egui::Window::new(title.as_str()).id(id).title_bar(false).collapsible(false).resizable(resizable).frame(frame);
+        if let Some(s) = default_size {
+            w = w.default_size(s);
+        }
+        if let Some(dw) = default_width {
+            w = w.default_width(dw);
+        }
+        let mut close = false;
+        let width_key = id.with("content_w");
+        let r = w.show(ctx, |ui| {
+            // ── title bar: same grey as the body, title left, × right ──
+            let font = FontId::proportional(12.5);
+            let title_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), Color32::BLACK).size().x);
+            let last_w: f32 = ui.data(|d| d.get_temp(width_key)).unwrap_or(0.0);
+            let bar_w = if resizable { ui.available_width() } else { last_w.max(title_w + CLOSE_W + 40.0) };
+            let (bar, _) = ui.allocate_exact_size(vec2(bar_w, TITLE_H), Sense::hover());
+            let p = ui.painter();
+            p.text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, &title, font, Color32::from_rgb(26, 26, 26));
+            let xr = Rect::from_min_max(pos2(bar.max.x - CLOSE_W, bar.min.y), bar.max);
+            let xresp = ui.interact(xr, id.with("close"), Sense::click());
+            let x_col = if xresp.hovered() {
+                p.rect_filled(xr, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, Color32::from_rgb(196, 43, 28));
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(40, 40, 40)
+            };
+            let c = xr.center();
+            let s = 5.0;
+            p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], Stroke::new(1.0, x_col));
+            p.line_segment([pos2(c.x - s, c.y + s), pos2(c.x + s, c.y - s)], Stroke::new(1.0, x_col));
+            if xresp.clicked() {
+                close = true;
+            }
+            // ── body ──
+            let inner = Frame::new()
+                .inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 })
+                .show(ui, |ui| {
+                    dialog_spacing(ui);
+                    add_contents(ui)
+                })
+                .inner;
+            let used = ui.min_rect().width();
+            ui.data_mut(|d| d.insert_temp(width_key, used));
+            inner
+        });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.top_layer_id().map(|l| l.id == id).unwrap_or(false) {
+            close = true;
+        }
+        if close {
+            if let Some(o) = open {
+                *o = false;
+            }
+        }
+        r.and_then(|r| r.inner)
+    }
+}
+
+/// Control sizes inside dialogs: 23 px high buttons and fields, Windows spacing.
+pub(crate) fn dialog_spacing(ui: &mut egui::Ui) {
+    let s = ui.spacing_mut();
+    s.item_spacing = vec2(8.0, 6.0);
+    s.button_padding = vec2(10.0, 3.0);
+    s.interact_size.y = 22.0;
+}
+
+/// The buttons row of a dialog, right-aligned as in the reference. Items are (label, enabled);
+/// the first one is the default button (blue outline). Returns the index of the clicked button.
+pub(crate) fn buttons(ui: &mut egui::Ui, items: &[(&str, bool)]) -> Option<usize> {
+    let mut clicked = None;
+    ui.add_space(4.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (i, (label, enabled)) in items.iter().enumerate().rev() {
+            let mut b = egui::Button::new(*label).min_size(vec2(75.0, 23.0));
+            if i == 0 {
+                b = b.stroke(Stroke::new(1.5, ACCENT));
+            }
+            if ui.add_enabled(*enabled, b).clicked() {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+/// A Windows tab control: tabs on a line, the selected one white and open towards its page.
+pub(crate) fn tabs(ui: &mut egui::Ui, selected: &mut u8, labels: &[&str]) {
+    let font = FontId::proportional(12.5);
+    let line = Color32::from_rgb(200, 200, 200);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let mut x = row.min.x;
+    let mut sel_rect = None;
+    for (i, label) in labels.iter().enumerate() {
+        let w = ui.ctx().fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font.clone(), Color32::BLACK).size().x) + 20.0;
+        let r = Rect::from_min_size(pos2(x, row.min.y + 2.0), vec2(w, row.height() - 2.0));
+        let resp = ui.interact(r, ui.scope_id().with(("tab", i, *label)), Sense::click());
+        let is_sel = *selected == i as u8;
+        let p = ui.painter();
+        if is_sel {
+            sel_rect = Some(r.expand2(vec2(0.0, 2.0)).translate(vec2(0.0, -1.0)));
+        } else {
+            p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if resp.hovered() { Color32::from_rgb(229, 241, 251) } else { DLG_BG });
+            p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+        }
+        p.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), Color32::BLACK);
+        if resp.clicked() {
+            *selected = i as u8;
+        }
+        x += w - 1.0;
+    }
+    let p = ui.painter();
+    p.line_segment([pos2(row.min.x, row.max.y - 0.5), pos2(row.max.x, row.max.y - 0.5)], Stroke::new(1.0, line));
+    if let Some(r) = sel_rect {
+        p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Color32::WHITE);
+        p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+        // open towards the page
+        p.line_segment([pos2(r.min.x + 1.0, row.max.y - 0.5), pos2(r.max.x - 1.0, row.max.y - 0.5)], Stroke::new(1.5, Color32::WHITE));
+        let label = labels[*selected as usize];
+        p.text(r.center(), Align2::CENTER_CENTER, label, font, Color32::BLACK);
+    }
+    ui.add_space(4.0);
+}

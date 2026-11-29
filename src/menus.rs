@@ -126,6 +126,12 @@ impl App {
                 if item(ui, "Unconnect Delete Signals", "", gate) {
                     self.unconnect_selected();
                 }
+                item(ui, "Unconnect Conductors/Hoses/Tubes", "", false);
+                ui.add_enabled_ui(false, |ui| {
+                    ui.menu_button("Node", |_ui| {});
+                });
+                item(ui, "Adjust Segment Length", "", false);
+                item(ui, "Rotate Branch", "", false);
                 ui.separator();
                 if item(ui, "Rotate", "R", gate) {
                     self.rotate_selected();
@@ -140,6 +146,9 @@ impl App {
                     self.show_rotdlg = true;
                 }
                 item(ui, "Change Signals on Selected Pins", "Ctrl+W", false);
+                item(ui, "Assign Options...", "", false);
+                ui.separator();
+                item(ui, "Contour...", "", false);
                 ui.separator();
                 if item(ui, "Select all", "Ctrl+A", true) {
                     self.select_all();
@@ -147,7 +156,10 @@ impl App {
                 if item(ui, "Select next object", "N", true) {
                     self.select_next();
                 }
+                ui.separator();
                 item(ui, "Group Objects", "", false);
+                item(ui, "Ungroup Objects", "", false);
+                item(ui, "Select Group", "", false);
                 ui.separator();
                 if item(ui, "Search...", "F3", true) {
                     self.show_search = true;
@@ -174,9 +186,13 @@ impl App {
                 ui.separator();
                 item(ui, "Levels...", "L", false);
                 check(ui, "Grid", "", &mut self.show_grid);
+                item(ui, "Rulers", "", false);
                 check(ui, "Crosshairs", "", &mut self.crosshair);
                 check(ui, "Connection Types", "", &mut self.connection_types);
                 check(ui, "Open Connection Ends", "", &mut self.mark_open_ends);
+                ui.add_enabled_ui(false, |ui| {
+                    ui.menu_button("Logic Lines", |_ui| {});
+                });
                 ui.separator();
                 ui.menu_button("Project Windows", |ui| {
                     if item(ui, "Sheet", "", true) {
@@ -205,6 +221,10 @@ impl App {
                         self.bottom_tab = BottomTab::Results;
                     }
                 });
+                ui.add_enabled_ui(false, |ui| {
+                    ui.menu_button("Variant/Option Windows", |_ui| {});
+                    ui.menu_button("Sheet Overview Windows", |_ui| {});
+                });
                 if item(ui, "Signal Tree", "", true) {
                     self.left_tab = LeftTab::Signals;
                 }
@@ -212,17 +232,21 @@ impl App {
                 if item(ui, "Properties", "", any) {
                     self.open_props_for_sel();
                 }
+                item(ui, "DB Object Relations", "", false);
                 ui.separator();
                 check(ui, "Preview Window", "", &mut self.show_preview);
+                item(ui, "3D Preview Window", "", false);
                 if item(ui, "Device Table", "", true) {
                     self.show_device_table = true;
                 }
                 if item(ui, "Sheet Table", "", true) {
                     self.open_report(4);
                 }
+                item(ui, "Pin Table", "", false);
                 if item(ui, "Connection Table", "", true) {
                     self.open_report(2);
                 }
+                item(ui, "Cabling Table", "", false);
                 if item(ui, "Terminal Table", "", true) {
                     self.open_report(3);
                 }
@@ -230,6 +254,9 @@ impl App {
                     self.open_report(0);
                 }
                 check(ui, "Status Bar", "", &mut self.show_status);
+                ui.separator();
+                item(ui, "Workspace Configurations...", "", false);
+                item(ui, "Clipboard Window", "", false);
                 ui.separator();
                 if item(ui, "Refresh", "F5", true) {
                     self.project.touch();
@@ -308,6 +335,7 @@ impl App {
                 if item(ui, "Connection Properties...", "", matches!(self.sel, Some(Sel::Wire(_)))) {
                     self.open_props_for_sel();
                 }
+                item(ui, "Assembly Properties...", "", false);
                 if item(ui, "Device Properties...", "", gate) {
                     self.open_props_for_sel();
                 }
@@ -315,6 +343,7 @@ impl App {
                 if item(ui, "Text Properties...", "", matches!(self.sel, Some(Sel::Text(_)))) {
                     self.open_props_for_sel();
                 }
+                item(ui, "Graphic Properties...", "", false);
                 if item(ui, "Sheet Properties...", "", true) {
                     self.checkpoint();
                     self.props = Some(Props::Sheet(self.cur_sheet));
@@ -325,11 +354,14 @@ impl App {
                 if item(ui, "Field Properties...", "", matches!(self.sel, Some(Sel::Field(_)))) {
                     self.open_props_for_sel();
                 }
+                item(ui, "Signal Class Properties...", "", false);
+                item(ui, "Supply Properties...", "", false);
+                item(ui, "Dimension Properties...", "", false);
+                item(ui, "Group Properties...", "", false);
                 ui.separator();
                 if item(ui, "Plot Frame (Sheet Format)...", "", true) {
                     self.show_frame_editor = true;
                 }
-                item(ui, "Supply Properties...", "", false);
                 ui.separator();
                 if item(ui, "Device Table...", "", true) {
                     self.show_device_table = true;
@@ -387,17 +419,6 @@ impl App {
                     });
                 });
                 ui.separator();
-                if item(ui, "Wire Numbering", "", true) {
-                    self.run_numbering();
-                }
-                if item(ui, "Clear Wire Numbers", "", true) {
-                    self.checkpoint();
-                    engine::clear_wire_numbers(&mut self.project);
-                    self.log("I - Wire numbers cleared");
-                }
-                if item(ui, "Renumber Devices", "", true) {
-                    self.renumber_devices();
-                }
                 if item(ui, "Update Project from Library", "", true) {
                     self.update_from_library();
                 }
@@ -414,6 +435,40 @@ impl App {
                 item(ui, "Fluid Settings...", "", false);
             });
             ui.menu_button("Add-ons", |ui| {
+                // grouped like the reference installation's add-ons
+                ui.menu_button("Project Documents", |ui| {
+                    if item(ui, "Create Cover Sheet", "", true) {
+                        self.ensure_cover_sheet();
+                    }
+                    if item(ui, "Create BOM", "", true) {
+                        self.insert_report_sheets(ReportKind::Bom);
+                    }
+                });
+                ui.add_enabled_ui(false, |ui| {
+                    ui.menu_button("Labeling systems", |_ui| {});
+                    ui.menu_button("PLC Interface", |_ui| {});
+                });
+                ui.menu_button("EXCEL Documents", |ui| {
+                    if item(ui, "Export All Lists as CSV...", "", true) {
+                        self.export_csv();
+                    }
+                });
+                ui.menu_button("Rename device designation", |ui| {
+                    if item(ui, "Renumber Devices", "", true) {
+                        self.renumber_devices();
+                    }
+                });
+                ui.menu_button("Wire numbering", |ui| {
+                    if item(ui, "Wire Numbering", "", true) {
+                        self.run_numbering();
+                    }
+                    if item(ui, "Clear Wire Numbers", "", true) {
+                        self.checkpoint();
+                        engine::clear_wire_numbers(&mut self.project);
+                        self.log("I - Wire numbers cleared");
+                    }
+                });
+                ui.separator();
                 ui.menu_button("Revision Management", |ui| {
                     if item(ui, "Project Release...", "", true) {
                         self.open_release(crate::revision::ReleaseKind::Project);
@@ -432,13 +487,6 @@ impl App {
                         self.show_rev_status = true;
                     }
                 });
-                ui.separator();
-                if item(ui, "Create Cover Sheet", "", true) {
-                    self.ensure_cover_sheet();
-                }
-                if item(ui, "Export All Lists as CSV...", "", true) {
-                    self.export_csv();
-                }
             });
             ui.menu_button("Window", |ui| {
                 ui.radio_value(&mut self.left_tab, LeftTab::Sheet, "Sheets");

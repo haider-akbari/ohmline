@@ -608,6 +608,7 @@ impl App {
         }
         if let Some((n, v, place)) = action {
             self.lib_sel = Some(LibSel::Comp(n.clone(), v));
+            self.tree_pick = None;
             if place {
                 self.start_place_comp(&n, v);
             }
@@ -634,6 +635,7 @@ impl App {
         }
         if let Some(n) = pick {
             self.lib_sel = Some(LibSel::Symbol(n));
+            self.tree_pick = None;
         }
     }
 
@@ -655,6 +657,7 @@ impl App {
         Self::lib_row(ui, w, 16.0, None, false, "A3 landscape, 8 columns x 6 rows", "420 x 297 mm", false);
         if let Some((n, v, place)) = action {
             self.lib_sel = Some(LibSel::Comp(n.clone(), v));
+            self.tree_pick = None;
             if place {
                 self.start_place_comp(&n, v);
             }
@@ -718,7 +721,70 @@ impl App {
         });
     }
 
+    /// The selected tree item in the Preview window, as the original shows it: a device or symbol
+    /// as its symbol with the designation (=HLA +LOC -NAME) and part number beside it, a sheet as
+    /// a thumbnail of that sheet. Returns false when there is nothing to show.
+    fn draw_tree_pick(&self, p: &egui::Painter, rect: Rect) -> bool {
+        let gate = match self.tree_pick {
+            Some(TreePick::Sheet(s)) => {
+                if self.project.sheet(s).is_none() {
+                    return false;
+                }
+                let [sw, sh] = self.project.frame.size();
+                let z = (rect.width() / sw).min(rect.height() / sh);
+                let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
+                p.rect_filled(Rect::from_min_size(origin, vec2(sw * z, sh * z)), 0.0, Color32::WHITE);
+                let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
+                render::draw_sheet(&self.project, &self.derived, s, &mut pen);
+                return true;
+            }
+            Some(TreePick::Gate(g)) => self.project.gates.get(&g).cloned(),
+            Some(TreePick::Device(d)) => {
+                let mut gs: Vec<GateInst> = self.project.device_gates(d).into_iter().cloned().collect();
+                gs.sort_by_key(|g| g.gate_no);
+                gs.into_iter().next()
+            }
+            None => None,
+        };
+        let Some(g) = gate else { return false };
+        let Some(dev) = self.project.devices.get(&g.device) else { return false };
+        let Some((comp, _, sym)) = self.project.gate_def(&g) else { return false };
+        let (lo, hi) = sym.bbox();
+        // room on the left for the designation, like the original
+        let label_w = 0.38 * rect.width();
+        let area = Rect::from_min_max(pos2(rect.min.x + label_w, rect.min.y), rect.max);
+        let w = (hi[0] - lo[0]).max(1.0) + 8.0;
+        let h = (hi[1] - lo[1]).max(1.0) + 8.0;
+        let z = (area.width() / w).min(area.height() / h).min(10.0);
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let origin = area.center() - vec2(c[0] * z, c[1] * z);
+        let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
+        render::draw_symbol_graphics(sym, 0, [0.0, 0.0], &mut pen, render::INK);
+        let sep = &self.project.settings;
+        let mut lines: Vec<String> = vec![];
+        if !dev.hla.is_empty() {
+            lines.push(format!("{}{}", sep.sep_hla, dev.hla));
+        }
+        if !dev.loc.is_empty() {
+            lines.push(format!("{}{}", sep.sep_loc, dev.loc));
+        }
+        lines.push(format!("{}{}", sep.sep_dev, dev.name));
+        let font = FontId::proportional(15.0);
+        let lh = 17.0;
+        let top = rect.center().y - lh * lines.len() as f32 / 2.0;
+        for (i, l) in lines.iter().enumerate() {
+            p.text(pos2(area.min.x - 6.0, top + lh * (i as f32 + 0.5)), Align2::RIGHT_CENTER, l, font.clone(), Color32::BLACK);
+        }
+        if !comp.part_number.is_empty() {
+            p.text(pos2(area.min.x - 6.0, top + lh * (lines.len() as f32 + 0.4)), Align2::RIGHT_CENTER, &comp.part_number, FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
+        }
+        true
+    }
+
     fn draw_preview(&self, p: &egui::Painter, rect: Rect) {
+        if self.draw_tree_pick(p, rect) {
+            return;
+        }
         let sym_to_show: Option<&SymbolDef> = match &self.lib_sel {
             Some(LibSel::Comp(n, v)) => self.lib.component(n, *v).and_then(|c| c.gates.first()).and_then(|g| self.lib.symbol(&g.symbol)),
             Some(LibSel::Symbol(n)) => self.lib.symbol(n),

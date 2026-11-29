@@ -49,7 +49,7 @@ impl App {
             };
             let pending = self.project.last_release().map(|l| compare(&self.project, &l.snapshot)).unwrap_or_default();
             let title = if kind == ReleaseKind::Project { "Project Release" } else { "Modification Release" };
-            egui::Window::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
+            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
                 egui::Grid::new("relg").num_columns(2).show(ui, |ui| {
                     ui.label("New index");
                     ui.strong(&next);
@@ -116,7 +116,7 @@ impl App {
         if self.show_rev_status {
             let mut open = true;
             let mut jump = None;
-            egui::Window::new("Revision Management – Status").open(&mut open).resizable(true).default_size([620.0, 360.0]).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Revision Management – Status").open(&mut open).resizable(true).default_size([620.0, 360.0]).show(ctx, |ui| {
                 if self.project.revisions.is_empty() {
                     ui.label("No release yet. Add-ons → Revision Management → Project Release archives the current state.");
                 }

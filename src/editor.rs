@@ -42,7 +42,7 @@ impl CompEditor {
             return action;
         }
         let mut open = self.open;
-        egui::Window::new("Component Editor")
+        crate::dialog::Dialog::new("Component Editor")
             .open(&mut open)
             .default_size([920.0, 640.0])
             .resizable(true)
