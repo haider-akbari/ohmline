@@ -255,6 +255,7 @@ impl App {
 
     pub(crate) fn abort(&mut self) {
         self.place_queue.clear();
+        self.status_note = None;
         if let Some(wd) = self.wdrag.take() {
             self.project = wd.before;
             self.project.touch();
@@ -825,14 +826,26 @@ impl App {
                         let sp = if synth.is_some() { mm } else { self.snap_point(mm) };
                         if let Some(last) = pts.last().copied() {
                             let free = resp.ctx.input(|i| i.modifiers.shift);
+                            let mut legs = vec![last];
                             if !free && (last[0] - sp[0]).abs() > 0.01 && (last[1] - sp[1]).abs() > 0.01 {
-                                pts.push(if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] });
+                                legs.push(if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] });
                             }
-                            if dist2(last, sp) > 0.0001 {
-                                pts.push(sp);
-                            }
-                            if self.is_connection_target(sp) {
-                                finish = true;
+                            legs.push(sp);
+                            // a connection may not run through a symbol (G3)
+                            let sheet = self.cur_sheet;
+                            let hit = legs.windows(2).find_map(|l| self.project.symbol_in_way(sheet, l[0], l[1]));
+                            if let Some(h) = hit {
+                                self.status_note = Some(format!("*** COLLISION *** ({:.0},{:.0})", h[0], h[1]));
+                                self.log("W - No or invalid way to connect to digitized connect node !");
+                            } else {
+                                self.status_note = None;
+                                pts.extend(legs[1..legs.len() - 1].iter().copied());
+                                if dist2(last, sp) > 0.0001 {
+                                    pts.push(sp);
+                                }
+                                if self.is_connection_target(sp) {
+                                    finish = true;
+                                }
                             }
                         } else {
                             pts.push(sp);
@@ -1256,9 +1269,12 @@ impl App {
                 if let Some(last) = pts.last() {
                     let free = ui_shift;
                     let elbow = if free { *last } else if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] };
-                    // the leg still following the cursor is a dashed rubber band (G4)
-                    pen.dashed(*last, elbow, 0.25, BLUE);
-                    pen.dashed(elbow, sp, 0.25, BLUE);
+                    // the leg still following the cursor is a dashed rubber band (G4), red where
+                    // it would run through a symbol (G3)
+                    let blocked = self.project.symbol_in_way(self.cur_sheet, *last, elbow).is_some() || self.project.symbol_in_way(self.cur_sheet, elbow, sp).is_some();
+                    let col = if blocked { [220, 0, 0] } else { BLUE };
+                    pen.dashed(*last, elbow, 0.25, col);
+                    pen.dashed(elbow, sp, 0.25, col);
                     for w in pts.windows(2) {
                         pen.line(w[0], w[1], 0.25, BLUE);
                     }

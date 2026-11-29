@@ -889,6 +889,55 @@ impl Project {
         Some((comp, gd, sym))
     }
 
+    /// Outline of a placed symbol's graphics on its sheet (min, max corners).
+    pub fn gate_box(&self, g: &GateInst) -> Option<([f32; 2], [f32; 2])> {
+        let (_, _, sym) = self.gate_def(g)?;
+        let (lo, hi) = sym.bbox();
+        let pts: Vec<[f32; 2]> = [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]].iter().map(|c| crate::geom::xform(*c, g.rot, [g.x, g.y])).collect();
+        let mn = [pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min), pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min)];
+        let mx = [pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max), pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max)];
+        Some((mn, mx))
+    }
+
+    /// Where a wire from `a` to `b` on `sheet` would run through the body of a symbol (G3), as
+    /// the reference refuses it ("*** COLLISION ***"). Running along an outline or ending on a
+    /// connection point at the edge is fine. Returns the point where the wire enters the body.
+    pub fn symbol_in_way(&self, sheet: Id, a: [f32; 2], b: [f32; 2]) -> Option<[f32; 2]> {
+        let eps = 0.05;
+        let d = [b[0] - a[0], b[1] - a[1]];
+        for g in self.gates.values().filter(|g| g.sheet == Some(sheet)) {
+            let Some((lo, hi)) = self.gate_box(g) else { continue };
+            let (lo, hi) = ([lo[0] + eps, lo[1] + eps], [hi[0] - eps, hi[1] - eps]);
+            if lo[0] >= hi[0] && lo[1] >= hi[1] {
+                continue;
+            }
+            // Liang–Barsky: the part of a→b inside the open box
+            let (mut t0, mut t1) = (0.0f32, 1.0f32);
+            let mut inside = true;
+            for (p, q) in [(-d[0], a[0] - lo[0]), (d[0], hi[0] - a[0]), (-d[1], a[1] - lo[1]), (d[1], hi[1] - a[1])] {
+                if p.abs() < 1e-9 {
+                    if q <= 0.0 {
+                        inside = false;
+                        break;
+                    }
+                } else {
+                    let r = q / p;
+                    if p < 0.0 {
+                        t0 = t0.max(r);
+                    } else {
+                        t1 = t1.min(r);
+                    }
+                }
+            }
+            // a flat symbol (a line, an arrow) has no inside to run through
+            let flat = hi[0] - lo[0] < 0.2 || hi[1] - lo[1] < 0.2;
+            if inside && !flat && t1 - t0 > 1e-4 {
+                return Some([a[0] + d[0] * t0, a[1] + d[1] * t0]);
+            }
+        }
+        None
+    }
+
     /// Ensure a library component (and its symbols) is copied into the project.
     pub fn import_component(&mut self, lib: &Library, name: &str, version: u32) -> bool {
         let Some(c) = lib.component(name, version) else { return false };

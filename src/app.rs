@@ -224,6 +224,8 @@ pub struct App {
     pub(crate) clip_wire_ids: Vec<Id>,
     /// A symbol text being dragged: symbol, slot, grab point, shift at the start, project before.
     pub(crate) label_drag: Option<(Id, u32, [f32; 2], [f32; 2], Project)>,
+    /// Status bar note while a command runs, e.g. "*** COLLISION *** (x,y)" (G3).
+    pub(crate) status_note: Option<String>,
     pub(crate) clip_sys: bool,
     pub(crate) last_comp: Option<(String, u32)>,
     pub(crate) pending_click: Option<[f32; 2]>,
@@ -374,6 +376,7 @@ impl App {
             clip_wires: vec![],
             clip_wire_ids: vec![],
             label_drag: None,
+            status_note: None,
             clip_sys: false,
             last_comp: None,
             pending_click: None,

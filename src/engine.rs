@@ -999,4 +999,20 @@ mod tests {
         // untouched symbols save exactly as before
         assert!(!serde_json::to_string(&crate::seed::demo_project(&lib)).unwrap().contains("text_moves"));
     }
+
+    #[test]
+    fn g3_wires_through_symbols_are_found_and_the_demo_has_none() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        for w in p.wires.values() {
+            let (a, b) = (&p.nodes[&w.a], &p.nodes[&w.b]);
+            assert_eq!(p.symbol_in_way(w.sheet, [a.x, a.y], [b.x, b.y]), None, "demo wire ({},{})-({},{}) on sheet {}", a.x, a.y, b.x, b.y, w.sheet);
+        }
+        let s2 = p.sheets[sh(&p, "2")].id;
+        // straight across the -S1 Stop button (60,60)-(60,72)
+        let hit = p.symbol_in_way(s2, [40.0, 66.0], [80.0, 66.0]);
+        assert!(hit.is_some_and(|h| h[0] > 50.0 && h[0] < 60.0 && h[1] == 66.0), "{hit:?}");
+        // ending on its connection point from outside is fine
+        assert_eq!(p.symbol_in_way(s2, [60.0, 50.0], [60.0, 60.0]), None);
+    }
 }

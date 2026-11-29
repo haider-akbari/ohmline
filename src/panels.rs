@@ -821,7 +821,10 @@ impl App {
 
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label("Ready");
+            match (&self.status_note, &self.tool) {
+                (Some(n), Tool::Wire(_)) => ui.label(egui::RichText::new(n).color(Color32::from_rgb(200, 0, 0))),
+                _ => ui.label("Ready"),
+            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dim = Color32::from_rgb(150, 150, 150);
                 ui.label(egui::RichText::new("SCRL").color(dim));
