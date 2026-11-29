@@ -60,12 +60,7 @@ impl App {
             return false;
         };
         let Some(comp) = self.project.device_comp(&dev).cloned() else { return false };
-        ui.horizontal_wrapped(|ui| {
-            for (i, t) in ["Device", "Device II", "Signal", "Pins", "Component"].iter().enumerate() {
-                ui.selectable_value(&mut self.devprop_tab, i as u8, *t);
-            }
-        });
-        ui.separator();
+        crate::dialog::tabs(ui, &mut self.devprop_tab, &["Device", "Device II", "Signal", "Pins", "Component"]);
         match self.devprop_tab {
             0 => {
                 let hlas: BTreeSet<String> = self.project.devices.values().map(|d| d.hla.clone()).chain(self.project.sheets.iter().map(|s| s.hla.clone())).filter(|s| !s.is_empty()).collect();
@@ -345,7 +340,7 @@ impl App {
             let mut ok = false;
             let mut cancel = false;
             let at_name = d.at.and_then(|a| self.project.sheet(a)).map(|s| s.name.clone()).unwrap_or_default();
-            egui::Window::new("Insert New Sheet").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Insert New Sheet").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
                 egui::Grid::new("ns").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                     ui.label("Name:");
                     ui.text_edit_singleline(&mut d.name);
@@ -409,7 +404,7 @@ impl App {
             let mut open = true;
             let mut goto: Option<Id> = None;
             let mut edit: Option<(Id, usize, String)> = None;
-            egui::Window::new("Device Table").open(&mut open).default_size([760.0, 440.0]).resizable(true).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Device Table").open(&mut open).default_size([760.0, 440.0]).resizable(true).show(ctx, |ui| {
                 ui.label("Edit designation, assignment, location or function directly; the drawing updates at once. Type in the first row to filter (* = any text).");
                 let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).collect();
                 list.sort_by(|a, b| natural(&self.project.designation(a)).cmp(&natural(&self.project.designation(b))));

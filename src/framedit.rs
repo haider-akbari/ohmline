@@ -23,7 +23,7 @@ impl App {
         let attrs_before = self.project.attributes.clone();
         let mut frame = before.clone();
         let mut attrs = attrs_before.clone();
-        egui::Window::new("Plot Frame Editor").open(&mut open).default_size([760.0, 560.0]).resizable(true).show(ctx, |ui| {
+        crate::dialog::Dialog::new("Plot Frame Editor").open(&mut open).default_size([760.0, 560.0]).resizable(true).show(ctx, |ui| {
             ui.label("The plot frame is shared by every sheet. Changes show at once on the sheet behind this window.");
             ui.separator();
             egui::Grid::new("frame_fmt").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {

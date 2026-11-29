@@ -6,7 +6,7 @@
 
 ## Reading the evidence
 
-- **W / O / P** are the original session IDs. Their source, `e3-workflow-log.md`, was named in the attachment but is not in this checkout. The repository's [interactive E³ log](e3-interactive-log.md) uses its own numbering; its entries are not substitutes for W/O/P evidence.
+- **W / O / P** are the original session IDs. Their source is the [E3 workflow investigation log](e3-workflow-log.md). The repository's [interactive E³ log](e3-interactive-log.md) uses its own numbering; its entries are not substitutes for W/O/P evidence.
 - **Run** = an Ohmline model or report check; **Command** = an isolated command handler run with the real model; **PDF** = inspection of the generated file; **Trace** = source inspection, not a desktop replay. **QT** page numbers are printed guide pages (add 5 in the PDF viewer).
 - **Open** means a difference remains; **partial** names what already works; **to check** needs a desktop comparison; **note** qualifies another entry. Template and module choices are called out separately. No desktop fix is inferred from a menu label.
 

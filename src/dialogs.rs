@@ -13,6 +13,13 @@ impl App {
         self.revision_windows(ctx);
         let mut open = self.props.is_some();
         let mut changed = false;
+        // remember the project as the dialog found it, so Cancel / Esc can put it back
+        match self.props {
+            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => self.props_base = Some((pr, self.project.clone())),
+            None => self.props_base = None,
+            _ => {}
+        }
+        let mut cancel = false;
         if let Some(pr) = self.props {
             let title = match pr {
                 Props::Device(_) => "Device Properties",
@@ -23,12 +30,39 @@ impl App {
                 Props::Project => "Project Settings",
                 Props::Field(_) => "Field Properties",
             };
-            egui::Window::new(title).open(&mut open).resizable(true).default_width(420.0).show(ctx, |ui| {
+            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(420.0).show(ctx, |ui| {
                 changed = self.props_ui(ui, pr);
+                // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
+                match crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]) {
+                    Some(0) => self.props = None,
+                    Some(1) => cancel = true,
+                    // Apply: keep what is there now as the state Cancel returns to
+                    Some(2) => self.props_base = Some((pr, self.project.clone())),
+                    _ => {}
+                }
             });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                cancel = true;
+            }
         }
         if changed {
             self.project.touch();
+        }
+        if cancel {
+            if let Some((_, base)) = self.props_base.take() {
+                if base.rev != self.project.rev {
+                    // the snapshot keeps its own revision: an unchanged project stays "saved",
+                    // and the derived data (computed for a later revision) is rebuilt
+                    let base_rev = base.rev;
+                    self.project = base;
+                    self.ensure_sheet();
+                    // nothing changed after all: drop the undo snapshot taken when the dialog opened
+                    if self.undo.last().map(|u| u.rev == base_rev).unwrap_or(false) {
+                        self.undo.pop();
+                    }
+                }
+            }
+            self.props = None;
         }
         if !open {
             self.props = None;
@@ -38,7 +72,7 @@ impl App {
             let mut open = true;
             let tables = self.all_reports();
             let mut tab = self.report_tab.min(tables.len() - 1);
-            egui::Window::new("Reports").open(&mut open).default_size([980.0, 520.0]).resizable(true).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Reports").open(&mut open).default_size([980.0, 520.0]).resizable(true).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (i, t) in tables.iter().enumerate() {
                         ui.selectable_value(&mut tab, i, t.title);

@@ -9,6 +9,7 @@
 7. [Phased roadmap](07_ROADMAP.md)
 8. [Ohmline vs. Zuken E³: schematic workflow audit](08_E3_FUNCTIONAL_AUDIT.md) — tested capabilities, production blockers and how to reproduce the findings.
 9. [Can Ohmline finish the E³ Quick Tour?](09_E3_QUICK_TOUR.md) — page-cited checkpoints for the pump, panel, cable and database exercises, with tested native equivalents.
+10. [E3 workflow investigation log (operated original, session 3)](e3-workflow-log.md) — the W/O/P evidence behind gap-log entries G1–G23.
 
 [Ohmline vs E3.series – gap log (fix later)](ohmline-gap-log.md) — the issue tracker for the original desktop observations and subsequent audit findings, with stable IDs, statuses and evidence.
 

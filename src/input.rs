@@ -1274,12 +1274,12 @@ impl App {
         for gid in &self.hi_gates {
             if let Some(gi) = self.project.gates.get(gid) {
                 if gi.sheet == Some(self.cur_sheet) {
-                    if let Some((_, _, sym)) = self.project.gate_def(gi) {
-                        render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], pen, [230, 0, 200]);
-                    }
+                    // as in the original: a thick magenta frame round the symbol, which keeps its
+                    // own colours (the frame grows with the zoom, about 1 mm wide)
                     if let Some((lo, hi)) = self.gate_bbox(gi) {
                         let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.5, lo[1] - 1.5]), self.to_screen(rect, [hi[0] + 1.5, hi[1] + 1.5]));
-                        clip.rect_stroke(r, 0.0, Stroke::new(2.0, egui::Color32::from_rgb(230, 0, 200)), egui::StrokeKind::Middle);
+                        let w = (self.zoom * 1.0).clamp(2.0, 9.0);
+                        clip.rect_stroke(r, 2.0, Stroke::new(w, egui::Color32::from_rgb(255, 0, 255)), egui::StrokeKind::Outside);
                     }
                 }
             }
@@ -1303,7 +1303,7 @@ impl App {
     pub(crate) fn command_windows(&mut self, ctx: &egui::Context) {
         if self.show_keys {
             let mut open = true;
-            egui::Window::new("Keyboard shortcuts").open(&mut open).default_size([620.0, 560.0]).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Keyboard shortcuts").open(&mut open).default_size([620.0, 560.0]).show(ctx, |ui| {
                 ui.label("Default keys of the reference product's drawing window, and what Ohmline does with each.");
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1327,7 +1327,7 @@ impl App {
             let mut open = true;
             let mut goto: Option<(Id, Id)> = None;
             let mut net: Option<usize> = None;
-            egui::Window::new("Search").open(&mut open).default_width(360.0).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Search").open(&mut open).default_width(360.0).show(ctx, |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("device, terminal or signal name"));
                 r.request_focus();
                 let q = self.search.to_lowercase();
@@ -1381,7 +1381,7 @@ impl App {
         if self.show_coords {
             let mut open = true;
             let mut apply = false;
-            egui::Window::new("Input Coordinates").open(&mut open).default_width(260.0).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Input Coordinates").open(&mut open).default_width(260.0).show(ctx, |ui| {
                 egui::Grid::new("coords").num_columns(2).show(ui, |ui| {
                     ui.label("X (mm)");
                     ui.add(egui::DragValue::new(&mut self.coord[0]).speed(1.0));
@@ -1424,7 +1424,7 @@ impl App {
             let mut open = true;
             let mut set: Option<u8> = None;
             let mut f: Option<fn(u8) -> u8> = None;
-            egui::Window::new("Rotation / Mirroring").open(&mut open).default_width(260.0).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Rotation / Mirroring").open(&mut open).default_width(260.0).show(ctx, |ui| {
                 let cur = match self.sel {
                     Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.rot),
                     _ => None,
