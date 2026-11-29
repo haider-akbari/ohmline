@@ -59,7 +59,15 @@ impl<'a> Dialog<'a> {
             .corner_radius(CornerRadius::same(8))
             .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(60) })
             .inner_margin(Margin::same(0));
-        let mut w = egui::Window::new(title.as_str()).id(id).title_bar(false).collapsible(false).resizable(resizable).frame(frame);
+        // opens centred on the program window, as Windows dialogs do; it can be moved after
+        let mut w = egui::Window::new(title.as_str())
+            .id(id)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(resizable)
+            .frame(frame)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center());
         if let Some(s) = default_size {
             w = w.default_size(s);
         }
@@ -129,7 +137,8 @@ pub(crate) fn dialog_spacing(ui: &mut egui::Ui) {
 pub(crate) fn buttons(ui: &mut egui::Ui, items: &[(&str, bool)]) -> Option<usize> {
     let mut clicked = None;
     ui.add_space(4.0);
-    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    // one row high: a plain right-to-left layout would take all the height left
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 23.0), Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (i, (label, enabled)) in items.iter().enumerate().rev() {
             let mut b = egui::Button::new(*label).min_size(vec2(75.0, 23.0));

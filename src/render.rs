@@ -704,20 +704,115 @@ impl PdfPen {
     }
 }
 
-fn pdf_escape(s: &str) -> String {
-    let mut o = String::new();
+/// The byte of `c` in WinAnsiEncoding (Windows-1252), the encoding of the Helvetica and
+/// Courier fonts in the exported PDF: ASCII, Latin-1 (`²`, `³`, `°`, `µ`, `±`, `Ø`, accented
+/// letters) and the Windows extras (`€`, `–`, `—`, `•`, `™` …).
+fn win_ansi(c: char) -> Option<u8> {
+    let u = c as u32;
+    if u < 0x80 || (0xA0..=0xFF).contains(&u) {
+        return Some(u as u8);
+    }
+    Some(match c {
+        '€' => 0x80,
+        '‚' => 0x82,
+        'ƒ' => 0x83,
+        '„' => 0x84,
+        '…' => 0x85,
+        '†' => 0x86,
+        '‡' => 0x87,
+        'ˆ' => 0x88,
+        '‰' => 0x89,
+        'Š' => 0x8A,
+        '‹' => 0x8B,
+        'Œ' => 0x8C,
+        'Ž' => 0x8E,
+        '‘' => 0x91,
+        '’' => 0x92,
+        '“' => 0x93,
+        '”' => 0x94,
+        '•' => 0x95,
+        '–' => 0x96,
+        '—' => 0x97,
+        '˜' => 0x98,
+        '™' => 0x99,
+        'š' => 0x9A,
+        '›' => 0x9B,
+        'œ' => 0x9C,
+        'ž' => 0x9E,
+        'Ÿ' => 0x9F,
+        '⌀' => 0xD8,
+        _ => return None,
+    })
+}
+
+/// The byte of `c` in the standard Symbol font: Greek letters (`Ω`, `Δ`, `φ` …), arrows and
+/// the common engineering signs.
+fn symbol_font(c: char) -> Option<u8> {
+    const GREEK: &str = "ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟΠΘΡΣΤΥςΩΞΨΖαβχδεφγηιϕκλμνοπθρστυϖωξψζ";
+    const CODES: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    if let Some(i) = GREEK.chars().position(|g| g == c) {
+        return Some(CODES[i]);
+    }
+    Some(match c {
+        '→' => 0xAE,
+        '←' => 0xAC,
+        '↑' => 0xAD,
+        '↓' => 0xAF,
+        '↔' => 0xAB,
+        '≤' => 0xA3,
+        '≥' => 0xB3,
+        '≠' => 0xB9,
+        '≈' => 0xBB,
+        '∞' => 0xA5,
+        '√' => 0xD6,
+        '∑' => 0xE5,
+        '∆' => 0x44,
+        '\u{2126}' => 0x57, // ohm sign
+        _ => return None,
+    })
+}
+
+/// A text string as runs for `Tj`, each `(symbol font?, escaped PDF string)` (G35). Characters
+/// that neither font has print as `?`.
+fn pdf_runs(s: &str) -> Vec<(bool, String)> {
+    let mut runs: Vec<(bool, String)> = vec![];
     for ch in s.chars() {
-        match ch {
-            '(' | ')' | '\\' => {
+        let (sym, byte) = match win_ansi(ch) {
+            Some(b) => (false, b),
+            None => match symbol_font(ch) {
+                Some(b) => (true, b),
+                None => (false, b'?'),
+            },
+        };
+        if runs.last().map(|r| r.0) != Some(sym) {
+            runs.push((sym, String::new()));
+        }
+        let o = &mut runs.last_mut().unwrap().1;
+        match byte {
+            b'(' | b')' | b'\\' => {
                 o.push('\\');
-                o.push(ch);
+                o.push(byte as char);
             }
-            '→' => o.push_str("->"),
-            c if (c as u32) < 128 => o.push(c),
-            _ => o.push('?'),
+            32..=126 => o.push(byte as char),
+            _ => o.push_str(&format!("\\{byte:03o}")),
         }
     }
-    o
+    runs
+}
+
+/// `Tj` operators for `s` in font `font` at `size`, switching to the Symbol font (F3) and back.
+fn pdf_show(s: &str, font: &str, size: f32) -> String {
+    let mut out = String::new();
+    let runs = pdf_runs(s);
+    for (i, (sym, text)) in runs.iter().enumerate() {
+        if *sym {
+            out += &format!("/F3 {size:.2} Tf ");
+        } else if i > 0 {
+            out += &format!("/{font} {size:.2} Tf ");
+        }
+        out += &format!("({text}) Tj ");
+    }
+    out
 }
 
 impl PdfPen {
@@ -811,13 +906,13 @@ impl Pen for PdfPen {
         self.fill_cfg(c);
         if vertical {
             self.ops += &format!(
-                "BT /{font} {size:.2} Tf 0 1 -1 0 {:.2} {:.2} Tm ({}) Tj ET\n",
+                "BT /{font} {size:.2} Tf 0 1 -1 0 {:.2} {:.2} Tm {}ET\n",
                 x + size * 0.35,
                 y + shift,
-                pdf_escape(s)
+                pdf_show(s, font, size)
             );
         } else {
-            self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td ({}) Tj ET\n", x + shift, y - size * 0.35, pdf_escape(s));
+            self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {}ET\n", x + shift, y - size * 0.35, pdf_show(s, font, size));
         }
     }
 }
@@ -831,19 +926,21 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
         pages.push(pen.ops);
     }
     let n = pages.len();
-    // objects: 1 catalog, 2 pages, 3 font F1, 4 font F2, then per page: page obj, content obj
+    // objects: 1 catalog, 2 pages, 3 font F1, 4 font F2, 5 font F3 (Symbol),
+    // then per page: page obj, content obj
     let mut objs: Vec<Vec<u8>> = vec![];
     objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
-    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 5 + i * 2)).collect();
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + i * 2)).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), n).into_bytes());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_vec());
     let (w, h) = (p.frame.size()[0] * K, p.frame.size()[1] * K);
     for (i, ops) in pages.iter().enumerate() {
         objs.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {} 0 R >>",
-                6 + i * 2
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {} 0 R >>",
+                7 + i * 2
             )
             .into_bytes(),
         );

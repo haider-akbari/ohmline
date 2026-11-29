@@ -143,7 +143,8 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
                 p.devices.get(&d.pins[i].device).and_then(|x| p.device_comp(x)).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)
             })
             .collect();
-        let ends: Vec<usize> = if real.is_empty() { wn.pins.clone() } else { real };
+        // a single device pin wired to a signal reference runs to that reference
+        let ends: Vec<usize> = if real.len() < 2 { wn.pins.clone() } else { real };
         if ends.len() < 2 {
             rows.push(vec![
                 first.number.clone(),
@@ -156,19 +157,149 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
             ]);
             continue;
         }
-        for pair in ends.windows(2) {
+        for (from, to, wire) in connections(p, d, wn, &ends) {
+            let w = wire.and_then(|w| p.wires.get(&w)).unwrap_or(first);
+            let sheet = p.sheet(w.sheet).map(|s| s.name.clone()).unwrap_or_default();
+            let number = if w.number.is_empty() { first.number.clone() } else { w.number.clone() };
             rows.push(vec![
-                first.number.clone(),
+                number,
                 signal.clone(),
-                pin_label(p, d, pair[0]),
-                pin_label(p, d, pair[1]),
-                first.color.clone(),
-                first.section.clone(),
-                sheet.clone(),
+                pin_label(p, d, from),
+                pin_label(p, d, to),
+                w.color.clone(),
+                w.section.clone(),
+                sheet,
             ]);
         }
     }
     Table { title: "Connection list", header: vec!["Wire no.", "Signal", "From", "To", "Colour", "Cross-section", "Sheet"], rows }
+}
+
+/// The pin-to-pin connections of one wire net, following the drawn conductors (G24): a walk
+/// from the first pin pairs every other end pin with the nearest end pin before it on the
+/// path, so a T-branch gives A–B and A–C and a daisy chain A–B, B–C. Each connection carries
+/// the wire segment it arrives on, whose colour, cross-section and sheet are its own.
+pub fn connections(p: &Project, d: &Derived, wn: &crate::engine::WireNet, ends: &[usize]) -> Vec<(usize, usize, Option<Id>)> {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum V {
+        Node(Id),
+        Pin(usize),
+    }
+    let close = |s1: Id, a: [f32; 2], s2: Id, b: [f32; 2]| s1 == s2 && (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    let mut adj: std::collections::HashMap<V, Vec<(V, Option<Id>)>> = Default::default();
+    let mut link = |a: V, b: V, w: Option<Id>| {
+        adj.entry(a).or_default().push((b, w));
+        adj.entry(b).or_default().push((a, w));
+    };
+    let mut nodes: Vec<Id> = vec![];
+    for wid in &wn.wires {
+        if let Some(w) = p.wires.get(wid) {
+            link(V::Node(w.a), V::Node(w.b), Some(w.id));
+            nodes.extend([w.a, w.b]);
+        }
+    }
+    nodes.sort_unstable();
+    nodes.dedup();
+    for (k, &i) in wn.pins.iter().enumerate() {
+        let pi = &d.pins[i];
+        for n in nodes.iter().filter_map(|n| p.nodes.get(n)) {
+            if close(pi.sheet, pi.pos, n.sheet, [n.x, n.y]) {
+                link(V::Pin(i), V::Node(n.id), None);
+            }
+        }
+        for &j in &wn.pins[k + 1..] {
+            let pj = &d.pins[j];
+            let same_pin = pi.device == pj.device && pi.pin_no == pj.pin_no;
+            if same_pin || close(pi.sheet, pi.pos, pj.sheet, pj.pos) {
+                link(V::Pin(i), V::Pin(j), None);
+            }
+        }
+    }
+    // neighbours in drawing order, so the result does not depend on hash order
+    let pos = |v: &V| -> (Id, i64, i64) {
+        match v {
+            V::Pin(i) => (d.pins[*i].sheet, (d.pins[*i].pos[0] * 100.0) as i64, (d.pins[*i].pos[1] * 100.0) as i64),
+            V::Node(n) => p.nodes.get(n).map(|n| (n.sheet, (n.x * 100.0) as i64, (n.y * 100.0) as i64)).unwrap_or_default(),
+        }
+    };
+    for list in adj.values_mut() {
+        list.sort_by_key(|(v, _)| pos(v));
+    }
+    let is_end = |v: V| matches!(v, V::Pin(i) if ends.contains(&i));
+    let mut out = vec![];
+    let mut seen: std::collections::HashSet<V> = Default::default();
+    let starts: Vec<V> = ends.iter().map(|&i| V::Pin(i)).collect();
+    for start in starts {
+        if seen.contains(&start) {
+            continue;
+        }
+        // (vertex, nearest end pin before it, last wire since that pin)
+        let mut stack: Vec<(V, Option<usize>, Option<Id>)> = vec![(start, None, None)];
+        while let Some((v, anc, wire)) = stack.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            let (mut anc, mut wire) = (anc, wire);
+            if is_end(v) {
+                let V::Pin(i) = v else { unreachable!() };
+                if let Some(a) = anc {
+                    let (pa, pb) = (&d.pins[a], &d.pins[i]);
+                    if !(pa.device == pb.device && pa.pin_no == pb.pin_no) {
+                        out.push((a, i, wire));
+                    }
+                }
+                anc = Some(i);
+                wire = None;
+            }
+            if let Some(list) = adj.get(&v) {
+                for &(n, w) in list.iter().rev() {
+                    if !seen.contains(&n) {
+                        stack.push((n, anc, w.or(wire)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Destinations of a placed terminal, split [internal, external] (G25). Internal means the
+/// same assignment (`=`) and location (`+`) as the terminal itself. When every destination is
+/// on the same side of that rule (all in the cabinet, or all outside) the location says
+/// nothing, so the drawn sides decide: node 1 internal, node 2 external.
+pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<String>; 2] {
+    let mut dest: Vec<(usize, Option<bool>, String)> = vec![];
+    for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+        let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
+        let Some(wn) = d.wirenets.iter().find(|w| w.pins.contains(&pi)) else { continue };
+        for &o in &wn.pins {
+            if d.pins[o].device == t.id {
+                continue;
+            }
+            let od = &p.devices[&d.pins[o].device];
+            // a signal reference has no place of its own
+            let same = if p.device_comp(od).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+                None
+            } else {
+                Some(od.hla == t.hla && od.loc == t.loc)
+            };
+            let label = pin_label(p, d, o);
+            if !dest.iter().any(|x| x.2 == label) {
+                dest.push((side, same, label));
+            }
+        }
+    }
+    let mixed = dest.iter().any(|x| x.1 == Some(true)) && dest.iter().any(|x| x.1 == Some(false));
+    let mut sides: [Vec<String>; 2] = [vec![], vec![]];
+    for (side, same, label) in dest {
+        let s = match (mixed, same) {
+            (true, Some(true)) => 0,
+            (true, Some(false)) => 1,
+            _ => side,
+        };
+        sides[s].push(label);
+    }
+    sides
 }
 
 pub fn terminals(p: &Project, d: &Derived) -> Table {
@@ -189,25 +320,13 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
                 rows.push(vec![strip.clone(), tno, String::new(), String::new(), String::new(), "not placed".into()]);
                 continue;
             };
-            let mut sides: [Vec<String>; 2] = [vec![], vec![]];
             let mut signal = String::new();
-            for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+            for node_no in [1u32, 2] {
                 if let Some(&pi) = d.pin_index.get(&(g.id, node_no)) {
                     signal = d.potentials[d.pot_of_pin[pi]].signal.clone();
-                    // destinations: other pins in the same wire net
-                    if let Some(wn) = d.wirenets.iter().find(|w| w.pins.contains(&pi)) {
-                        for &o in &wn.pins {
-                            if d.pins[o].device != t.id {
-                                let od = &p.devices[&d.pins[o].device];
-                                // internal = same assignment/location as the strip; otherwise external.
-                                let same = od.hla == t.hla && od.loc == t.loc;
-                                let s = if same { side } else { 1 };
-                                sides[s].push(pin_label(p, d, o));
-                            }
-                        }
-                    }
                 }
             }
+            let sides = terminal_sides(p, d, t, g);
             rows.push(vec![strip.clone(), tno, signal, sides[0].join(", "), sides[1].join(", "), gate_ref(p, g, None)]);
         }
     }
@@ -306,6 +425,28 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
     }
     p.touch();
     p.sheets.iter().find(|s| s.report == Some(kind)).map(|s| s.id)
+}
+
+/// Bring every list that has report sheets up to date when its page set (count or titles)
+/// differs from what the data needs, so a page title never describes another page's body
+/// (G26). Returns true when sheets were changed.
+pub fn sync_report_sheets(p: &mut Project, d: &Derived) -> bool {
+    let mut changed = false;
+    // the contents list every sheet, so it goes last
+    let mut kinds = ReportKind::ALL.to_vec();
+    kinds.retain(|k| *k != ReportKind::Contents);
+    kinds.push(ReportKind::Contents);
+    for kind in kinds {
+        let have: Vec<&str> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| s.title.as_str()).collect();
+        if have.is_empty() {
+            continue;
+        }
+        if page_titles(p, d, kind) != have {
+            update_report_sheets(p, d, kind);
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Modification list: every change documented by the releases, newest release first.

@@ -45,13 +45,13 @@ impl App {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if item(ui, "New", "Ctrl+N", true) {
-                    self.new_project();
+                    self.file_cmd(crate::app::FileAct::New, &ui.ctx().clone());
                 }
                 if item(ui, "Open...", "Ctrl+O", true) {
-                    self.open();
+                    self.file_cmd(crate::app::FileAct::Open, &ui.ctx().clone());
                 }
                 if item(ui, "Close", "", true) {
-                    self.new_project();
+                    self.file_cmd(crate::app::FileAct::Close, &ui.ctx().clone());
                 }
                 if item(ui, "Save", "Ctrl+S", true) {
                     self.save(false);
@@ -86,7 +86,7 @@ impl App {
                 item(ui, "<Recent Files>", "", false);
                 ui.separator();
                 if item(ui, "Exit", "Alt+F4", true) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.file_cmd(crate::app::FileAct::Exit, &ui.ctx().clone());
                 }
             });
             ui.menu_button("Edit", |ui| {

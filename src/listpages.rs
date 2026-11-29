@@ -4,7 +4,7 @@
 
 use crate::engine::Derived;
 use crate::model::*;
-use crate::reports::{natural_key, pin_label, rows_per_page, table};
+use crate::reports::{natural_key, rows_per_page, table, terminal_sides};
 use std::collections::BTreeMap;
 
 pub const TOC_ROW_H: f32 = 5.05;
@@ -92,7 +92,7 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 if let Some(s) = g.sheet.and_then(|s| p.sheet(s)) {
                     col.placement = format!("/{}.{}{}", s.name, p.frame.row_of(g.y), p.frame.column_of(g.x));
                 }
-                for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+                for node_no in [1u32, 2] {
                     let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
                     if col.potential.is_empty() {
                         col.potential = d.potentials[d.pot_of_pin[pi]].signal.clone();
@@ -101,22 +101,11 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                         if let Some(num) = wn.wires.iter().filter_map(|w| p.wires.get(w)).map(|w| w.number.clone()).find(|n| !n.is_empty()) {
                             col.potential = num;
                         }
-                        for &o in &wn.pins {
-                            if d.pins[o].device == t.id {
-                                continue;
-                            }
-                            let od = &p.devices[&d.pins[o].device];
-                            // same assignment/location as the strip = inside the cabinet
-                            let same = od.hla == t.hla && od.loc == t.loc;
-                            let label = pin_label(p, d, o);
-                            if same && side == 0 {
-                                col.internal.push(label);
-                            } else {
-                                col.external.push(label);
-                            }
-                        }
                     }
                 }
+                let [internal, external] = terminal_sides(p, d, t, g);
+                col.internal = internal;
+                col.external = external;
             }
             cols.push(col);
         }

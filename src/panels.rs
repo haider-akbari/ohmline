@@ -32,10 +32,10 @@ impl App {
             ui.spacing_mut().item_spacing.x = 1.0;
             icons::grip(ui);
             if icons::button(ui, Ico::New, "New project", true, false) {
-                self.new_project();
+                self.file_cmd(crate::app::FileAct::New, &ui.ctx().clone());
             }
             if icons::button(ui, Ico::Open, "Open project", true, false) {
-                self.open();
+                self.file_cmd(crate::app::FileAct::Open, &ui.ctx().clone());
             }
             if icons::button(ui, Ico::SaveAs, "Save project as", true, false) {
                 self.save(true);

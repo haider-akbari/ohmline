@@ -183,7 +183,8 @@ pub fn compute(p: &Project) -> Derived {
             }
         }
     }
-    // signal references with the same name join one potential (across sheets)
+    // signal references with the same name join one potential (across sheets). They do not
+    // join wire nets: a wire net is a set of physical conductors, which end at the reference (G24).
     let mut by_sig: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, pp) in pins.iter().enumerate() {
         if let Some(d) = p.devices.get(&pp.device) {
@@ -195,7 +196,6 @@ pub fn compute(p: &Project) -> Derived {
     for list in by_sig.values() {
         for w in list.windows(2) {
             pot.union(w[0], w[1]);
-            wn.union(w[0], w[1]);
         }
     }
 
@@ -828,5 +828,98 @@ mod tests {
         // a wire drawn on top of the 24 V rail is an overlap
         p.add_wire_path(s2, &[[100.0, 40.0], [120.0, 40.0]]);
         assert!(p.conflicts(s2) > 0);
+    }
+
+    // ── gap-log regression tests (docs/ohmline-gap-log.md) ──
+
+    #[test]
+    fn g24_connection_rows_keep_their_own_sheet_and_material() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        let t = crate::reports::wires(&p, &d);
+        let rows: Vec<&Vec<String>> = t.rows.iter().filter(|r| r[1] == "24V").collect();
+        let row = |from: &str, to: &str| rows.iter().find(|r| r[2] == from && r[3] == to).unwrap_or_else(|| panic!("no row {from} -> {to}: {rows:?}"));
+        assert_eq!(row("-G1:+", "→24V")[4..], ["BK", "1.5", "1"]);
+        assert_eq!(row("-S1:11", "-Q1:13")[4..], ["BU", "0.75", "2"]);
+        assert_eq!(row("-S1:11", "-K1:21")[4..], ["BU", "0.75", "2"]);
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn g25_terminal_sides_follow_location() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let term = p.devices.values().find(|dev| dev.name == "X1" && p.pin_name(dev, 1) == "1").unwrap().id;
+        p.devices.get_mut(&term).unwrap().loc = "FIELD".into();
+        let d = compute(&p);
+        let t = crate::reports::terminals(&p, &d);
+        let row = t.rows.iter().find(|r| r[0] == "+FIELD-X1" && r[1] == "1").unwrap();
+        assert_eq!((row[3].as_str(), row[4].as_str()), ("+FIELD-M1:U1", "-K1:2"));
+        let pages = crate::listpages::terminal_pages(&p, &d);
+        let col = pages.iter().filter(|pg| pg.strip == "+FIELD-X1").flat_map(|pg| &pg.cols).find(|c| c.number == "1").unwrap();
+        assert_eq!((col.internal.clone(), col.external.clone()), (vec!["+FIELD-M1:U1".to_string()], vec!["-K1:2".to_string()]));
+    }
+
+    #[test]
+    fn g26_report_sheets_follow_the_data() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        assert!(!crate::reports::sync_report_sheets(&mut p, &d), "demo report sheets start in sync");
+        // grow -X1 to 41 terminals: it needs two pages, and -X2 must keep its own
+        for _ in 0..38 {
+            p.add_terminal("TB-2.5-GY", 1, "X1", "", "");
+        }
+        let d = compute(&p);
+        assert!(crate::reports::sync_report_sheets(&mut p, &d));
+        let d = compute(&p);
+        let pages = crate::listpages::terminal_pages(&p, &d);
+        for s in p.sheets.iter().filter(|s| s.report == Some(ReportKind::Terminals)) {
+            assert_eq!(s.title, pages[s.report_page as usize].strip, "sheet {} title vs body", s.name);
+        }
+        assert!(p.sheets.iter().any(|s| s.report == Some(ReportKind::Terminals) && s.title == "-X2"));
+    }
+
+    #[test]
+    fn g28_field_removal_and_late_sheets_in_history() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let mut changed = p.clone();
+        changed.fields.retain(|_, f| f.loc != "DESK");
+        assert_eq!(crate::revision::compare(&changed, &p.last_release().unwrap().snapshot).len(), 1);
+        let mut extended = p.clone();
+        let added = extended.add_sheet("99", "Added after release", DocType::Schematic);
+        let hist = extended.sheet_history(extended.sheet(added).unwrap());
+        assert!(hist.iter().all(|r| r[0] != p.last_release().unwrap().index()));
+    }
+
+    #[test]
+    fn g29_first_placement_takes_the_first_free_tag() {
+        let lib = crate::seed::library();
+        let mut p = Project::new("First placement");
+        let sheet = p.add_sheet("1", "Circuit", DocType::Schematic);
+        let mut got = vec![];
+        for name in ["CTR-09-24DC", "TB-2.5-GY", "TB-2.5-GY"] {
+            p.import_component(&lib, name, 1);
+            let id = p.create_device(name, 1).unwrap();
+            let (hla, loc) = p.area_at(sheet, [40.0, 40.0]);
+            p.init_area(id, &hla, &loc);
+            let dev = &p.devices[&id];
+            let term = p.device_comp(dev).unwrap().kind == CompKind::Terminal;
+            got.push(if term { format!("{}:{}", p.designation(dev), p.pin_name(dev, 1)) } else { p.designation(dev) });
+        }
+        assert_eq!(got, ["-K1", "-X1:1", "-X1:2"]);
+    }
+
+    #[test]
+    fn g35_pdf_keeps_units() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
+        assert!(pdf.contains(r"2.5 mm\262"), r"mm² must be WinAnsi \262");
+        assert!(!pdf.contains("mm?"));
+        assert!(pdf.contains("/BaseFont /Symbol"));
     }
 }

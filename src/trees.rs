@@ -50,6 +50,8 @@ enum DevCmd {
     Goto(Id),
     Place(Id),
     OneByOne,
+    /// place these symbols one after the other (device menu, G12)
+    OneByOneOf(Vec<Id>),
     Props(Id),
     Table,
     Delete(Id),
@@ -955,9 +957,29 @@ impl App {
         }
     }
 
+    /// Place One-by-One: the marked unplaced symbols follow the cursor in turn.
+    fn dev_cmd_one_by_one(&mut self) {
+        let mut q: std::collections::VecDeque<Id> = self.dev_tree_sel.iter().copied().filter(|g| self.project.gates.get(g).map(|x| x.sheet.is_none()).unwrap_or(false)).collect();
+        if let Some(first) = q.pop_front() {
+            let n = q.len() + 1;
+            self.place_queue = q;
+            self.tool = Tool::PlaceGate { gate: first, rot: 0 };
+            self.log(format!("I - Place One-by-One: {n} symbols follow the cursor in turn"));
+        }
+    }
+
     /// Device menu in the Devices tree (observed in the original).
     fn device_menu(&self, r: &egui::Response, id: Id, gates: &[GateInst], cmd: &mut Option<DevCmd>) {
         r.context_menu(|ui| {
+            // a device with unplaced symbols offers to place them (G12)
+            let unplaced: Vec<Id> = gates.iter().filter(|g| g.sheet.is_none()).map(|g| g.id).collect();
+            if item(ui, "Place", "", !unplaced.is_empty()) {
+                *cmd = Some(DevCmd::Place(unplaced[0]));
+            }
+            if item(ui, "Place One-by-One", "", !unplaced.is_empty()) {
+                *cmd = Some(DevCmd::OneByOneOf(unplaced.clone()));
+            }
+            ui.separator();
             // Ohmline has no device views (cabinet/panel views) yet
             item(ui, "Place New Device View...", "", false);
             if item(ui, "Insert Terminal Plan...", "", true) {
@@ -1209,15 +1231,11 @@ impl App {
                 self.dnd = true;
                 self.dev_tree_sel = vec![g];
             }
-            DevCmd::OneByOne => {
-                let mut q: std::collections::VecDeque<Id> = self.dev_tree_sel.iter().copied().filter(|g| self.project.gates.get(g).map(|x| x.sheet.is_none()).unwrap_or(false)).collect();
-                if let Some(first) = q.pop_front() {
-                    let n = q.len() + 1;
-                    self.place_queue = q;
-                    self.tool = Tool::PlaceGate { gate: first, rot: 0 };
-                    self.log(format!("I - Place One-by-One: {n} symbols follow the cursor in turn"));
-                }
+            DevCmd::OneByOneOf(list) => {
+                self.dev_tree_sel = list;
+                self.dev_cmd_one_by_one();
             }
+            DevCmd::OneByOne => self.dev_cmd_one_by_one(),
             DevCmd::Props(d) => {
                 self.checkpoint();
                 self.props = Some(Props::Device(d));

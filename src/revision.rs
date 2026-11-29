@@ -78,8 +78,10 @@ impl Revision {
     pub fn index(&self) -> String {
         format!("{}.{}", self.version, self.revision)
     }
+    /// A project release lists every sheet it issued; a sheet created later is not part of
+    /// it (G28).
     pub fn applies_to(&self, sheet: Id) -> bool {
-        self.kind == ReleaseKind::Project || self.sheets.contains(&sheet)
+        self.sheets.contains(&sheet)
     }
 }
 
@@ -240,6 +242,12 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
             None => push(Some(f.sheet), "Field".into(), format!("field ={} +{} added", f.hla, f.loc), Some(f.lo)),
             Some(o) if o != f => push(Some(f.sheet), "Field".into(), format!("field changed to ={} +{}", f.hla, f.loc), Some(f.lo)),
             _ => {}
+        }
+    }
+    // a removed field is a change on its sheet (G28)
+    for o in old.fields.values() {
+        if !p.fields.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
+            push(Some(o.sheet), "Field".into(), format!("field ={} +{} deleted", o.hla, o.loc), Some(o.lo));
         }
     }
     out

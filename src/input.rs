@@ -115,9 +115,9 @@ impl App {
         }
         // ── file / edit ──
         if ctrl(Key::N) {
-            self.new_project();
+            self.file_cmd(crate::app::FileAct::New, ctx);
         } else if ctrl(Key::O) {
-            self.open();
+            self.file_cmd(crate::app::FileAct::Open, ctx);
         } else if ctrl(Key::S) {
             self.save(false);
         } else if ctrl(Key::P) {
@@ -801,7 +801,13 @@ impl App {
                     self.project.touch();
                     let sheet = self.cur_sheet;
                     self.settle_wires(sheet, "The connection");
-                    pts.clear();
+                    // one connection per command, as in the reference: back to Ready (G4)
+                    self.tool = Tool::Select;
+                    return;
+                } else if finish && pts.len() < 2 && resp.secondary_clicked() {
+                    // right-click with nothing drawn ends the command
+                    self.tool = Tool::Select;
+                    return;
                 } else if finish {
                     pts.clear();
                 }
@@ -832,6 +838,8 @@ impl App {
                                 let gates: Vec<Id> = self.project.device_gates(dev).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
                                 if self.settle_symbols(&gates, "Placing") {
                                     self.log(msg);
+                                    // one device per drop, then Ready (G1)
+                                    self.tool = Tool::Select;
                                 } else {
                                     self.sel = None;
                                 }
@@ -1187,8 +1195,9 @@ impl App {
                 if let Some(last) = pts.last() {
                     let free = ui_shift;
                     let elbow = if free { *last } else if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] };
-                    pen.line(*last, elbow, 0.25, BLUE);
-                    pen.line(elbow, sp, 0.25, BLUE);
+                    // the leg still following the cursor is a dashed rubber band (G4)
+                    pen.dashed(*last, elbow, 0.25, BLUE);
+                    pen.dashed(elbow, sp, 0.25, BLUE);
                     for w in pts.windows(2) {
                         pen.line(w[0], w[1], 0.25, BLUE);
                     }

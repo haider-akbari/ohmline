@@ -163,6 +163,10 @@ pub struct App {
     pub(crate) undo: Vec<Project>,
     pub(crate) redo: Vec<Project>,
     pub(crate) saved_rev: u64,
+    /// A file command waiting for the "save changes?" answer (G27).
+    pub(crate) pending_file: Option<FileAct>,
+    /// The window may close: nothing unsaved, or the user answered.
+    pub(crate) close_ok: bool,
     pub(crate) cur_sheet: Id,
     pub(crate) zoom: f32,
     pub(crate) pan: Vec2,
@@ -311,6 +315,8 @@ impl App {
             undo: vec![],
             redo: vec![],
             saved_rev: 1,
+            pending_file: None,
+            close_ok: false,
             cur_sheet,
             zoom: 2.0,
             pan: Vec2::ZERO,
@@ -428,6 +434,12 @@ impl App {
     pub(crate) fn refresh(&mut self) {
         if self.derived.rev != self.project.rev {
             self.derived = engine::compute(&self.project);
+            // report sheets follow the data: a page set that no longer matches is redone
+            // before anything draws or exports it (G26)
+            if crate::reports::sync_report_sheets(&mut self.project, &self.derived) {
+                self.derived = engine::compute(&self.project);
+                self.ensure_sheet();
+            }
             if let Some(k) = self.hi_net {
                 if k >= self.derived.potentials.len() {
                     self.hi_net = None;
@@ -445,13 +457,74 @@ impl App {
             self.path.clone()
         };
         let Some(path) = path else { return };
-        match serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string())) {
+        match serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string()).and_then(|s| write_safely(&path, s.as_bytes())) {
             Ok(()) => {
                 self.log(format!("I - Project saved to {}", path.display()));
                 self.path = Some(path);
                 self.saved_rev = self.project.rev;
             }
             Err(e) => self.log(format!("E - Save failed: {e}")),
+        }
+    }
+
+    pub(crate) fn dirty(&self) -> bool {
+        self.project.rev != self.saved_rev
+    }
+
+    /// New, Open, Close or Exit: with unsaved changes ask first (G27).
+    pub(crate) fn file_cmd(&mut self, act: FileAct, ctx: &egui::Context) {
+        if self.dirty() {
+            self.pending_file = Some(act);
+        } else {
+            self.run_file_cmd(act, ctx);
+        }
+    }
+
+    fn run_file_cmd(&mut self, act: FileAct, ctx: &egui::Context) {
+        match act {
+            FileAct::New | FileAct::Close => self.new_project(),
+            FileAct::Open => self.open(),
+            FileAct::Exit => {
+                self.close_ok = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// The "save changes?" question of a pending file command, and the window's close button.
+    pub(crate) fn file_guard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.close_ok && self.shot.is_none() {
+            if self.dirty() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.pending_file = Some(FileAct::Exit);
+            }
+        }
+        let Some(act) = self.pending_file else { return };
+        let mut open = true;
+        let mut answer = None;
+        let name = self.project.name.clone();
+        crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
+            ui.add_space(6.0);
+            ui.label(format!("Do you want to save the changes to project '{name}'?"));
+            ui.add_space(10.0);
+            answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true), ("Cancel", true)]);
+        });
+        match (answer, open) {
+            (Some(0), _) => {
+                self.pending_file = None;
+                self.save(false);
+                // a cancelled or failed save keeps the work and the question's command undone
+                if !self.dirty() {
+                    self.run_file_cmd(act, ctx);
+                }
+            }
+            (Some(1), _) => {
+                self.pending_file = None;
+                self.saved_rev = self.project.rev;
+                self.run_file_cmd(act, ctx);
+            }
+            (Some(_), _) | (None, false) => self.pending_file = None,
+            _ => {}
         }
     }
 
@@ -476,12 +549,14 @@ impl App {
     }
 
     pub(crate) fn new_project(&mut self) {
-        self.checkpoint();
         let mut p = Project::new("Untitled");
         p.add_sheet("0", "Cover sheet", DocType::Cover);
         p.add_sheet("1", "Circuit diagram", DocType::Schematic);
         self.project = p;
         self.bump_rev();
+        self.saved_rev = self.project.rev;
+        self.undo.clear();
+        self.redo.clear();
         self.path = None;
         self.cur_sheet = self.project.sheets[1].id;
         self.need_fit = true;
@@ -1263,6 +1338,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS_BG)).show(ui, |ui| self.canvas(ui));
 
         self.dialogs(&ctx);
+        self.file_guard(&ctx);
 
         // --screenshot: draw ~120 frames, save the window picture, exit
         if let Some(shot) = self.shot.as_mut() {
@@ -1290,6 +1366,36 @@ impl eframe::App for App {
     }
 }
 
+/// File commands that replace or close the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileAct {
+    New,
+    Open,
+    Close,
+    Exit,
+}
+
+/// Write `bytes` to `path` without ever leaving a half-written project there (G27): write a
+/// temporary file next to it, flush it to disk, then replace the old file in one step. If
+/// anything fails, the previous file is untouched.
+pub(crate) fn write_safely(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res.map_err(|e| e.to_string())
+}
+
 fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
@@ -1303,4 +1409,24 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
     }
     let im = image::RgbaImage::from_raw(w as u32, h as u32, buf).ok_or("bad image size")?;
     im.save(path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn g27_safe_save_replaces_the_file_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("ohmline-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.ohm");
+        std::fs::write(&path, b"old").unwrap();
+        super::write_safely(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(!dir.join("p.ohm.tmp").exists());
+        // a destination that cannot be written leaves the old file as it was
+        let blocked = dir.join("sub");
+        std::fs::create_dir_all(blocked.join("x.ohm")).unwrap();
+        assert!(super::write_safely(&blocked.join("x.ohm"), b"new").is_err());
+        assert!(blocked.join("x.ohm").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

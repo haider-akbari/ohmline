@@ -769,11 +769,15 @@ impl Project {
         let Some(d) = self.devices.get(&dev) else { return };
         let Some(c) = self.device_comp(d).cloned() else { return };
         let strip = d.name.clone();
+        // The provisional name from create_device must not count as taken (G29): look for
+        // the next free name with this device left out.
+        let Some(me) = self.devices.remove(&dev) else { return };
         let (name, term_no) = match c.kind {
             CompKind::Device => (self.next_device_name(&c.letter_code, hla, loc), None),
             CompKind::Terminal => (strip.clone(), Some(self.next_terminal_no_at(&strip, hla, loc))),
             CompKind::SignalRef => (strip.clone(), None),
         };
+        self.devices.insert(dev, me);
         if let Some(d) = self.devices.get_mut(&dev) {
             d.name = name;
             d.hla = hla.to_string();
