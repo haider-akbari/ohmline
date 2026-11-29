@@ -1,0 +1,5 @@
+# The Windows GNU Rust toolchain needs `dlltool` (it calls the `as` assembler beside it) to make
+# import libraries for crates that link Windows DLLs directly. Both ship in tools/bin, so a plain
+# `cargo build` works without a separate MinGW install.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-Cdlltool=C:/Users/DELL/Desktop/Craft/app/tools/bin/dlltool.exe"]

@@ -1,0 +1,22 @@
+[package]
+name = "ohmline"
+version = "0.1.0"
+edition = "2021"
+description = "Ohmline - an independent electrical schematic design tool (component-database driven, master/slave symbols, live connectivity)"
+
+[[bin]]
+name = "ohmline"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "accesskit", "clipboard"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.18"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

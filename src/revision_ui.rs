@@ -1,0 +1,164 @@
+//! Add-ons → Revision Management: release dialogs, free comparison and the status window.
+
+use crate::app::App;
+use crate::model::*;
+use crate::revision::{compare, ReleaseKind};
+use eframe::egui;
+
+impl App {
+    pub(crate) fn open_release(&mut self, kind: ReleaseKind) {
+        if kind == ReleaseKind::Modification && self.project.revisions.is_empty() {
+            self.log("W - A modification release needs an earlier project release (Revision Management → Project Release)");
+            return;
+        }
+        let user = self.project.sheet(self.cur_sheet).map(|s| s.drawn_by.clone()).unwrap_or_default();
+        self.rev_dialog = Some((kind, String::new(), user));
+    }
+
+    /// Free comparison: list what changed since the last release, without releasing.
+    pub(crate) fn free_comparison(&mut self) {
+        let Some(last) = self.project.last_release() else {
+            self.log("W - Nothing to compare with yet: make a project release first");
+            return;
+        };
+        let idx = last.index();
+        let changes = compare(&self.project, &last.snapshot);
+        self.log(format!("I - Free comparison with release {idx}: {} change(s)", changes.len()));
+        for c in changes.iter().take(200) {
+            let sheet = if c.sheet_name.is_empty() { String::new() } else { format!("sheet {}: ", c.sheet_name) };
+            self.log(format!("    {sheet}{} – {}", c.object, c.what));
+        }
+    }
+
+    pub(crate) fn delete_change_marks(&mut self) {
+        self.checkpoint();
+        let n = self.project.change_marks.len();
+        self.project.change_marks.clear();
+        self.project.touch();
+        self.log(format!("I - {n} change mark(s) removed"));
+    }
+
+    pub(crate) fn revision_windows(&mut self, ctx: &egui::Context) {
+        if let Some((kind, mut text, mut user)) = self.rev_dialog.clone() {
+            let mut open = true;
+            let mut go = false;
+            let (v, r) = self.project.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
+            let next = match kind {
+                ReleaseKind::Project => format!("{}.0", v + 1),
+                ReleaseKind::Modification => format!("{}.{}", v.max(1), r + 1),
+            };
+            let pending = self.project.last_release().map(|l| compare(&self.project, &l.snapshot)).unwrap_or_default();
+            let title = if kind == ReleaseKind::Project { "Project Release" } else { "Modification Release" };
+            egui::Window::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
+                egui::Grid::new("relg").num_columns(2).show(ui, |ui| {
+                    ui.label("New index");
+                    ui.strong(&next);
+                    ui.end_row();
+                    ui.label("Modification text");
+                    ui.text_edit_singleline(&mut text);
+                    ui.end_row();
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut user);
+                    ui.end_row();
+                    ui.label("Date");
+                    ui.label(today());
+                    ui.end_row();
+                });
+                ui.separator();
+                match kind {
+                    ReleaseKind::Project => {
+                        ui.label("The project gets a new version. All change marks are removed, the release is entered in the title block of every sheet and the state is archived for later comparison.");
+                    }
+                    ReleaseKind::Modification => {
+                        let mut sheets: Vec<&str> = pending.iter().filter(|c| c.sheet.is_some()).map(|c| c.sheet_name.as_str()).collect();
+                        sheets.sort();
+                        sheets.dedup();
+                        ui.label(format!(
+                            "{} change(s) since the last release, on sheet(s) {}. Changed objects get change marks, the release is entered in the title block of these sheets and listed in the Modification list.",
+                            pending.len(),
+                            if sheets.is_empty() { "–".to_string() } else { sheets.join(", ") }
+                        ));
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            egui::Grid::new("pend").striped(true).show(ui, |ui| {
+                                for c in pending.iter().take(300) {
+                                    ui.label(&c.sheet_name);
+                                    ui.label(&c.object);
+                                    ui.label(&c.what);
+                                    ui.end_row();
+                                }
+                            });
+                        });
+                    }
+                }
+                ui.separator();
+                if ui.button(format!("Release as {next}")).clicked() {
+                    go = true;
+                }
+            });
+            if go {
+                self.checkpoint();
+                let (idx, n) = self.project.release(kind, &text, &user);
+                // the modification list follows the releases
+                if kind == ReleaseKind::Modification || self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Changes)) {
+                    self.refresh();
+                    let d = std::mem::take(&mut self.derived);
+                    crate::reports::update_report_sheets(&mut self.project, &d, ReportKind::Changes);
+                    self.derived = d;
+                }
+                self.log(format!("I - {} {idx} released ({n} change(s) documented)", if kind == ReleaseKind::Project { "Project" } else { "Modification" }));
+                self.rev_dialog = None;
+            } else if !open {
+                self.rev_dialog = None;
+            } else {
+                self.rev_dialog = Some((kind, text, user));
+            }
+        }
+        if self.show_rev_status {
+            let mut open = true;
+            let mut jump = None;
+            egui::Window::new("Revision Management – Status").open(&mut open).resizable(true).default_size([620.0, 360.0]).show(ctx, |ui| {
+                if self.project.revisions.is_empty() {
+                    ui.label("No release yet. Add-ons → Revision Management → Project Release archives the current state.");
+                }
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::Grid::new("revst").striped(true).spacing([12.0, 3.0]).show(ui, |ui| {
+                        for h in ["Index", "Kind", "Date", "Name", "Text", "Sheets", "Changes"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for r in self.project.revisions.iter().rev() {
+                            ui.label(r.index());
+                            ui.label(if r.kind == ReleaseKind::Project { "Project release" } else { "Modification" });
+                            ui.label(&r.date);
+                            ui.label(&r.user);
+                            ui.label(&r.text);
+                            let names: Vec<String> = if r.kind == ReleaseKind::Project {
+                                vec!["all".into()]
+                            } else {
+                                r.sheets.iter().filter_map(|s| self.project.sheet(*s)).map(|s| s.name.clone()).collect()
+                            };
+                            ui.label(names.join(", "));
+                            ui.label(r.changes.len().to_string());
+                            ui.end_row();
+                        }
+                    });
+                    if !self.project.change_marks.is_empty() {
+                        ui.separator();
+                        ui.strong(format!("{} change mark(s) on the sheets", self.project.change_marks.len()));
+                        for m in &self.project.change_marks {
+                            let sname = self.project.sheet(m.sheet).map(|s| s.name.clone()).unwrap_or_default();
+                            if ui.link(format!("{} on sheet {} at {}{}", m.index, sname, self.project.frame.row_of(m.at[1]), self.project.frame.column_of(m.at[0]))).clicked() {
+                                jump = Some((m.sheet, m.at));
+                            }
+                        }
+                    }
+                });
+            });
+            if let Some((s, at)) = jump {
+                self.goto_sheet(s);
+                self.center_on = Some(at);
+            }
+            self.show_rev_status = open;
+        }
+    }
+}

@@ -1,0 +1,640 @@
+//! Main menu bar laid out like the reference product's menus (same menus, order and
+//! shortcuts). Commands Ohmline does not have yet are shown greyed out, as the reference
+//! greys out commands that do not apply.
+
+use crate::app::*;
+use crate::engine;
+use crate::geom::{mirror_x, mirror_y};
+use crate::model::*;
+use eframe::egui;
+
+/// One menu entry; returns true when clicked (and closes the menu).
+pub(crate) fn item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let mut b = egui::Button::new(label);
+    if !shortcut.is_empty() {
+        b = b.shortcut_text(shortcut);
+    }
+    let r = ui.add_enabled(enabled, b);
+    if r.clicked() {
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
+/// A checkable menu entry (the reference shows a tick in front).
+pub(crate) fn check(ui: &mut egui::Ui, label: &str, shortcut: &str, on: &mut bool) -> bool {
+    let mut b = egui::Button::new(format!("{}  {label}", if *on { "✔" } else { "   " }));
+    if !shortcut.is_empty() {
+        b = b.shortcut_text(shortcut);
+    }
+    if ui.add(b).clicked() {
+        *on = !*on;
+        ui.close();
+        true
+    } else {
+        false
+    }
+}
+
+impl App {
+    pub(crate) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let gate = matches!(self.sel, Some(Sel::Gate(_)));
+        let any = self.sel.is_some();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if item(ui, "New", "Ctrl+N", true) {
+                    self.new_project();
+                }
+                if item(ui, "Open...", "Ctrl+O", true) {
+                    self.open();
+                }
+                if item(ui, "Close", "", true) {
+                    self.new_project();
+                }
+                if item(ui, "Save", "Ctrl+S", true) {
+                    self.save(false);
+                }
+                if item(ui, "Save As...", "F12", true) {
+                    self.save(true);
+                }
+                ui.separator();
+                ui.menu_button("Import", |ui| {
+                    item(ui, "Drawing...", "", false);
+                    item(ui, "DXF/DWG...", "", false);
+                    item(ui, "Image...", "", false);
+                    item(ui, "Schematic", "", false);
+                });
+                ui.menu_button("Export", |ui| {
+                    item(ui, "Drawing...", "", false);
+                    item(ui, "DXF/DWG...", "", false);
+                    if item(ui, "PDF...", "", true) {
+                        self.export_pdf();
+                    }
+                    if item(ui, "Lists as CSV...", "", true) {
+                        self.export_csv();
+                    }
+                    item(ui, "As Image...", "", false);
+                });
+                ui.separator();
+                if item(ui, "Print...", "Ctrl+P", true) {
+                    self.export_pdf();
+                }
+                item(ui, "Print Setup...", "", false);
+                ui.separator();
+                item(ui, "<Recent Files>", "", false);
+                ui.separator();
+                if item(ui, "Exit", "Alt+F4", true) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if item(ui, "Undo", "Alt+Backspace", !self.undo.is_empty()) {
+                    self.do_undo();
+                }
+                if item(ui, "Redo", "Ctrl+Y", !self.redo.is_empty()) {
+                    self.do_redo();
+                }
+                ui.separator();
+                if item(ui, "Cut", "Ctrl+X", gate) {
+                    self.cut_selection();
+                }
+                if item(ui, "Copy", "Ctrl+C", gate) {
+                    self.copy_selection();
+                }
+                if item(ui, "Paste", "Ctrl+V", !self.clipboard.is_empty()) {
+                    self.start_paste();
+                }
+                item(ui, "Paste Extended", "Ctrl+Shift+V", false);
+                if item(ui, "Duplicate", "Ctrl+D", gate) && self.copy_selection() {
+                    self.start_paste();
+                }
+                ui.separator();
+                if item(ui, "Move (Rotate)", "Ctrl+M", gate) {
+                    self.start_follow_move();
+                }
+                if item(ui, "Modify", "", any) {
+                    self.open_props_for_sel();
+                }
+                if item(ui, "Delete", "Delete", any) {
+                    self.delete_selected();
+                }
+                if item(ui, "Unconnect Keep Signals", "", gate) {
+                    self.unconnect_selected();
+                }
+                if item(ui, "Unconnect Delete Signals", "", gate) {
+                    self.unconnect_selected();
+                }
+                ui.separator();
+                if item(ui, "Rotate", "R", gate) {
+                    self.rotate_selected();
+                }
+                if item(ui, "Mirror on X-axis", "X", gate) {
+                    self.orient(mirror_x);
+                }
+                if item(ui, "Mirror on Y-axis", "Y", gate) {
+                    self.orient(mirror_y);
+                }
+                if item(ui, "Rotation/Mirroring...", "Ctrl+T", gate) {
+                    self.show_rotdlg = true;
+                }
+                item(ui, "Change Signals on Selected Pins", "Ctrl+W", false);
+                ui.separator();
+                if item(ui, "Select all", "Ctrl+A", true) {
+                    self.select_all();
+                }
+                if item(ui, "Select next object", "N", true) {
+                    self.select_next();
+                }
+                item(ui, "Group Objects", "", false);
+                ui.separator();
+                if item(ui, "Search...", "F3", true) {
+                    self.show_search = true;
+                }
+                if item(ui, "Reset Highlight", "Shift+F3", self.hi_net.is_some() || !self.hi_gates.is_empty()) {
+                    self.hi_net = None;
+                    self.hi_gates.clear();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if item(ui, "Zoom", "Z", true) {
+                    self.tool = Tool::Zoom { start: None };
+                }
+                if item(ui, "Fit To Window", "O", true) {
+                    self.need_fit = true;
+                }
+                if item(ui, "Adjust Zoom", "J", true) {
+                    self.adjust_zoom();
+                }
+                if item(ui, "Full Screen", "F11", true) {
+                    self.fullscreen = !self.fullscreen;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                }
+                ui.separator();
+                item(ui, "Levels...", "L", false);
+                check(ui, "Grid", "", &mut self.show_grid);
+                check(ui, "Crosshairs", "", &mut self.crosshair);
+                check(ui, "Connection Types", "", &mut self.connection_types);
+                check(ui, "Open Connection Ends", "", &mut self.mark_open_ends);
+                ui.separator();
+                ui.menu_button("Project Windows", |ui| {
+                    if item(ui, "Sheet", "", true) {
+                        self.left_tab = LeftTab::Sheet;
+                    }
+                    if item(ui, "Devices", "", true) {
+                        self.left_tab = LeftTab::Devices;
+                    }
+                });
+                ui.menu_button("Database Windows", |ui| {
+                    if item(ui, "Component", "", true) {
+                        self.right_tab = RightTab::Component;
+                    }
+                    if item(ui, "Symbol", "", true) {
+                        self.right_tab = RightTab::Symbol;
+                    }
+                    if item(ui, "Misc", "", true) {
+                        self.right_tab = RightTab::Misc;
+                    }
+                });
+                ui.menu_button("Output Windows", |ui| {
+                    if item(ui, "Messages", "", true) {
+                        self.bottom_tab = BottomTab::Messages;
+                    }
+                    if item(ui, "Results", "", true) {
+                        self.bottom_tab = BottomTab::Results;
+                    }
+                });
+                if item(ui, "Signal Tree", "", true) {
+                    self.left_tab = LeftTab::Signals;
+                }
+                ui.separator();
+                if item(ui, "Properties", "", any) {
+                    self.open_props_for_sel();
+                }
+                ui.separator();
+                check(ui, "Preview Window", "", &mut self.show_preview);
+                if item(ui, "Device Table", "", true) {
+                    self.show_device_table = true;
+                }
+                if item(ui, "Sheet Table", "", true) {
+                    self.open_report(4);
+                }
+                if item(ui, "Connection Table", "", true) {
+                    self.open_report(2);
+                }
+                if item(ui, "Terminal Table", "", true) {
+                    self.open_report(3);
+                }
+                if item(ui, "Bill of Material", "", true) {
+                    self.open_report(0);
+                }
+                check(ui, "Status Bar", "", &mut self.show_status);
+                ui.separator();
+                if item(ui, "Refresh", "F5", true) {
+                    self.project.touch();
+                }
+            });
+            ui.menu_button("Insert", |ui| {
+                if item(ui, "Sheet...", "", true) {
+                    self.open_new_sheet_dialog(None);
+                }
+                item(ui, "Shared Sheet", "", false);
+                if item(ui, "Field", "", true) {
+                    self.tool = Tool::Field { start: None };
+                }
+                if item(ui, "Terminal Plan...", "", true) {
+                    self.insert_report_sheets(ReportKind::Terminals);
+                }
+                ui.separator();
+                if item(ui, "Last Symbol", "D", self.last_comp.is_some()) {
+                    if let Some((n, v)) = self.last_comp.clone() {
+                        self.start_place_comp(&n, v);
+                    }
+                }
+                item(ui, "Block...", "", false);
+                item(ui, "Dynamic Symbol", "", false);
+                ui.add_enabled_ui(false, |ui| {
+                    ui.menu_button("Graphic", |_ui| {});
+                });
+                item(ui, "Dimension", "M", false);
+                item(ui, "Running Dimension", "", false);
+                if item(ui, "Text...", "T", true) {
+                    self.tool = Tool::Text;
+                }
+                item(ui, "Contour...", "", false);
+                item(ui, "Attribute Text...", "", false);
+                item(ui, "Variant Text...", "", false);
+                ui.separator();
+                if item(ui, "Connection", "C", true) {
+                    self.tool = Tool::Wire(vec![]);
+                }
+                item(ui, "Curve Connection", "B", false);
+                item(ui, "Multi-Connection", "", false);
+                item(ui, "Reconnect Connection", "", false);
+                item(ui, "Connect Open End", "", false);
+                ui.menu_button("Autoconnect", |ui| {
+                    if item(ui, "Inside Area", "", true) {
+                        self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
+                    }
+                    if item(ui, "Inside Area Vertical", "", true) {
+                        self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
+                    }
+                    if item(ui, "Inside Area Horizontal", "", true) {
+                        self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
+                    }
+                });
+                item(ui, "Default Wire", "", false);
+                item(ui, "Default Hose/Tube", "", false);
+                item(ui, "Update connector pin terminal", "", false);
+                item(ui, "Cable...", "", false);
+                item(ui, "Node", "", false);
+                item(ui, "Template Symbol", "/", false);
+                ui.separator();
+                if item(ui, "Signal Reference (outgoing)", "", true) {
+                    self.start_place_comp("SIG-OUT", 1);
+                }
+                if item(ui, "Signal Reference (incoming)", "", true) {
+                    self.start_place_comp("SIG-IN", 1);
+                }
+                ui.separator();
+                item(ui, "Mount...", "", false);
+                item(ui, "Cable Duct...", "", false);
+                ui.separator();
+                item(ui, "Object...", "", false);
+                item(ui, "File...", "", false);
+            });
+            ui.menu_button("Format", |ui| {
+                if item(ui, "Connection Properties...", "", matches!(self.sel, Some(Sel::Wire(_)))) {
+                    self.open_props_for_sel();
+                }
+                if item(ui, "Device Properties...", "", gate) {
+                    self.open_props_for_sel();
+                }
+                item(ui, "Symbol Properties...", "", false);
+                if item(ui, "Text Properties...", "", matches!(self.sel, Some(Sel::Text(_)))) {
+                    self.open_props_for_sel();
+                }
+                if item(ui, "Sheet Properties...", "", true) {
+                    self.checkpoint();
+                    self.props = Some(Props::Sheet(self.cur_sheet));
+                }
+                if item(ui, "Properties of Selected Sheets...", "", true) {
+                    self.open_multi_sheet_props();
+                }
+                if item(ui, "Field Properties...", "", matches!(self.sel, Some(Sel::Field(_)))) {
+                    self.open_props_for_sel();
+                }
+                ui.separator();
+                if item(ui, "Plot Frame (Sheet Format)...", "", true) {
+                    self.show_frame_editor = true;
+                }
+                item(ui, "Supply Properties...", "", false);
+                ui.separator();
+                if item(ui, "Device Table...", "", true) {
+                    self.show_device_table = true;
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                // order as in the running original: database editor, customize, verify,
+                // calculation, reports, settings
+                if item(ui, "Start Database Editor", "", true) {
+                    self.open_editor();
+                }
+                item(ui, "Customize...", "", false);
+                ui.separator();
+                if item(ui, "Verify", "", true) {
+                    self.run_check();
+                }
+                item(ui, "Calculation", "", false);
+                ui.menu_button("Reports", |ui| {
+                    // Sheet: the lists as sheets of the project (inserted again = brought up to date)
+                    ui.menu_button("Sheet", |ui| {
+                        for (label, k) in [
+                            ("Contents", ReportKind::Contents),
+                            ("Bill of Material", ReportKind::Bom),
+                            ("Connections", ReportKind::Connections),
+                            ("Terminals", ReportKind::Terminals),
+                            ("Devices", ReportKind::Devices),
+                            ("Modifications", ReportKind::Changes),
+                        ] {
+                            if item(ui, label, "", true) {
+                                self.insert_report_sheets(k);
+                            }
+                        }
+                        item(ui, "Cables", "", false);
+                        item(ui, "Hoses/Tubes", "", false);
+                        ui.separator();
+                        if item(ui, "Update All Report Sheets", "", true) {
+                            self.update_all_report_sheets();
+                        }
+                    });
+                    ui.menu_button("Excel", |ui| {
+                        if item(ui, "All Lists as CSV (Excel)...", "", true) {
+                            self.export_csv();
+                        }
+                    });
+                    ui.add_enabled_ui(false, |ui| {
+                        ui.menu_button("Word", |_ui| {});
+                        ui.menu_button("Access", |_ui| {});
+                    });
+                    ui.menu_button("ASCII", |ui| {
+                        for (i, n) in ["Bill of Material", "Device List", "Connection List", "Terminal Plan", "Table of Contents"].iter().enumerate() {
+                            if item(ui, n, "", true) {
+                                self.open_report(i);
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                if item(ui, "Wire Numbering", "", true) {
+                    self.run_numbering();
+                }
+                if item(ui, "Clear Wire Numbers", "", true) {
+                    self.checkpoint();
+                    engine::clear_wire_numbers(&mut self.project);
+                    self.log("I - Wire numbers cleared");
+                }
+                if item(ui, "Renumber Devices", "", true) {
+                    self.renumber_devices();
+                }
+                if item(ui, "Update Project from Library", "", true) {
+                    self.update_from_library();
+                }
+                ui.separator();
+                item(ui, "Reload Settings...", "", false);
+                if item(ui, "Settings...", "S", true) {
+                    self.checkpoint();
+                    self.props = Some(Props::Project);
+                }
+                if item(ui, "Electric Settings...", "", true) {
+                    self.checkpoint();
+                    self.props = Some(Props::Project);
+                }
+                item(ui, "Fluid Settings...", "", false);
+            });
+            ui.menu_button("Add-ons", |ui| {
+                ui.menu_button("Revision Management", |ui| {
+                    if item(ui, "Project Release...", "", true) {
+                        self.open_release(crate::revision::ReleaseKind::Project);
+                    }
+                    if item(ui, "Modification Release...", "", !self.project.revisions.is_empty()) {
+                        self.open_release(crate::revision::ReleaseKind::Modification);
+                    }
+                    if item(ui, "Free Comparison", "", !self.project.revisions.is_empty()) {
+                        self.free_comparison();
+                    }
+                    if item(ui, "Delete Modification Information", "", !self.project.change_marks.is_empty()) {
+                        self.delete_change_marks();
+                    }
+                    ui.separator();
+                    if item(ui, "Status...", "", true) {
+                        self.show_rev_status = true;
+                    }
+                });
+                ui.separator();
+                if item(ui, "Create Cover Sheet", "", true) {
+                    self.ensure_cover_sheet();
+                }
+                if item(ui, "Export All Lists as CSV...", "", true) {
+                    self.export_csv();
+                }
+            });
+            ui.menu_button("Window", |ui| {
+                ui.radio_value(&mut self.left_tab, LeftTab::Sheet, "Sheets");
+                ui.radio_value(&mut self.left_tab, LeftTab::Devices, "Devices");
+                ui.radio_value(&mut self.left_tab, LeftTab::PanelPlaced, "Panel - Placed");
+                ui.radio_value(&mut self.left_tab, LeftTab::PanelNotPlaced, "Panel - Not Placed");
+                ui.radio_value(&mut self.left_tab, LeftTab::Signals, "Signal tree");
+                ui.separator();
+                ui.radio_value(&mut self.bottom_tab, BottomTab::Messages, "Messages");
+                ui.radio_value(&mut self.bottom_tab, BottomTab::Results, "Results");
+            });
+            ui.menu_button("Help", |ui| {
+                if item(ui, "Contents / Keyboard Shortcuts...", "F1", true) {
+                    self.show_keys = true;
+                }
+                ui.separator();
+                ui.label("Ohmline – data-driven electrical schematics.");
+            });
+        });
+    }
+
+    pub(crate) fn open_report(&mut self, tab: usize) {
+        self.report_tab = tab;
+        self.show_reports = true;
+    }
+
+    /// Add-ons → Create Cover Sheet: make sure the project starts with a cover sheet (its
+    /// table of contents is generated from the sheet list).
+    pub(crate) fn ensure_cover_sheet(&mut self) {
+        if self.project.sheets.iter().any(|s| s.doc_type == DocType::Cover) {
+            self.log("I - The project already has a cover sheet; its table of contents is always up to date");
+            return;
+        }
+        self.checkpoint();
+        let id = self.project.add_sheet("0", "Cover sheet", DocType::Cover);
+        let s = self.project.sheets.pop().unwrap();
+        self.project.sheets.insert(0, s);
+        self.project.touch();
+        self.goto_sheet(id);
+        self.log("I - Cover sheet with table of contents created");
+    }
+
+    /// Right-click menu on the sheet, in the reference's order. Entries that need a selection
+    /// are greyed out without one; commands Ohmline lacks are greyed out too.
+    /// Right-click menu on the sheet, in the order the running original shows it for a selected
+    /// symbol (observed on sheet 9 of the reference project). Commands Ohmline doesn't have yet
+    /// stay greyed, as the original greys unavailable ones.
+    pub(crate) fn e3_context_menu(&mut self, resp: &egui::Response) {
+        resp.context_menu(|ui| {
+            let gate = matches!(self.sel, Some(Sel::Gate(_)));
+            let wire = matches!(self.sel, Some(Sel::Wire(_)));
+            let any = self.sel.is_some();
+            if item(ui, "Cut", "Shift+Delete", gate) {
+                self.cut_selection();
+            }
+            if item(ui, "Copy", "Ctrl+C", gate) {
+                self.copy_selection();
+            }
+            if item(ui, "Paste", "Ctrl+V", !self.clipboard.is_empty()) {
+                self.start_paste();
+            }
+            item(ui, "Paste Extended", "Ctrl+Shift+V", false);
+            if item(ui, "Duplicate", "Ctrl+D", gate) && self.copy_selection() {
+                self.start_paste();
+            }
+            ui.separator();
+            if item(ui, "Zoom", "Z", true) {
+                self.tool = Tool::Zoom { start: None };
+            }
+            if item(ui, "Fit To Window", "O", true) {
+                self.need_fit = true;
+            }
+            if item(ui, "Adjust Zoom", "J", true) {
+                self.adjust_zoom();
+            }
+            item(ui, "Open Referenced Sheets Read-Only", "", false);
+            ui.separator();
+            if item(ui, "Move (Rotate)", "Ctrl+M", gate) {
+                self.start_follow_move();
+            }
+            ui.add_enabled_ui(gate, |ui| {
+                ui.menu_button("Align objects", |ui| {
+                    if item(ui, "Rotate", "R", true) {
+                        self.orient(crate::geom::rot_next);
+                    }
+                    if item(ui, "Mirror on X-axis", "X", true) {
+                        self.orient(mirror_x);
+                    }
+                    if item(ui, "Mirror on Y-axis", "Y", true) {
+                        self.orient(mirror_y);
+                    }
+                    if item(ui, "Rotation/Mirroring...", "Ctrl+T", true) {
+                        self.show_rotdlg = true;
+                    }
+                });
+            });
+            ui.add_enabled_ui(false, |ui| {
+                ui.menu_button("Display Order", |_ui| {});
+            });
+            ui.separator();
+            if item(ui, "Delete", "Delete", any) {
+                self.delete_selected();
+            }
+            item(ui, "Lock Objects", "Ctrl+L", false);
+            if item(ui, "Unconnect Keep Signal", "", gate) {
+                self.unconnect_selected();
+            }
+            if item(ui, "Unconnect Delete Signal", "", gate) {
+                self.unconnect_selected();
+            }
+            ui.menu_button("Auto Route", |ui| {
+                if item(ui, "Inside Area", "", true) {
+                    self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
+                }
+                if item(ui, "Inside Area Vertical", "", true) {
+                    self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
+                }
+                if item(ui, "Inside Area Horizontal", "", true) {
+                    self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
+                }
+            });
+            // places the device's next symbol that is not on a sheet yet
+            if item(ui, "Place New Device View...", "", gate) {
+                self.place_next_unplaced();
+            }
+            if item(ui, "Highlight all symbols", "", gate) {
+                if let Some(Sel::Gate(g)) = self.sel {
+                    let dev = self.project.gates[&g].device;
+                    self.hi_gates = self.project.device_gates(dev).iter().filter(|x| x.sheet.is_some()).map(|x| x.id).collect();
+                }
+            }
+            item(ui, "Swap Symbol", "", false);
+            // Jump: the other placed symbols of the device (master <-> slaves), or the other
+            // occurrences of a signal reference
+            let targets: Vec<(String, Id)> = match self.sel {
+                Some(Sel::Gate(g)) => {
+                    let gi = self.project.gates[&g].clone();
+                    let dev = self.project.devices.get(&gi.device).cloned();
+                    let is_sig = dev.as_ref().and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                    let mut v: Vec<(String, Id)> = self
+                        .project
+                        .gates
+                        .values()
+                        .filter(|x| x.id != g && x.sheet.is_some())
+                        .filter(|x| {
+                            x.device == gi.device
+                                || (is_sig && self.project.devices.get(&x.device).map(|o| Some(&o.name) == dev.as_ref().map(|d| &d.name)).unwrap_or(false))
+                        })
+                        .map(|x| {
+                            let sym = self.project.gate_def(x).map(|(_, gd, _)| gd.symbol.clone()).unwrap_or_default();
+                            (format!("{}  {sym}", engine::gate_ref(&self.project, x, None)), x.id)
+                        })
+                        .collect();
+                    v.sort();
+                    v
+                }
+                _ => vec![],
+            };
+            ui.add_enabled_ui(!targets.is_empty(), |ui| {
+                ui.menu_button("Jump", |ui| {
+                    for (label, id) in &targets {
+                        if item(ui, label, "", true) {
+                            let gi = self.project.gates[id].clone();
+                            self.goto_sheet(gi.sheet.unwrap());
+                            self.sel = Some(Sel::Gate(*id));
+                            self.center_on = Some([gi.x, gi.y]);
+                        }
+                    }
+                });
+            });
+            ui.separator();
+            if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", any) {
+                self.highlight_selected_signal();
+            }
+            item(ui, "Signal Format...", "", false);
+            ui.separator();
+            item(ui, "Ignore for Cabling Table", "", false);
+            ui.separator();
+            if item(ui, "Sheet Properties...", "", true) {
+                self.checkpoint();
+                self.props = Some(Props::Sheet(self.cur_sheet));
+            }
+            let is_term = match self.sel {
+                Some(Sel::Gate(g)) => self.project.devices.get(&self.project.gates[&g].device).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false),
+                _ => false,
+            };
+            if item(ui, "Cabling Table...", "", is_term) {
+                self.open_report(3);
+            }
+            if item(ui, "Connection Properties...", "", wire) {
+                self.open_props_for_sel();
+            }
+            if item(ui, "Device Properties...", "", gate) {
+                self.open_props_for_sel();
+            }
+            item(ui, "Symbol Properties...", "", false);
+        });
+    }
+}

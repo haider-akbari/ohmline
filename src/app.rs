@@ -1,0 +1,1252 @@
+//! Main window state, commands, canvas and frame loop.
+
+use crate::editor::CompEditor;
+use crate::engine::{self, Derived};
+use crate::geom::*;
+use crate::model::*;
+use crate::render::{self, Pen, Rgb};
+use crate::reports;
+use crate::seed;
+use eframe::egui::{self, pos2, vec2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub(crate) const CANVAS_BG: Color32 = Color32::from_rgb(230, 230, 230);
+pub(crate) const PANEL_BG: Color32 = Color32::from_rgb(240, 240, 240);
+pub(crate) const TITLE_GREY: Color32 = Color32::from_rgb(80, 80, 80);
+pub(crate) const TITLE_ACTIVE: Color32 = Color32::from_rgb(196, 64, 52);
+const SEL: Rgb = [230, 110, 0];
+const NET_HI: Rgb = [0, 150, 60];
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Sel {
+    Gate(Id),
+    Wire(Id),
+    Text(Id),
+    Field(Id),
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum Tool {
+    /// Insert → Field: frame an area with its own assignment and location
+    Field { start: Option<[f32; 2]> },
+    Select,
+    Wire(Vec<[f32; 2]>),
+    PlaceComp { name: String, version: u32, rot: u8 },
+    PlaceGate { gate: Id, rot: u8 },
+    Text,
+    /// Z: drag/click a zoom window
+    Zoom { start: Option<[f32; 2]> },
+    /// Ctrl+V / Ctrl+D: copied symbols follow the cursor until clicked
+    Paste { items: Vec<ClipItem> },
+    /// Insert → Autoconnect: frame an area; free pins facing each other get connected
+    Autoconnect { vertical: bool, horizontal: bool, start: Option<[f32; 2]> },
+    /// Terminals of one strip: each click places the next terminal number; Esc ends
+    PlaceTerminal { strip: String, hla: String, loc: String, comp: String, version: u32, rot: u8 },
+}
+
+/// One copied symbol: its device (so symbols of one device stay one device), component, gate and offset.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ClipItem {
+    pub dev_key: Id,
+    pub comp: String,
+    pub version: u32,
+    pub gate_no: u32,
+    pub dx: f32,
+    pub dy: f32,
+    pub rot: u8,
+    pub function: String,
+    pub hla: String,
+    pub loc: String,
+    /// For a cut: the symbol taken off the sheet; pasting puts this same symbol back (same device)
+    pub cut_gate: Option<Id>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Props {
+    Device(Id),
+    Wire(Id),
+    Text(Id),
+    Sheet(Id),
+    Sheets,
+    Project,
+    Field(Id),
+}
+
+/// Fields for editing several sheets at once; each applies only when its box is ticked.
+#[derive(Default, Clone)]
+pub(crate) struct SheetDraft {
+    pub title: (bool, String),
+    pub cover: (bool, bool),
+    pub hla: (bool, String),
+    pub loc: (bool, String),
+    pub issue: (bool, String),
+    pub date: (bool, String),
+    pub drawn_by: (bool, String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LeftTab {
+    Sheet,
+    Devices,
+    PanelPlaced,
+    PanelNotPlaced,
+    Signals,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum RightTab {
+    Component,
+    Symbol,
+    Misc,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum BottomTab {
+    Messages,
+    Results,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum LibSel {
+    Comp(String, u32),
+    Symbol(String),
+}
+
+pub(crate) struct Drag {
+    pub(crate) gate: Id,
+    pub(crate) start_mm: [f32; 2],
+    pub(crate) orig: [f32; 2],
+    pub(crate) last: [f32; 2],
+    pub(crate) nodes: Vec<(Id, [f32; 2])>,
+    pub(crate) before: Project,
+    pub(crate) moved: bool,
+    /// Ctrl+M / arrow keys: the symbol follows the cursor without holding the button
+    pub(crate) follow: bool,
+}
+
+/// Dragging part of a connection: a straight segment (moves sideways) or a node (junction/bend).
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum WireGrab {
+    Segment(Id),
+    Node(Id),
+}
+
+pub(crate) struct WireDrag {
+    pub(crate) grab: WireGrab,
+    pub(crate) start_mm: [f32; 2],
+    pub(crate) orig: [f32; 2],
+    pub(crate) last: [f32; 2],
+    pub(crate) before: Project,
+    pub(crate) moved: bool,
+}
+
+pub(crate) struct Shot {
+    path: PathBuf,
+    frame: u32,
+    requested: bool,
+    done: Arc<Mutex<Option<Result<(), String>>>>,
+}
+
+pub struct App {
+    pub(crate) lib: Library,
+    pub(crate) lib_path: PathBuf,
+    pub(crate) project: Project,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) derived: Derived,
+    pub(crate) undo: Vec<Project>,
+    pub(crate) redo: Vec<Project>,
+    pub(crate) saved_rev: u64,
+    pub(crate) cur_sheet: Id,
+    pub(crate) zoom: f32,
+    pub(crate) pan: Vec2,
+    pub(crate) need_fit: bool,
+    pub(crate) center_on: Option<[f32; 2]>,
+    pub(crate) tool: Tool,
+    pub(crate) sel: Option<Sel>,
+    pub(crate) hi_net: Option<usize>,
+    pub(crate) drag: Option<Drag>,
+    pub(crate) left_tab: LeftTab,
+    pub(crate) right_tab: RightTab,
+    pub(crate) bottom_tab: BottomTab,
+    pub(crate) filter_article: String,
+    pub(crate) filter_desc: String,
+    pub(crate) lib_sel: Option<LibSel>,
+    pub(crate) messages: Vec<String>,
+    pub(crate) show_reports: bool,
+    pub(crate) show_frame_editor: bool,
+    /// Revision management: release dialog (kind, text, name) and the status window
+    pub(crate) rev_dialog: Option<(crate::revision::ReleaseKind, String, String)>,
+    pub(crate) show_rev_status: bool,
+    pub(crate) frame_cp: bool,
+    pub(crate) report_tab: usize,
+    pub(crate) props: Option<Props>,
+    pub(crate) editor: CompEditor,
+    pub(crate) mouse_mm: Option<[f32; 2]>,
+    pub(crate) show_grid: bool,
+    pub(crate) wire_color: String,
+    pub(crate) wire_section: String,
+    pub(crate) text_h: f32,
+    pub(crate) shot: Option<Shot>,
+    pub(crate) last_title: String,
+    pub(crate) focus_canvas: bool,
+    pub(crate) sheet_sel: std::collections::BTreeSet<Id>,
+    pub(crate) sheet_draft: SheetDraft,
+    /// Space while drawing a connection: route vertical first instead of horizontal first
+    pub(crate) wire_vfirst: bool,
+    /// further selected symbols (Ctrl+A, Ctrl+click)
+    pub(crate) extra_sel: Vec<Id>,
+    pub(crate) clipboard: Vec<ClipItem>,
+    pub(crate) clip_sys: bool,
+    pub(crate) last_comp: Option<(String, u32)>,
+    pub(crate) pending_click: Option<[f32; 2]>,
+    pub(crate) snap_move: bool,
+    pub(crate) show_keys: bool,
+    pub(crate) show_search: bool,
+    pub(crate) search: String,
+    pub(crate) show_coords: bool,
+    pub(crate) coord: [f32; 2],
+    pub(crate) coord_relative: bool,
+    pub(crate) show_rotdlg: bool,
+    pub(crate) fullscreen: bool,
+    pub(crate) zoom_req: Option<([f32; 2], [f32; 2])>,
+    /// area selection rectangle being dragged (start, current)
+    pub(crate) rubber: Option<([f32; 2], [f32; 2])>,
+    pub(crate) wdrag: Option<WireDrag>,
+    /// a placement was started by dragging from a tree: releasing over the sheet drops it
+    pub(crate) dnd: bool,
+    /// symbols highlighted with "Highlight all symbols"
+    pub(crate) hi_gates: Vec<Id>,
+    pub(crate) crosshair: bool,
+    /// View → Connection Types: wires drawn in a colour per signal, with the signal name
+    pub(crate) connection_types: bool,
+    pub(crate) mark_open_ends: bool,
+    pub(crate) show_preview: bool,
+    pub(crate) show_status: bool,
+    pub(crate) show_device_table: bool,
+    pub(crate) devtable_filter: [String; 5],
+    pub(crate) new_sheet: Option<NewSheetDraft>,
+    /// symbols marked in the device tree (Ctrl/Shift+click) for "Place One-by-One"
+    pub(crate) dev_tree_sel: Vec<Id>,
+    pub(crate) place_queue: std::collections::VecDeque<Id>,
+    pub(crate) devprop_tab: u8,
+    pub(crate) devtable_cp: bool,
+}
+
+/// Insert New Sheet dialog fields.
+#[derive(Clone, Default)]
+pub(crate) struct NewSheetDraft {
+    pub name: String,
+    pub title: String,
+    pub hla: String,
+    pub loc: String,
+    pub cover: bool,
+    pub at: Option<Id>,
+    pub before: bool,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, shot: Option<PathBuf>, open: Option<PathBuf>) -> Self {
+        setup_style(ctx);
+        let lib_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
+            .unwrap_or_else(|| PathBuf::from("library.ohmlib"));
+        let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", env!("CARGO_PKG_VERSION"))];
+        let lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
+            Some(l) if shot.is_none() => {
+                messages.push(format!("I - Library {} loaded: {} components, {} symbols", lib_path.display(), l.components.len(), l.symbols.len()));
+                l
+            }
+            _ => {
+                let l = seed::library();
+                messages.push(format!("I - Built-in library: {} components, {} symbols", l.components.len(), l.symbols.len()));
+                l
+            }
+        };
+        let mut project = seed::demo_project(&lib);
+        let mut path = None;
+        if let Some(p) = open {
+            match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
+                Ok(mut pr) => {
+                    pr.upgrade_frame();
+                    project = pr;
+                    path = Some(p);
+                }
+                Err(e) => messages.push(format!("E - Could not open project: {e}")),
+            }
+        }
+        project.rev = 1;
+        let derived = engine::compute(&project);
+        messages.push(format!(
+            "I - Project '{}' opened: {} sheets, {} devices, {} wires, {} signals",
+            project.name,
+            project.sheets.len(),
+            project.devices.len(),
+            project.wires.len(),
+            derived.potentials.len()
+        ));
+        let args: Vec<String> = std::env::args().collect();
+        let start = args.iter().position(|a| a == "--sheet").and_then(|i| args.get(i + 1)).cloned();
+        let cur_sheet = start
+            .and_then(|n| project.sheets.iter().find(|s| s.name == n).map(|s| s.id))
+            .or_else(|| project.sheets.first().map(|s| s.id))
+            .unwrap_or(0);
+        App {
+            lib,
+            lib_path,
+            project,
+            path,
+            derived,
+            undo: vec![],
+            redo: vec![],
+            saved_rev: 1,
+            cur_sheet,
+            zoom: 2.0,
+            pan: Vec2::ZERO,
+            need_fit: true,
+            center_on: None,
+            tool: Tool::Select,
+            sel: None,
+            hi_net: None,
+            drag: None,
+            left_tab: if args.iter().any(|a| a == "--devices") { LeftTab::Devices } else { LeftTab::Sheet },
+            right_tab: RightTab::Component,
+            bottom_tab: BottomTab::Messages,
+            filter_article: String::new(),
+            filter_desc: String::new(),
+            lib_sel: None,
+            messages,
+            show_reports: false,
+            show_frame_editor: false,
+            rev_dialog: None,
+            show_rev_status: false,
+            frame_cp: false,
+            report_tab: 0,
+            props: None,
+            editor: CompEditor::default(),
+            mouse_mm: None,
+            show_grid: true,
+            wire_color: "BK".into(),
+            wire_section: "1.5".into(),
+            text_h: 2.5,
+            shot: shot.map(|path| Shot { path, frame: 0, requested: false, done: Arc::new(Mutex::new(None)) }),
+            last_title: String::new(),
+            focus_canvas: false,
+            sheet_sel: Default::default(),
+            sheet_draft: SheetDraft::default(),
+            wire_vfirst: false,
+            extra_sel: vec![],
+            clipboard: vec![],
+            clip_sys: false,
+            last_comp: None,
+            pending_click: None,
+            snap_move: true,
+            show_keys: std::env::args().any(|a| a == "--keys"),
+            show_search: false,
+            search: String::new(),
+            show_coords: false,
+            coord: [0.0, 0.0],
+            coord_relative: false,
+            show_rotdlg: false,
+            fullscreen: false,
+            zoom_req: None,
+            
+            rubber: None,
+            wdrag: None,
+            dnd: false,
+            hi_gates: vec![],
+            crosshair: false,
+            connection_types: false,
+            mark_open_ends: true,
+            show_preview: true,
+            show_status: true,
+            show_device_table: false,
+            devtable_filter: Default::default(),
+            new_sheet: None,
+            dev_tree_sel: vec![],
+            place_queue: Default::default(),
+            devprop_tab: 0,
+            devtable_cp: false,
+        }
+    }
+
+    pub(crate) fn log(&mut self, s: impl Into<String>) {
+        self.messages.push(s.into());
+    }
+
+    pub(crate) fn checkpoint(&mut self) {
+        self.undo.push(self.project.clone());
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn bump_rev(&mut self) {
+        // a restored snapshot must never look "unchanged" to the derived-data cache
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1_000_000);
+        self.project.rev = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn do_undo(&mut self) {
+        if let Some(p) = self.undo.pop() {
+            let cur = std::mem::replace(&mut self.project, p);
+            self.redo.push(cur);
+            self.bump_rev();
+            self.sel = None;
+            self.ensure_sheet();
+        }
+    }
+    pub(crate) fn do_redo(&mut self) {
+        if let Some(p) = self.redo.pop() {
+            let cur = std::mem::replace(&mut self.project, p);
+            self.undo.push(cur);
+            self.bump_rev();
+            self.sel = None;
+            self.ensure_sheet();
+        }
+    }
+    pub(crate) fn ensure_sheet(&mut self) {
+        if self.project.sheet(self.cur_sheet).is_none() {
+            self.cur_sheet = self.project.sheets.first().map(|s| s.id).unwrap_or(0);
+        }
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        if self.derived.rev != self.project.rev {
+            self.derived = engine::compute(&self.project);
+            if let Some(k) = self.hi_net {
+                if k >= self.derived.potentials.len() {
+                    self.hi_net = None;
+                }
+            }
+        }
+    }
+
+    // ───────────── file operations ─────────────
+
+    pub(crate) fn save(&mut self, as_new: bool) {
+        let path = if as_new || self.path.is_none() {
+            rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).set_file_name(format!("{}.ohm", self.project.name)).save_file()
+        } else {
+            self.path.clone()
+        };
+        let Some(path) = path else { return };
+        match serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&path, s).map_err(|e| e.to_string())) {
+            Ok(()) => {
+                self.log(format!("I - Project saved to {}", path.display()));
+                self.path = Some(path);
+                self.saved_rev = self.project.rev;
+            }
+            Err(e) => self.log(format!("E - Save failed: {e}")),
+        }
+    }
+
+    pub(crate) fn open(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).pick_file() else { return };
+        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
+            Ok(mut p) => {
+                p.upgrade_frame();
+                self.project = p;
+                self.bump_rev();
+                self.path = Some(path.clone());
+                self.undo.clear();
+                self.redo.clear();
+                self.sel = None;
+                self.ensure_sheet();
+                self.need_fit = true;
+                self.saved_rev = self.project.rev;
+                self.log(format!("I - Project opened: {}", path.display()));
+            }
+            Err(e) => self.log(format!("E - Could not open {}: {e}", path.display())),
+        }
+    }
+
+    pub(crate) fn new_project(&mut self) {
+        self.checkpoint();
+        let mut p = Project::new("Untitled");
+        p.add_sheet("0", "Cover sheet", DocType::Cover);
+        p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+        self.project = p;
+        self.bump_rev();
+        self.path = None;
+        self.cur_sheet = self.project.sheets[1].id;
+        self.need_fit = true;
+        self.sel = None;
+        self.log("I - New project created from the IEC A3 template");
+    }
+
+    pub(crate) fn export_pdf(&mut self) {
+        self.refresh();
+        let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
+        let bytes = render::export_pdf(&self.project, &self.derived);
+        match std::fs::write(&path, bytes) {
+            Ok(()) => self.log(format!("I - {} sheets exported to {}", self.project.sheets.len(), path.display())),
+            Err(e) => self.log(format!("E - PDF export failed: {e}")),
+        }
+    }
+
+    pub(crate) fn export_csv(&mut self) {
+        self.refresh();
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+        let tables = self.all_reports();
+        let mut n = 0;
+        for t in tables {
+            let file = dir.join(format!("{} - {}.csv", self.project.name, t.title));
+            if std::fs::write(&file, t.to_csv()).is_ok() {
+                n += 1;
+            }
+        }
+        self.log(format!("I - {n} reports written as CSV to {}", dir.display()));
+    }
+
+    pub(crate) fn all_reports(&self) -> Vec<reports::Table> {
+        vec![
+            reports::bom(&self.project),
+            reports::devices(&self.project),
+            reports::wires(&self.project, &self.derived),
+            reports::terminals(&self.project, &self.derived),
+            reports::sheets(&self.project),
+        ]
+    }
+
+    pub(crate) fn save_library(&mut self) {
+        match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string())) {
+            Ok(()) => self.log(format!("I - Library saved to {}", self.lib_path.display())),
+            Err(e) => self.log(format!("E - Library save failed: {e}")),
+        }
+    }
+
+    /// Bring every device to the library's current version when its gate layout still fits.
+    pub(crate) fn update_from_library(&mut self) {
+        self.checkpoint();
+        let mut updated = 0;
+        let mut skipped = 0;
+        let ids: Vec<Id> = self.project.devices.keys().copied().collect();
+        for id in ids {
+            let (name, ver) = {
+                let d = &self.project.devices[&id];
+                (d.component.clone(), d.comp_version)
+            };
+            let Some(cur) = self.lib.current_component(&name).cloned() else { continue };
+            if cur.version <= ver {
+                continue;
+            }
+            let old_gates: Vec<u32> = self.project.device_gates(id).iter().map(|g| g.gate_no).collect();
+            if old_gates.iter().any(|g| cur.gate(*g).is_none()) {
+                skipped += 1;
+                continue;
+            }
+            self.project.import_component(&self.lib, &name, cur.version);
+            for g in &cur.gates {
+                if let Some(s) = self.lib.symbol(&g.symbol) {
+                    if let Some(pos) = self.project.library.symbols.iter().position(|x| x.name == g.symbol) {
+                        self.project.library.symbols[pos] = s.clone();
+                    }
+                }
+                if !old_gates.contains(&g.no) {
+                    let gid = self.project.alloc();
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0 });
+                }
+            }
+            self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
+            updated += 1;
+        }
+        self.project.touch();
+        self.log(format!("I - Update from library: {updated} devices updated, {skipped} skipped (gate layout changed)"));
+    }
+
+    /// Rename devices per letter code in order of sheet, column position, top to bottom.
+    pub(crate) fn renumber_devices(&mut self) {
+        self.checkpoint();
+        let p = &self.project;
+        let mut items: Vec<(String, usize, i64, i64, Id)> = vec![];
+        for d in p.devices.values() {
+            let Some(c) = p.device_comp(d) else { continue };
+            if c.kind != CompKind::Device {
+                continue;
+            }
+            let first = p
+                .device_gates(d.id)
+                .into_iter()
+                .filter(|g| g.sheet.is_some())
+                .map(|g| (p.sheet_index(g.sheet.unwrap()), (g.x * 10.0) as i64, (g.y * 10.0) as i64))
+                .min()
+                .unwrap_or((usize::MAX, 0, 0));
+            items.push((c.letter_code.clone(), first.0, first.1, first.2, d.id));
+        }
+        items.sort();
+        let mut counters: std::collections::HashMap<String, u32> = Default::default();
+        for (letter, _, _, _, id) in items {
+            let n = counters.entry(letter.clone()).or_insert(0);
+            *n += 1;
+            self.project.devices.get_mut(&id).unwrap().name = format!("{letter}{n}");
+        }
+        self.project.touch();
+        self.log("I - Devices renumbered by letter code, sheet and position");
+    }
+
+    pub(crate) fn run_numbering(&mut self) {
+        self.checkpoint();
+        let n = engine::number_wires(&mut self.project);
+        let mode = match self.project.settings.numbering {
+            WireNumbering::Number => "Number",
+            WireNumbering::SheetNumber => "Sheet.Number",
+            WireNumbering::Signal => "Signal",
+        };
+        self.log(format!("I - Wire numbering ({mode}) completed: {n} new numbers"));
+    }
+
+    pub(crate) fn open_props_for_sel(&mut self) {
+        self.props = match self.sel {
+            Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
+            Some(Sel::Wire(w)) => Some(Props::Wire(w)),
+            Some(Sel::Text(t)) => Some(Props::Text(t)),
+            Some(Sel::Field(f)) => Some(Props::Field(f)),
+            None => None,
+        };
+        if self.props.is_some() {
+            self.checkpoint();
+        }
+    }
+
+    // ───────────── canvas helpers ─────────────
+
+    pub(crate) fn to_screen(&self, rect: Rect, p: [f32; 2]) -> Pos2 {
+        rect.min + self.pan + vec2(p[0] * self.zoom, p[1] * self.zoom)
+    }
+    pub(crate) fn to_mm(&self, rect: Rect, s: Pos2) -> [f32; 2] {
+        let v = (s - rect.min - self.pan) / self.zoom;
+        [v.x, v.y]
+    }
+
+    pub(crate) fn gate_bbox(&self, g: &GateInst) -> Option<([f32; 2], [f32; 2])> {
+        let (_, _, sym) = self.project.gate_def(g)?;
+        let (lo, hi) = sym.bbox();
+        let corners = [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]];
+        let pts: Vec<[f32; 2]> = corners.iter().map(|c| xform(*c, g.rot, [g.x, g.y])).collect();
+        let mn = [pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min), pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min)];
+        let mx = [pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max), pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max)];
+        Some((mn, mx))
+    }
+
+    pub(crate) fn hit(&self, mm: [f32; 2]) -> Option<Sel> {
+        let tol = (4.0 / self.zoom).max(0.6);
+        for g in self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)) {
+            if let Some((lo, hi)) = self.gate_bbox(g) {
+                if mm[0] >= lo[0] - 1.0 && mm[0] <= hi[0] + 1.0 && mm[1] >= lo[1] - 1.0 && mm[1] <= hi[1] + 1.0 {
+                    return Some(Sel::Gate(g.id));
+                }
+            }
+        }
+        for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
+            let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+            if seg_distance(mm, [a.x, a.y], [b.x, b.y]) < tol {
+                return Some(Sel::Wire(w.id));
+            }
+        }
+        for t in self.project.texts.values().filter(|t| t.sheet == self.cur_sheet) {
+            let w = t.text.chars().count() as f32 * t.h * 0.6;
+            if mm[0] >= t.x && mm[0] <= t.x + w && (mm[1] - t.y).abs() < t.h {
+                return Some(Sel::Text(t.id));
+            }
+        }
+        // a field is picked on its outline
+        for f in self.project.fields.values().filter(|f| f.sheet == self.cur_sheet) {
+            let (lo, hi) = (f.lo, f.hi);
+            let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo];
+            if corners.windows(2).any(|w| seg_distance(mm, w[0], w[1]) < tol) {
+                return Some(Sel::Field(f.id));
+            }
+        }
+        None
+    }
+
+    /// Snap to a nearby pin or wire node, else to the grid.
+    pub(crate) fn snap_point(&self, mm: [f32; 2]) -> [f32; 2] {
+        let r = (6.0 / self.zoom).max(1.5);
+        let mut best: Option<([f32; 2], f32)> = None;
+        for pp in self.derived.pins.iter().filter(|p| p.sheet == self.cur_sheet) {
+            let d = dist2(pp.pos, mm).sqrt();
+            if d < r && best.map(|b| d < b.1).unwrap_or(true) {
+                best = Some((pp.pos, d));
+            }
+        }
+        for n in self.project.nodes.values().filter(|n| n.sheet == self.cur_sheet) {
+            let d = dist2([n.x, n.y], mm).sqrt();
+            if d < r && best.map(|b| d < b.1).unwrap_or(true) {
+                best = Some(([n.x, n.y], d));
+            }
+        }
+        if let Some((p, _)) = best {
+            return p;
+        }
+        let g = self.project.settings.grid_mm;
+        [snap(mm[0], g), snap(mm[1], g)]
+    }
+
+    pub(crate) fn is_connection_target(&self, p: [f32; 2]) -> bool {
+        self.derived.pins.iter().any(|pp| pp.sheet == self.cur_sheet && dist2(pp.pos, p) < 0.01)
+            || self.project.node_at(self.cur_sheet, p).is_some()
+            || self.project.wires.values().filter(|w| w.sheet == self.cur_sheet).any(|w| {
+                let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05)
+            })
+    }
+
+    pub(crate) fn gate_pin_positions(&self, g: &GateInst) -> Vec<(u32, [f32; 2])> {
+        let Some((_, gd, sym)) = self.project.gate_def(g) else { return vec![] };
+        gd.map
+            .iter()
+            .filter_map(|(n, _)| sym.node(*n).map(|sn| (*n, xform([sn.x, sn.y], g.rot, [g.x, g.y]))))
+            .collect()
+    }
+
+    pub(crate) fn attached_nodes(&self, gid: Id) -> Vec<(Id, u32)> {
+        let Some(g) = self.project.gates.get(&gid) else { return vec![] };
+        let Some(sheet) = g.sheet else { return vec![] };
+        self.gate_pin_positions(g).into_iter().filter_map(|(no, p)| self.project.node_at(sheet, p).map(|n| (n, no))).collect()
+    }
+
+    /// After an edit that started with `checkpoint()`: connect the given symbols into any
+    /// wires their pins landed on, then undo the edit if it made wires overlap or put two
+    /// connection points on one spot. Returns whether the edit was kept.
+    pub(crate) fn settle_symbols(&mut self, gates: &[Id], what: &str) -> bool {
+        for g in gates {
+            self.project.insert_into_wires(*g);
+        }
+        let sheets: std::collections::BTreeSet<Id> = gates.iter().filter_map(|g| self.project.gates.get(g).and_then(|g| g.sheet)).collect();
+        let Some(before) = self.undo.last() else { return true };
+        let worse = sheets.iter().any(|s| self.project.conflicts(*s) > before.conflicts(*s));
+        if worse {
+            self.project = self.undo.pop().unwrap();
+            self.bump_rev();
+            self.log(format!("W - {what} refused: connection points or wires would overlap"));
+            return false;
+        }
+        true
+    }
+
+    /// Same check for wire edits on one sheet.
+    pub(crate) fn settle_wires(&mut self, sheet: Id, what: &str) -> bool {
+        let Some(before) = self.undo.last() else { return true };
+        if self.project.conflicts(sheet) > before.conflicts(sheet) {
+            self.project = self.undo.pop().unwrap();
+            self.bump_rev();
+            self.log(format!("W - {what} refused: it would lie on top of another wire"));
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn rotate_selected(&mut self) {
+        self.reorient_selected(rot_next);
+    }
+
+    /// Rotate or mirror the selected symbol; wires attached to its pins follow orthogonally.
+    pub(crate) fn reorient_selected(&mut self, f: fn(u8) -> u8) {
+        let Some(Sel::Gate(gid)) = self.sel else { return };
+        self.checkpoint();
+        let att = self.attached_nodes(gid);
+        if let Some(g) = self.project.gates.get_mut(&gid) {
+            g.rot = f(g.rot);
+        }
+        let g = self.project.gates[&gid].clone();
+        let pos = self.gate_pin_positions(&g);
+        let mut moved = vec![];
+        for (nid, no) in att {
+            if let Some(p) = pos.iter().find(|x| x.0 == no) {
+                if let Some(n) = self.project.nodes.get_mut(&nid) {
+                    moved.push((nid, [n.x, n.y]));
+                    n.x = p.1[0];
+                    n.y = p.1[1];
+                }
+            }
+        }
+        let grid = self.project.settings.grid_mm;
+        self.project.orthogonalize(&moved, grid);
+        self.settle_symbols(&[gid], "Rotating/mirroring");
+    }
+
+    pub(crate) fn delete_selected(&mut self) {
+        let extra = std::mem::take(&mut self.extra_sel);
+        if !extra.is_empty() {
+            self.checkpoint();
+            for gid in extra {
+                if let Some(dev) = self.project.gates.get(&gid).map(|g| g.device) {
+                    if let Some(g) = self.project.gates.get_mut(&gid) {
+                        g.sheet = None;
+                    }
+                    if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
+                        self.project.delete_device(dev);
+                    }
+                }
+            }
+            self.project.touch();
+            if let Some(Sel::Gate(g)) = self.sel {
+                if !self.project.gates.contains_key(&g) {
+                    self.sel = None;
+                }
+            }
+        }
+        let Some(sel) = self.sel else { return };
+        if let Sel::Gate(g) = sel {
+            if !self.project.gates.contains_key(&g) {
+                self.sel = None;
+                return;
+            }
+        }
+        self.checkpoint();
+        match sel {
+            Sel::Gate(gid) => {
+                let dev = self.project.gates[&gid].device;
+                let total = self.project.device_gates(dev).len();
+                if total <= 1 {
+                    let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
+                    self.project.delete_device(dev);
+                    self.log(format!("I - Device {name} deleted"));
+                } else {
+                    self.project.gates.get_mut(&gid).unwrap().sheet = None;
+                    if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
+                        self.project.delete_device(dev);
+                    }
+                }
+            }
+            Sel::Wire(wid) => self.project.delete_wire(wid),
+            Sel::Text(tid) => {
+                self.project.texts.remove(&tid);
+            }
+            Sel::Field(fid) => {
+                self.project.fields.remove(&fid);
+            }
+        }
+        self.project.touch();
+        self.sel = None;
+    }
+
+    pub(crate) fn start_place_comp(&mut self, name: &str, version: u32) {
+        self.tool = Tool::PlaceComp { name: name.to_string(), version, rot: 0 };
+        self.dnd = true;
+        self.focus_canvas = true;
+    }
+
+    pub(crate) fn place_next_unplaced(&mut self) {
+        let dev = match self.sel {
+            Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device),
+            _ => None,
+        };
+        if let Some(dev) = dev {
+            if let Some(g) = self.project.device_gates(dev).into_iter().find(|g| g.sheet.is_none()) {
+                self.tool = Tool::PlaceGate { gate: g.id, rot: 0 };
+                return;
+            }
+            self.log("I - All symbols of this device are placed");
+        } else {
+            self.log("I - Select a placed symbol of a device first");
+        }
+    }
+
+    /// Open the shared properties dialog for the selected sheets (prefilled from the first one).
+    pub(crate) fn open_multi_sheet_props(&mut self) {
+        self.sheet_sel.retain(|id| self.project.sheet(*id).is_some());
+        if self.sheet_sel.is_empty() {
+            self.sheet_sel.insert(self.cur_sheet);
+        }
+        let first = self.sheet_sel.iter().next().and_then(|id| self.project.sheet(*id)).cloned();
+        if let Some(s) = first {
+            self.sheet_draft = SheetDraft {
+                title: (false, s.title),
+                cover: (false, s.doc_type == DocType::Cover),
+                hla: (false, s.hla),
+                loc: (false, s.loc),
+                issue: (false, s.issue),
+                date: (false, s.date),
+                drawn_by: (false, s.drawn_by),
+            };
+        }
+        self.props = Some(Props::Sheets);
+    }
+
+    pub(crate) fn goto_sheet(&mut self, id: Id) {
+        if self.cur_sheet != id {
+            self.cur_sheet = id;
+            self.sel = None;
+            if let Tool::Wire(_) = self.tool {
+                self.tool = Tool::Wire(vec![]);
+            }
+        }
+    }
+
+    pub(crate) fn step_sheet(&mut self, delta: i32) {
+        let i = self.project.sheet_index(self.cur_sheet) as i32 + delta;
+        if i >= 0 && (i as usize) < self.project.sheets.len() {
+            let id = self.project.sheets[i as usize].id;
+            self.goto_sheet(id);
+        }
+    }
+
+    pub(crate) fn add_sheet(&mut self) {
+        self.checkpoint();
+        let n = self.project.sheets.iter().filter_map(|s| s.name.parse::<u32>().ok()).max().map(|m| m + 1).unwrap_or(1);
+        let id = self.project.add_sheet(&n.to_string(), "Circuit diagram", DocType::Schematic);
+        self.goto_sheet(id);
+        self.log(format!("I - Sheet {n} inserted"));
+    }
+
+    pub(crate) fn delete_sheet(&mut self) {
+        if self.project.sheets.len() <= 1 {
+            return;
+        }
+        self.checkpoint();
+        let id = self.cur_sheet;
+        for g in self.project.gates.values_mut() {
+            if g.sheet == Some(id) {
+                g.sheet = None;
+            }
+        }
+        self.project.wires.retain(|_, w| w.sheet != id);
+        self.project.nodes.retain(|_, n| n.sheet != id);
+        self.project.texts.retain(|_, t| t.sheet != id);
+        self.project.sheets.retain(|s| s.id != id);
+        self.project.touch();
+        self.ensure_sheet();
+        self.log("I - Sheet deleted; its symbols are now unplaced");
+    }
+
+    pub(crate) fn zoom_by(&mut self, f: f32) {
+        self.zoom = (self.zoom * f).clamp(0.4, 60.0);
+    }
+
+
+    // ───────────── canvas ─────────────
+
+    pub(crate) fn canvas(&mut self, ui: &mut egui::Ui) {
+        let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        let rect = resp.rect;
+        if self.focus_canvas {
+            resp.request_focus();
+            self.focus_canvas = false;
+        }
+        painter.rect_filled(rect, 0.0, CANVAS_BG);
+        if self.need_fit && rect.width() > 50.0 {
+            self.zoom = ((rect.width() - 24.0) / self.project.frame.size()[0]).min((rect.height() - 16.0) / self.project.frame.size()[1]);
+            self.pan = vec2((rect.width() - self.project.frame.size()[0] * self.zoom) / 2.0, (rect.height() - self.project.frame.size()[1] * self.zoom) / 2.0);
+            self.need_fit = false;
+        }
+        if let Some((lo, hi)) = self.zoom_req.take() {
+            let w = (hi[0] - lo[0]).abs().max(4.0);
+            let h = (hi[1] - lo[1]).abs().max(4.0);
+            self.zoom = (rect.width() / w).min(rect.height() / h).clamp(0.4, 60.0);
+            let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+            self.pan = rect.size() / 2.0 - vec2(c[0] * self.zoom, c[1] * self.zoom);
+        }
+        if let Some(at) = self.center_on.take() {
+            self.zoom = self.zoom.max(5.0);
+            self.pan = rect.size() / 2.0 - vec2(at[0] * self.zoom, at[1] * self.zoom);
+        }
+        if let Some(hp) = resp.hover_pos() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let before = self.to_mm(rect, hp);
+                self.zoom = (self.zoom * (scroll * 0.0018).exp()).clamp(0.4, 60.0);
+                self.pan = hp - rect.min - vec2(before[0] * self.zoom, before[1] * self.zoom);
+            }
+        }
+        // right drag pans; middle drag frames a zoom window (reference mouse behaviour)
+        if resp.dragged_by(egui::PointerButton::Secondary) {
+            self.pan += resp.drag_delta();
+        }
+        let mid_id = ui.make_persistent_id("ohm_mid_zoom");
+        if resp.drag_started_by(egui::PointerButton::Middle) {
+            if let Some(p) = resp.interact_pointer_pos() {
+                let a = self.to_mm(rect, p);
+                ui.data_mut(|d| d.insert_temp(mid_id, a));
+            }
+        }
+        let mid_start: Option<[f32; 2]> = ui.data(|d| d.get_temp(mid_id));
+        if resp.drag_stopped() {
+            if let (Some(a), Some(p)) = (mid_start, resp.interact_pointer_pos()) {
+                let b = self.to_mm(rect, p);
+                if (a[0] - b[0]).abs() > 2.0 && (a[1] - b[1]).abs() > 2.0 {
+                    self.zoom_req = Some((a, b));
+                }
+            }
+            ui.data_mut(|d| d.remove::<[f32; 2]>(mid_id));
+        }
+        // also while something is dragged in from a tree (then the sheet is not "hovered")
+        let latest = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p) && ui.ctx().layer_id_at(*p).map(|l| l.order == egui::Order::Background).unwrap_or(true));
+        self.mouse_mm = resp.hover_pos().or(if self.dnd { latest } else { None }).map(|p| self.to_mm(rect, p));
+        self.canvas_input(&resp, rect);
+        self.refresh();
+
+        let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, self.project.frame.size()));
+        painter.rect_filled(paper.translate(vec2(3.0, 3.0)), 0.0, Color32::from_rgb(190, 190, 190));
+        painter.rect_filled(paper, 0.0, Color32::WHITE);
+        if self.show_grid && self.zoom > 3.0 {
+            let g = self.project.settings.grid_mm;
+            let step = if self.zoom * g < 8.0 { g * 4.0 } else { g };
+            let mut x = (self.project.frame.frame_lo()[0] / step).ceil() * step;
+            while x < self.project.frame.frame_hi()[0] {
+                let mut y = (self.project.frame.frame_lo()[1] / step).ceil() * step;
+                while y < self.project.frame.title_y() {
+                    let sp = self.to_screen(rect, [x, y]);
+                    if rect.contains(sp) {
+                        painter.rect_filled(Rect::from_center_size(sp, vec2(1.0, 1.0)), 0.0, Color32::from_rgb(175, 175, 175));
+                    }
+                    y += step;
+                }
+                x += step;
+            }
+        }
+        let clip = painter.with_clip_rect(rect);
+        let origin = self.to_screen(rect, [0.0, 0.0]);
+        let mut pen = EguiPen { painter: clip.clone(), origin, z: self.zoom, open_ends: self.mark_open_ends };
+        render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
+
+        if let Some(k) = self.hi_net {
+            for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
+                if self.derived.pot_of_node.get(&w.a) == Some(&k) {
+                    let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                    pen.line([a.x, a.y], [b.x, b.y], 0.7, NET_HI);
+                }
+            }
+        }
+        match self.sel {
+            Some(Sel::Gate(g)) => {
+                if let Some(gi) = self.project.gates.get(&g).cloned() {
+                    if gi.sheet == Some(self.cur_sheet) {
+                        if let Some((_, _, sym)) = self.project.gate_def(&gi) {
+                            render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], &mut pen, SEL);
+                        }
+                        if let Some((lo, hi)) = self.gate_bbox(&gi) {
+                            let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));
+                            clip.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(230, 110, 0)), StrokeKind::Middle);
+                        }
+                    }
+                }
+            }
+            Some(Sel::Wire(w)) => {
+                if let Some(wr) = self.project.wires.get(&w) {
+                    let (a, b) = (&self.project.nodes[&wr.a], &self.project.nodes[&wr.b]);
+                    pen.line([a.x, a.y], [b.x, b.y], 0.6, SEL);
+                }
+            }
+            Some(Sel::Text(t)) => {
+                if let Some(tx) = self.project.texts.get(&t) {
+                    let w = tx.text.chars().count() as f32 * tx.h * 0.6;
+                    pen.rect([tx.x - 0.5, tx.y - tx.h * 0.7], [tx.x + w, tx.y + tx.h * 0.7], 0.2, SEL, None);
+                }
+            }
+            Some(Sel::Field(f)) => {
+                if let Some(fd) = self.project.fields.get(&f) {
+                    pen.rect(fd.lo, fd.hi, 0.5, SEL, None);
+                }
+            }
+            None => {}
+        }
+        self.draw_tool_preview(&mut pen, &clip, rect);
+        self.draw_overlays(&mut pen, &clip, rect, mid_start);
+    }
+
+}
+
+// ───────────── screen pen ─────────────
+
+pub(crate) struct EguiPen {
+    pub painter: egui::Painter,
+    pub origin: Pos2,
+    pub z: f32,
+    pub open_ends: bool,
+}
+
+pub(crate) fn c32(c: Rgb) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
+}
+
+impl EguiPen {
+    fn p(&self, q: [f32; 2]) -> Pos2 {
+        self.origin + vec2(q[0] * self.z, q[1] * self.z)
+    }
+    fn w(&self, w: f32) -> f32 {
+        (w * self.z).clamp(1.0, 6.0)
+    }
+}
+
+impl Pen for EguiPen {
+    fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb) {
+        self.painter.line_segment([self.p(a), self.p(b)], Stroke::new(self.w(w), c32(c)));
+    }
+    fn rect(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb, fill: Option<Rgb>) {
+        let r = Rect::from_two_pos(self.p(a), self.p(b));
+        if let Some(f) = fill {
+            self.painter.rect_filled(r, 0.0, c32(f));
+        }
+        self.painter.rect_stroke(r, 0.0, Stroke::new(self.w(w), c32(c)), StrokeKind::Middle);
+    }
+    fn circle(&mut self, c: [f32; 2], r: f32, w: f32, col: Rgb, fill: Option<Rgb>) {
+        let rr = (r * self.z).max(1.0);
+        if let Some(f) = fill {
+            self.painter.circle_filled(self.p(c), rr, c32(f));
+        }
+        self.painter.circle_stroke(self.p(c), rr, Stroke::new(self.w(w), c32(col)));
+    }
+    fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>) {
+        let v: Vec<Pos2> = pts.iter().map(|q| self.p(*q)).collect();
+        if let Some(f) = fill {
+            self.painter.add(Shape::convex_polygon(v.clone(), c32(f), Stroke::NONE));
+        }
+        if closed {
+            self.painter.add(Shape::closed_line(v, Stroke::new(self.w(w), c32(c))));
+        } else {
+            self.painter.add(Shape::line(v, Stroke::new(self.w(w), c32(c))));
+        }
+    }
+    fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
+        let size = h * self.z * 1.3;
+        if size < 3.2 || s.is_empty() {
+            return;
+        }
+        let fam = if mono { FontFamily::Monospace } else { FontFamily::Proportional };
+        let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
+        let gs = galley.size();
+        let at = self.p(p);
+        if vertical {
+            let dx = match align {
+                Align::Left => 0.0,
+                Align::Center => gs.x / 2.0,
+                Align::Right => gs.x,
+            };
+            let pos = pos2(at.x - gs.y / 2.0, at.y + dx);
+            self.painter.add(egui::epaint::TextShape::new(pos, galley, c32(c)).with_angle(-std::f32::consts::FRAC_PI_2));
+        } else {
+            let x = match align {
+                Align::Left => at.x,
+                Align::Center => at.x - gs.x / 2.0,
+                Align::Right => at.x - gs.x,
+            };
+            self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
+        }
+    }
+    fn screen(&self) -> bool {
+        self.open_ends
+    }
+}
+
+pub(crate) fn natural(s: &str) -> (String, u64, String) {
+    let digits_at = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
+    let (pre, rest) = s.split_at(digits_at);
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    (pre.to_string(), rest[..end].parse().unwrap_or(0), rest[end..].to_string())
+}
+
+fn setup_style(ctx: &egui::Context) {
+    ctx.set_visuals(egui::Visuals::light());
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = vec2(6.0, 3.0);
+        s.spacing.button_padding = vec2(6.0, 1.0);
+        s.spacing.interact_size.y = 18.0;
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(12.5));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(12.5));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(10.5));
+        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(15.0));
+        s.visuals.panel_fill = PANEL_BG;
+        s.visuals.window_fill = Color32::from_rgb(248, 248, 248);
+        s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 214, 214));
+    });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_keys(&ctx);
+        self.refresh();
+        let title = format!(
+            "{}{} - Ohmline - [Sheet {}]",
+            self.project.name,
+            if self.project.rev != self.saved_rev { "*" } else { "" },
+            // as the reference shows it: [Sheet =K14\+S1.R\9]
+            self.project
+                .sheet(self.cur_sheet)
+                .map(|s| {
+                    let mut t = String::new();
+                    if !s.hla.is_empty() {
+                        t += &format!("{}{}\\", self.project.settings.sep_hla, s.hla);
+                    }
+                    if !s.loc.is_empty() {
+                        t += &format!("{}{}\\", self.project.settings.sep_loc, s.loc);
+                    }
+                    t + &s.name
+                })
+                .unwrap_or_default()
+        );
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+
+        let bar = egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 1));
+        egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbars").frame(bar).show(ui, |ui| self.toolbars(ui));
+        if self.show_status {
+            egui::Panel::bottom("status").frame(bar).exact_size(22.0).show(ui, |ui| self.status_bar(ui));
+        }
+        egui::Panel::bottom("gfxbar").frame(bar).exact_size(30.0).show(ui, |ui| self.graphics_bar(ui));
+        egui::Panel::bottom("output")
+            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+            .resizable(true)
+            .default_size(222.0)
+            .show(ui, |ui| self.bottom_area(ui));
+        egui::Panel::left("tree")
+            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+            .resizable(true)
+            .default_size(372.0)
+            .show(ui, |ui| self.left_panel(ui));
+        egui::Panel::right("database")
+            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 4)))
+            .resizable(true)
+            .default_size(366.0)
+            .show(ui, |ui| self.right_panel(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS_BG)).show(ui, |ui| self.canvas(ui));
+
+        self.dialogs(&ctx);
+
+        // --screenshot: draw ~120 frames, save the window picture, exit
+        if let Some(shot) = self.shot.as_mut() {
+            shot.frame += 1;
+            ctx.request_repaint();
+            if shot.frame >= 120 && !shot.requested {
+                shot.requested = true;
+                let path = shot.path.clone();
+                let done = shot.done.clone();
+                let c2 = ctx.clone();
+                ctx.request_screenshot(move |img| {
+                    let res = save_png(&path, &img);
+                    *done.lock().unwrap() = Some(res);
+                    c2.request_repaint();
+                });
+            }
+            let finished = shot.done.lock().unwrap().take();
+            if let Some(res) = finished {
+                if let Err(e) = res {
+                    eprintln!("screenshot failed: {e}");
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    let [w, h] = img.size;
+    let mut buf = Vec::with_capacity(w * h * 4);
+    for p in &img.pixels {
+        buf.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+    }
+    let im = image::RgbaImage::from_raw(w as u32, h as u32, buf).ok_or("bad image size")?;
+    im.save(path).map_err(|e| e.to_string())
+}

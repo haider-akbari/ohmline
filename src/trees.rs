@@ -1,0 +1,1260 @@
+//! Project window trees laid out like the reference: the Sheet tree (sheets with
+//! "name =HLA +LOC") and the Devices tree (columns Devices | Placement | Info column,
+//! folders per device letter, symbols with their pins, placed = blue, not placed = yellow).
+
+use crate::app::*;
+use crate::engine;
+use crate::menus::item;
+use crate::model::*;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
+use std::collections::BTreeMap;
+
+const COL_PLACE: f32 = 184.0;
+const COL_INFO: f32 = 270.0;
+const BLUE: Color32 = Color32::from_rgb(40, 110, 220);
+const YELLOW: Color32 = Color32::from_rgb(230, 190, 30);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Icon {
+    Project,
+    Folder,
+    Sheet,
+    Device,
+    Strip,
+    SymPlaced,
+    SymOpen,
+    Pin,
+    /// a terminal of a strip (green comb)
+    Terminal,
+    /// a device in the panel lists (yellow cabinet part)
+    Panel,
+}
+
+enum SheetCmd {
+    NewSheet(Option<Id>),
+    Open(Id),
+    Pdf,
+    Delete,
+    Props(Id),
+    MultiProps,
+    ProjectProps,
+    Purge,
+    ResetHighlight,
+    DeviceTable,
+    TerminalTable,
+}
+
+enum DevCmd {
+    Goto(Id),
+    Place(Id),
+    OneByOne,
+    Props(Id),
+    Table,
+    Delete(Id),
+    Copy(Id),
+    Highlight(Id),
+    TermReport,
+    NewTerminal(Id),
+    PurgeStrip(String, String, String),
+    SortStrip(String, String, String),
+    DeleteStrip(String, String, String),
+    /// highlight the signal at this symbol's first pin (F6)
+    Signal(Id),
+}
+
+/// One tree row with three columns. Returns the row's response.
+#[allow(clippy::too_many_arguments)]
+fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text: &str, place: &str, info: &str, selected: bool) -> egui::Response {
+    let w = ui.available_width().max(COL_INFO + 80.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+    let p = ui.painter();
+    let x = rect.min.x + 4.0 + indent;
+    let cy = rect.center().y;
+    if let Some(open) = expander {
+        let b = Rect::from_center_size(pos2(x + 4.0, cy), vec2(8.0, 8.0));
+        p.rect_filled(b, 0.0, Color32::WHITE);
+        p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(150, 150, 150)), StrokeKind::Inside);
+        p.line_segment([pos2(b.min.x + 2.0, cy), pos2(b.max.x - 2.0, cy)], Stroke::new(1.0, Color32::BLACK));
+        if !open {
+            p.line_segment([pos2(b.center().x, b.min.y + 2.0), pos2(b.center().x, b.max.y - 2.0)], Stroke::new(1.0, Color32::BLACK));
+        }
+    }
+    let ix = x + 12.0;
+    let st = |c: Color32| Stroke::new(1.0, c);
+    match icon {
+        Icon::Project => {
+            let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
+            p.rect_filled(pg, 0.0, Color32::WHITE);
+            p.rect_stroke(pg, 0.0, st(Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
+            p.rect_stroke(pg.translate(vec2(2.0, -2.0)), 0.0, st(Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
+        }
+        Icon::Folder => {
+            let f = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(14.0, 10.0));
+            p.rect_filled(f, 1.0, Color32::from_rgb(244, 204, 84));
+            p.rect_stroke(f, 1.0, st(Color32::from_rgb(176, 132, 30)), StrokeKind::Inside);
+        }
+        Icon::Sheet => {
+            let pg = Rect::from_min_size(pos2(ix + 13.0, cy - 6.0), vec2(9.0, 12.0));
+            p.rect_filled(pg, 0.0, Color32::WHITE);
+            p.rect_stroke(pg, 0.0, st(Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
+        }
+        Icon::Device => {
+            // green "device" glyph with a dark outline (as in the original)
+            for (w, c) in [(3.2, Color32::from_rgb(20, 60, 20)), (2.0, Color32::from_rgb(40, 200, 60))] {
+                let s = Stroke::new(w, c);
+                p.line_segment([pos2(ix, cy + 5.0), pos2(ix, cy - 5.0)], s);
+                p.line_segment([pos2(ix, cy - 5.0), pos2(ix + 5.0, cy + 3.0)], s);
+                p.line_segment([pos2(ix + 5.0, cy + 3.0), pos2(ix + 10.0, cy - 5.0)], s);
+                p.line_segment([pos2(ix + 10.0, cy - 5.0), pos2(ix + 10.0, cy + 5.0)], s);
+            }
+        }
+        Icon::Strip => {
+            // grey terminal strip: a row of blocks on a rail
+            let g = Color32::from_rgb(120, 120, 120);
+            for i in 0..4 {
+                let b = Rect::from_min_size(pos2(ix + i as f32 * 3.2, cy - 4.0 + i as f32 * 0.6), vec2(3.0, 7.0));
+                p.rect_filled(b, 0.0, Color32::from_rgb(200, 200, 200));
+                p.rect_stroke(b, 0.0, st(g), StrokeKind::Inside);
+            }
+            p.line_segment([pos2(ix - 1.0, cy + 4.5), pos2(ix + 13.0, cy + 4.5)], Stroke::new(1.5, Color32::from_rgb(70, 70, 70)));
+        }
+        Icon::Terminal => {
+            // green terminal: a block with screw slots on top
+            let b = Rect::from_min_size(pos2(ix, cy - 3.0), vec2(13.0, 8.0));
+            p.rect_filled(b, 0.0, Color32::from_rgb(40, 200, 60));
+            p.rect_stroke(b, 0.0, st(Color32::from_rgb(20, 60, 20)), StrokeKind::Inside);
+            for i in 0..3 {
+                let x = ix + 2.0 + i as f32 * 4.0;
+                p.line_segment([pos2(x, cy - 6.0), pos2(x, cy - 3.0)], Stroke::new(1.5, Color32::from_rgb(20, 60, 20)));
+            }
+        }
+        Icon::Panel => {
+            let b = Rect::from_min_size(pos2(ix + 1.0, cy - 6.0), vec2(9.0, 12.0));
+            p.rect_filled(b, 1.0, Color32::from_rgb(244, 214, 80));
+            p.rect_stroke(b, 1.0, st(Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
+            p.line_segment([pos2(b.min.x + 3.0, b.min.y + 2.0), pos2(b.min.x + 3.0, b.max.y - 2.0)], st(Color32::from_rgb(60, 60, 60)));
+        }
+        Icon::SymPlaced | Icon::SymOpen => {
+            let c = if icon == Icon::SymPlaced { BLUE } else { YELLOW };
+            let r = Rect::from_center_size(pos2(ix + 5.0, cy), vec2(5.0, 11.0));
+            p.rect_filled(r, 0.0, c);
+            p.rect_filled(Rect::from_center_size(pos2(ix + 5.0, cy), vec2(11.0, 4.0)), 0.0, c);
+        }
+        Icon::Pin => {
+            p.line_segment([pos2(ix, cy), pos2(ix + 9.0, cy)], Stroke::new(2.0, BLUE));
+            p.circle_filled(pos2(ix + 9.0, cy), 2.5, BLUE);
+        }
+    }
+    let tx = ix + if icon == Icon::Sheet { 26.0 } else { 17.0 };
+    let col1 = rect.min.x + COL_PLACE;
+    let col2 = rect.min.x + COL_INFO;
+    if selected {
+        p.rect_filled(Rect::from_min_max(pos2(tx - 2.0, rect.min.y), pos2(rect.max.x, rect.max.y)), 0.0, Color32::from_rgb(204, 228, 247));
+    }
+    let clip1 = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(if place.is_empty() && info.is_empty() { rect.max.x } else { col1 - 3.0 }, rect.max.y)));
+    clip1.text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), Color32::BLACK);
+    p.with_clip_rect(Rect::from_min_max(pos2(col1, rect.min.y), pos2(col2 - 3.0, rect.max.y)))
+        .text(pos2(col1 + 4.0, cy), Align2::LEFT_CENTER, place, FontId::proportional(11.5), Color32::from_rgb(40, 40, 40));
+    p.text(pos2(col2 + 4.0, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), Color32::from_rgb(40, 40, 40));
+    resp
+}
+
+fn header(ui: &mut egui::Ui, cols: &[&str]) {
+    let w = ui.available_width().max(COL_INFO + 80.0);
+    let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    let p = ui.painter();
+    let xs = [0.0, COL_PLACE, COL_INFO];
+    for (i, c) in cols.iter().enumerate() {
+        let x = hr.min.x + xs[i];
+        if i > 0 {
+            p.line_segment([pos2(x, hr.min.y), pos2(x, hr.max.y + 2000.0)], Stroke::new(1.0, Color32::from_rgb(222, 222, 222)));
+        }
+        p.text(pos2(x + 4.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(12.0), Color32::BLACK);
+    }
+}
+
+fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
+    let id = ui.make_persistent_id(("ptree", key));
+    // folders start open; devices, strips and symbols start collapsed (as in the reference)
+    let default = !(key.starts_with("dev") || key.starts_with("sym") || key.starts_with("strip"));
+    let open = ui.data_mut(|d| *d.get_temp_mut_or(id, default));
+    (id, open)
+}
+
+impl App {
+    /// The Sheets tree, drawn the way the running original draws it (measured on its screen):
+    /// a "Sheets" column header; Windows tree styling with dotted connector lines, 9 px +/-
+    /// boxes and 20 px per level; the project name in bold with a stacked-pages icon; each sheet
+    /// with a check box (ticked while the sheet is open) and a page icon with a folded corner;
+    /// yellow folders for structure nodes. Sheets without structure come first, then the
+    /// =assignment nodes, then +location-only nodes, each in the order the structure was created
+    /// (not alphabetical: +S1.R before +S1.D in the reference). Every structure node of the
+    /// project is listed, also those without sheets, and each assignment ends with a
+    /// "<Location>" node for its sheets without a location. Only sheets are listed here.
+    pub(crate) fn sheet_tree(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width();
+        let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+        ui.painter().text(hr.min + vec2(5.0, 9.0), Align2::LEFT_CENTER, "Sheets", FontId::proportional(12.0), Color32::from_rgb(20, 20, 20));
+        let mut cmd: Option<SheetCmd> = None;
+        let mut clicked: Option<Id> = None;
+        let mut dbl: Option<Id> = None;
+        let mut opened: Option<Id> = None;
+        let n_sel = self.sheet_sel.len();
+        let has_hi = self.hi_net.is_some() || !self.hi_gates.is_empty();
+        let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
+
+        // ── structure nodes in creation order ──
+        let mut hlas: Vec<String> = vec![];
+        let mut locs_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut loose_locs: Vec<String> = vec![];
+        {
+            let mut add = |h: &str, l: &str| {
+                if h.is_empty() && l.is_empty() {
+                    return;
+                }
+                if h.is_empty() {
+                    if !loose_locs.iter().any(|x| x == l) {
+                        loose_locs.push(l.to_string());
+                    }
+                    return;
+                }
+                if !hlas.iter().any(|x| x == h) {
+                    hlas.push(h.to_string());
+                }
+                let v = locs_of.entry(h.to_string()).or_default();
+                if !l.is_empty() && !v.iter().any(|x| x == l) {
+                    v.push(l.to_string());
+                }
+            };
+            for s in &self.project.sheets {
+                add(&s.hla, &s.loc);
+            }
+            for d in self.project.devices.values() {
+                if self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false) {
+                    add(&d.hla, &d.loc);
+                }
+            }
+            for f in self.project.fields.values() {
+                add(&f.hla, &f.loc);
+            }
+        }
+
+        // ── flatten into visible rows with depth and "last child" flags ──
+        enum K {
+            Project,
+            Folder(String, Option<Id>),
+            Sheet(Id),
+        }
+        struct N {
+            depth: usize,
+            last: bool,
+            kind: K,
+            text: String,
+            open: Option<bool>,
+            key: String,
+        }
+        let sheets = self.project.sheets.clone();
+        let sheets_in = |h: &str, l: &str| -> Vec<&Sheet> { sheets.iter().filter(|s| s.hla == h && s.loc == l).collect() };
+        let label = |s: &Sheet| {
+            if s.report == Some(ReportKind::Terminals) && !s.title.is_empty() {
+                format!("{} {}", s.name, s.title)
+            } else {
+                s.name.clone()
+            }
+        };
+        let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];
+        let root_sheets = sheets_in("", "");
+        let n_root = root_sheets.len() + hlas.len() + loose_locs.len();
+        let mut i_root = 0;
+        let open_of = |ui: &mut egui::Ui, key: &str| open_state(ui, &format!("st3{key}")).1;
+        for s in &root_sheets {
+            i_root += 1;
+            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+        }
+        for h in &hlas {
+            i_root += 1;
+            let key = format!("h{h}");
+            let mut children: Vec<(String, String)> = locs_of.get(h).cloned().unwrap_or_default().into_iter().map(|l| (format!("+{l}"), l)).collect();
+            children.push(("<Location>".into(), String::new()));
+            let first = sheets.iter().find(|s| &s.hla == h).map(|s| s.id);
+            let o = open_of(ui, &key);
+            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("={h}"), open: Some(o), key: key.clone() });
+            if !o {
+                continue;
+            }
+            let nc = children.len();
+            for (ci, (text, l)) in children.into_iter().enumerate() {
+                let list = sheets_in(h, &l);
+                let ckey = format!("h{h}l{l}");
+                let co = open_of(ui, &ckey);
+                let first = list.first().map(|s| s.id);
+                nodes.push(N { depth: 2, last: ci + 1 == nc, kind: K::Folder(ckey.clone(), first), text, open: if list.is_empty() { None } else { Some(co) }, key: ckey });
+                if co {
+                    let n = list.len();
+                    for (si, s) in list.iter().enumerate() {
+                        nodes.push(N { depth: 3, last: si + 1 == n, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+                    }
+                }
+            }
+        }
+        for l in &loose_locs {
+            i_root += 1;
+            let list = sheets_in("", l);
+            let key = format!("l{l}");
+            let o = open_of(ui, &key);
+            let first = list.first().map(|s| s.id);
+            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("+{l}"), open: if list.is_empty() { None } else { Some(o) }, key: key.clone() });
+            if o {
+                let n = list.len();
+                for (si, s) in list.iter().enumerate() {
+                    nodes.push(N { depth: 2, last: si + 1 == n, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+                }
+            }
+        }
+
+        // ── draw ──
+        const LEVEL: f32 = 20.0;
+        const ROW: f32 = 16.0;
+        let dot = Color32::from_rgb(160, 160, 160);
+        let ink = Color32::from_rgb(10, 10, 40);
+        let fsel_id = ui.make_persistent_id("sheet_tree_folder_sel");
+        let sel_folder: Option<String> = ui.data(|d| d.get_temp(fsel_id));
+        let mut new_folder_sel: Option<Option<String>> = None;
+        // "has more siblings below" per depth, to continue vertical lines through deeper rows
+        let mut more: Vec<bool> = vec![false; 8];
+        for n in &nodes {
+            let (rect, resp) = ui.allocate_exact_size(vec2(w.max(200.0), ROW), Sense::click_and_drag());
+            let p = ui.painter().clone();
+            let x0 = rect.min.x + 2.0;
+            let cy = rect.center().y.round() + 0.5;
+            let cx = |d: usize| (x0 + 8.0 + d as f32 * LEVEL).round() + 0.5;
+            // 1-pixel dots every 2 pixels, like the Windows tree control
+            let ppp = ui.ctx().pixels_per_point();
+            let px = 1.0 / ppp;
+            // exact pixel squares in a mesh: no edge smoothing, so single-pixel dots stay crisp
+            let snap = |v: f32| (v * ppp).floor() / ppp;
+            let dotted_v = |x: f32, y0: f32, y1: f32| {
+                let mut m = egui::Mesh::default();
+                let xs = snap(x);
+                let mut y = (y0 * ppp).ceil() / ppp;
+                while y < y1 {
+                    m.add_colored_rect(Rect::from_min_size(pos2(xs, y), vec2(px, px)), dot);
+                    y += 2.0 * px;
+                }
+                p.add(egui::Shape::mesh(m));
+            };
+            let dotted_h = |xa: f32, xb: f32, y: f32| {
+                let mut m = egui::Mesh::default();
+                let ys = snap(y);
+                let mut x = (xa * ppp).ceil() / ppp;
+                while x < xb {
+                    m.add_colored_rect(Rect::from_min_size(pos2(x, ys), vec2(px, px)), dot);
+                    x += 2.0 * px;
+                }
+                p.add(egui::Shape::mesh(m));
+            };
+            // ancestors' continuing lines
+            for d in 1..n.depth {
+                if more[d] {
+                    dotted_v(cx(d), rect.min.y, rect.max.y);
+                }
+            }
+            // own connector
+            if n.depth > 0 {
+                let x = cx(n.depth);
+                dotted_v(x, rect.min.y, if n.last { cy } else { rect.max.y });
+                dotted_h(x, x + 13.0, cy);
+            }
+            more[n.depth] = !n.last;
+            // children's line starts below an open node
+            if n.open == Some(true) {
+                more[n.depth + 1] = true;
+            }
+            // +/- box (the project's sits at level 0)
+            let bx = cx(n.depth);
+            if let Some(o) = n.open {
+                let b = Rect::from_center_size(pos2(bx, cy), vec2(9.0, 9.0));
+                p.rect_filled(b, 0.0, Color32::WHITE);
+                p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(145, 145, 145)), StrokeKind::Inside);
+                let c = Color32::from_rgb(40, 60, 120);
+                p.line_segment([pos2(bx - 2.5, cy), pos2(bx + 2.5, cy)], Stroke::new(1.0, c));
+                if !o {
+                    p.line_segment([pos2(bx, cy - 2.5), pos2(bx, cy + 2.5)], Stroke::new(1.0, c));
+                }
+            }
+            let ix = bx + 12.0;
+            let mut tx = bx + 34.0;
+            let mut highlight: Option<(Color32, Color32)> = None;
+            match &n.kind {
+                K::Project => {
+                    // two stacked pages
+                    let a = Rect::from_min_size(pos2(ix + 0.5, cy - 6.5), vec2(8.0, 10.0));
+                    let b = Rect::from_min_size(pos2(ix + 3.5, cy - 3.5), vec2(8.0, 10.0));
+                    for r in [a, b] {
+                        p.rect_filled(r, 0.0, Color32::WHITE);
+                        p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+                    }
+                    p.line_segment([pos2(b.max.x - 3.0, b.min.y), pos2(b.max.x, b.min.y + 3.0)], Stroke::new(1.0, Color32::BLACK));
+                }
+                K::Folder(key, _) => {
+                    let open_icon = n.open == Some(true);
+                    let body = Color32::from_rgb(248, 214, 102);
+                    let edge = Color32::from_rgb(190, 140, 30);
+                    let tab = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(6.0, 3.0));
+                    p.rect_filled(tab, 1.0, body);
+                    p.rect_stroke(tab, 1.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+                    let r = Rect::from_min_size(pos2(ix, cy - 4.0), vec2(15.0, 10.0));
+                    p.rect_filled(r, 1.0, body);
+                    p.rect_stroke(r, 1.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+                    if open_icon {
+                        p.add(egui::Shape::convex_polygon(
+                            vec![pos2(ix + 2.0, cy - 1.0), pos2(ix + 17.0, cy - 1.0), pos2(ix + 14.0, cy + 6.0), pos2(ix, cy + 6.0)],
+                            Color32::from_rgb(252, 230, 140),
+                            Stroke::new(1.0, edge),
+                        ));
+                    }
+                    tx = ix + 22.0;
+                    if sel_folder.as_deref() == Some(key.as_str()) {
+                        highlight = Some((Color32::from_rgb(0, 120, 215), Color32::WHITE));
+                    }
+                }
+                K::Sheet(id) => {
+                    // check box (open sheet = red tick), then the page with a folded corner
+                    let cb = Rect::from_min_size(pos2(ix - 3.0, cy - 5.5), vec2(11.0, 11.0));
+                    p.rect_filled(cb, 0.0, Color32::WHITE);
+                    p.rect_stroke(cb, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+                    if *id == self.cur_sheet {
+                        let red = Stroke::new(1.6, Color32::from_rgb(220, 20, 20));
+                        p.line_segment([pos2(cb.min.x + 2.0, cy), pos2(cb.min.x + 4.5, cy + 2.5)], red);
+                        p.line_segment([pos2(cb.min.x + 4.5, cy + 2.5), pos2(cb.max.x - 2.0, cy - 3.0)], red);
+                    }
+                    let pg = Rect::from_min_size(pos2(ix + 12.0, cy - 6.5), vec2(10.0, 13.0));
+                    p.rect_filled(pg.translate(vec2(1.0, 1.0)), 0.0, Color32::from_rgb(120, 120, 120));
+                    p.add(egui::Shape::convex_polygon(
+                        vec![pg.min, pos2(pg.max.x - 4.0, pg.min.y), pos2(pg.max.x, pg.min.y + 4.0), pg.max, pos2(pg.min.x, pg.max.y)],
+                        Color32::WHITE,
+                        Stroke::new(1.0, Color32::BLACK),
+                    ));
+                    p.add(egui::Shape::convex_polygon(
+                        vec![pos2(pg.max.x - 4.0, pg.min.y), pos2(pg.max.x, pg.min.y + 4.0), pos2(pg.max.x - 4.0, pg.min.y + 4.0)],
+                        Color32::from_rgb(150, 150, 150),
+                        Stroke::new(1.0, Color32::BLACK),
+                    ));
+                    tx = ix + 31.0;
+                    if self.sheet_sel.contains(id) && sel_folder.is_none() {
+                        highlight = Some((Color32::from_rgb(0, 120, 215), Color32::WHITE));
+                    } else if *id == self.cur_sheet {
+                        highlight = Some((Color32::from_rgb(229, 229, 229), ink));
+                    }
+                }
+            }
+            let font = if matches!(n.kind, K::Project) { FontId::new(12.0, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(12.0) };
+            let color = highlight.map(|h| h.1).unwrap_or(ink);
+            if let Some((bg, _)) = highlight {
+                p.rect_filled(Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max), 0.0, bg);
+            }
+            p.text(pos2(tx, cy), Align2::LEFT_CENTER, &n.text, font, color);
+
+            // interaction
+            let hit = resp.interact_pointer_pos();
+            let on_box = hit.map(|q| n.open.is_some() && (q.x - bx).abs() <= 6.0).unwrap_or(false);
+            let on_check = hit.map(|q| matches!(n.kind, K::Sheet(_)) && q.x >= ix - 4.0 && q.x <= ix + 9.0).unwrap_or(false);
+            match &n.kind {
+                K::Project => {
+                    resp.context_menu(|ui| {
+                        ui.menu_button("New Sub-Object", |ui| {
+                            if item(ui, "Sheet...", "", true) {
+                                cmd = Some(SheetCmd::NewSheet(None));
+                            }
+                        });
+                        if item(ui, "Purge Unused Objects", "", true) {
+                            cmd = Some(SheetCmd::Purge);
+                        }
+                        ui.separator();
+                        if item(ui, "Open", "", true) {
+                            cmd = Some(SheetCmd::Open(self.cur_sheet));
+                        }
+                        item(ui, "Open read only", "", false);
+                        item(ui, "Open Referenced Sheets Read-Only", "", false);
+                        ui.separator();
+                        item(ui, "Export Drawing...", "", false);
+                        item(ui, "Export DXF/DWG...", "", false);
+                        if item(ui, "Export PDF...", "", true) {
+                            cmd = Some(SheetCmd::Pdf);
+                        }
+                        item(ui, "Export as Image...", "", false);
+                        if item(ui, "Print...", "Ctrl+P", true) {
+                            cmd = Some(SheetCmd::Pdf);
+                        }
+                        ui.separator();
+                        item(ui, "Lock Structure", "", false);
+                        item(ui, "Lock Objects", "Ctrl+L", false);
+                        item(ui, "Renumber...", "", false);
+                        if item(ui, "Reset Highlight", "", has_hi) {
+                            cmd = Some(SheetCmd::ResetHighlight);
+                        }
+                        item(ui, "Sort", "", false);
+                        ui.separator();
+                        item(ui, "Group Objects", "", false);
+                        ui.separator();
+                        item(ui, "Ignore for Cabling Table", "", false);
+                        item(ui, "Allow for Cabling Table", "", false);
+                        ui.separator();
+                        if item(ui, "Project Properties...", "", true) {
+                            cmd = Some(SheetCmd::ProjectProps);
+                        }
+                        if item(ui, "Sheet Properties...", "", true) {
+                            cmd = Some(if n_sel > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(self.cur_sheet) });
+                        }
+                        if item(ui, "Device Table...", "", true) {
+                            cmd = Some(SheetCmd::DeviceTable);
+                        }
+                        if item(ui, "Terminal Table...", "", true) {
+                            cmd = Some(SheetCmd::TerminalTable);
+                        }
+                        ui.separator();
+                        item(ui, "Tree Control Properties...", "", false);
+                        item(ui, "Search Configuration...", "", false);
+                        item(ui, "Load Search Configuration...", "", false);
+                    });
+                }
+                K::Folder(key, first) => {
+                    if resp.clicked() {
+                        if on_box || resp.double_clicked() {
+                            let oid = open_state(ui, &format!("st3{}", n.key)).0;
+                            ui.data_mut(|d| d.insert_temp(oid, !n.open.unwrap_or(false)));
+                        } else {
+                            new_folder_sel = Some(Some(key.clone()));
+                        }
+                    }
+                    let first = *first;
+                    resp.context_menu(|ui| {
+                        ui.menu_button("New Object", |ui| {
+                            if item(ui, "Sheet...", "", true) {
+                                cmd = Some(SheetCmd::NewSheet(first));
+                            }
+                        });
+                        ui.menu_button("New Sub-Object", |ui| {
+                            if item(ui, "Sheet...", "", true) {
+                                cmd = Some(SheetCmd::NewSheet(first));
+                            }
+                        });
+                        ui.separator();
+                        if item(ui, "Open", "", first.is_some()) {
+                            cmd = first.map(SheetCmd::Open);
+                        }
+                        item(ui, "Open read only", "", false);
+                        item(ui, "Open Referenced Sheets Read-Only", "", false);
+                        ui.separator();
+                        item(ui, "Export Drawing...", "", false);
+                        item(ui, "Export DXF/DWG...", "", false);
+                        if item(ui, "Export PDF...", "", true) {
+                            cmd = Some(SheetCmd::Pdf);
+                        }
+                        item(ui, "Export as Image...", "", false);
+                        if item(ui, "Print...", "Ctrl+P", true) {
+                            cmd = Some(SheetCmd::Pdf);
+                        }
+                        ui.separator();
+                        item(ui, "Cut", "Shift+Delete", false);
+                        item(ui, "Cut External", "", false);
+                        item(ui, "Copy", "Ctrl+C", false);
+                        item(ui, "Delete Forced", "", false);
+                        item(ui, "Lock Objects", "Ctrl+L", false);
+                        item(ui, "Rename", "", false);
+                        item(ui, "Renumber...", "", false);
+                        item(ui, "Highlight", "", false);
+                        item(ui, "Sort", "", false);
+                        ui.separator();
+                        item(ui, "Group Objects", "", false);
+                        ui.separator();
+                        item(ui, "Ignore for Cabling Table", "", false);
+                        item(ui, "Allow for Cabling Table", "", false);
+                        ui.separator();
+                        if item(ui, "Sheet Properties...", "", first.is_some()) {
+                            cmd = first.map(SheetCmd::Props);
+                        }
+                        item(ui, "Structure Node Properties...", "", false);
+                        if item(ui, "Device Table...", "", true) {
+                            cmd = Some(SheetCmd::DeviceTable);
+                        }
+                        if item(ui, "Terminal Table...", "", true) {
+                            cmd = Some(SheetCmd::TerminalTable);
+                        }
+                        ui.separator();
+                        item(ui, "Tree Control Properties...", "", false);
+                        item(ui, "Search Configuration...", "", false);
+                        item(ui, "Load Search Configuration...", "", false);
+                    });
+                }
+                K::Sheet(id) => {
+                    let id = *id;
+                    if let Some(s) = self.project.sheet(id) {
+                        let _ = resp.clone().on_hover_text(format!("{}  –  {}", s.name, s.title));
+                    }
+                    if resp.double_clicked() {
+                        dbl = Some(id);
+                    } else if resp.clicked() {
+                        if on_check {
+                            opened = Some(id);
+                        } else {
+                            clicked = Some(id);
+                        }
+                        new_folder_sel = Some(None);
+                    }
+                    resp.context_menu(|ui| {
+                        if item(ui, "New Sheet...", "", true) {
+                            cmd = Some(SheetCmd::NewSheet(Some(id)));
+                        }
+                        item(ui, "Insert File...", "", false);
+                        ui.separator();
+                        if item(ui, "Open", "", true) {
+                            cmd = Some(SheetCmd::Open(id));
+                        }
+                        item(ui, "Open read only", "", false);
+                        item(ui, "Open Referenced Sheets Read-Only", "", false);
+                        ui.separator();
+                        item(ui, "Export Drawing...", "", false);
+                        item(ui, "Export DXF/DWG...", "", false);
+                        if item(ui, "Export PDF...", "", true) {
+                            cmd = Some(SheetCmd::Pdf);
+                        }
+                        item(ui, "Export as Image...", "", false);
+                        if item(ui, "Print...", "Ctrl+P", true) {
+                            cmd = Some(SheetCmd::Pdf);
+                        }
+                        ui.separator();
+                        item(ui, "Cut", "Shift+Delete", false);
+                        item(ui, "Cut External", "", false);
+                        item(ui, "Copy", "Ctrl+C", false);
+                        if item(ui, &format!("Delete{}", if n_sel > 1 { format!(" ({n_sel} sheets)") } else { String::new() }), "Delete", true) {
+                            cmd = Some(SheetCmd::Delete);
+                        }
+                        item(ui, "Lock Objects", "Ctrl+L", false);
+                        if item(ui, "Rename", "", true) {
+                            cmd = Some(SheetCmd::Props(id));
+                        }
+                        ui.add_enabled_ui(false, |ui| {
+                            ui.menu_button("Jump", |_ui| {});
+                        });
+                        item(ui, "Mark for Hyperlink", "", false);
+                        ui.separator();
+                        item(ui, "Group Objects", "", false);
+                        ui.separator();
+                        item(ui, "Ignore for Cabling Table", "", false);
+                        item(ui, "Allow for Cabling Table", "", false);
+                        ui.separator();
+                        if item(ui, "Sheet Properties...", "", true) {
+                            cmd = Some(if n_sel > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
+                        }
+                        ui.separator();
+                        item(ui, "Tree Control Properties...", "", false);
+                        item(ui, "Search Configuration...", "", false);
+                        item(ui, "Load Search Configuration...", "", false);
+                    });
+                }
+            }
+        }
+        if let Some(f) = new_folder_sel {
+            ui.data_mut(|d| {
+                if let Some(k) = f {
+                    d.insert_temp(fsel_id, k);
+                } else {
+                    d.remove::<String>(fsel_id);
+                }
+            });
+        }
+        // the check box opens the sheet; a double-click opens it too (as in the original)
+        if let Some(id) = opened.or(dbl) {
+            // the open sheet then shows grey (selection moves to the drawing)
+            self.sheet_sel.clear();
+            self.goto_sheet(id);
+        }
+        if let Some(id) = clicked {
+            let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            if ctrl {
+                if !self.sheet_sel.remove(&id) {
+                    self.sheet_sel.insert(id);
+                }
+            } else if shift {
+                let order: Vec<Id> = self.project.sheets.iter().map(|s| s.id).collect();
+                let a = order.iter().position(|x| *x == self.cur_sheet).unwrap_or(0);
+                let b = order.iter().position(|x| *x == id).unwrap_or(0);
+                self.sheet_sel = order[a.min(b)..=a.max(b)].iter().copied().collect();
+            } else {
+                self.sheet_sel = [id].into_iter().collect();
+            }
+        }
+        match cmd {
+            Some(SheetCmd::NewSheet(at)) => self.open_new_sheet_dialog(at),
+            Some(SheetCmd::Open(id)) => self.goto_sheet(id),
+            Some(SheetCmd::Pdf) => self.export_pdf(),
+            Some(SheetCmd::Delete) => {
+                let ids: Vec<Id> = if self.sheet_sel.len() > 1 { self.sheet_sel.iter().copied().collect() } else { vec![self.cur_sheet] };
+                for id in ids {
+                    if self.project.sheets.len() > 1 {
+                        self.cur_sheet = id;
+                        self.delete_sheet();
+                    }
+                }
+                self.sheet_sel.clear();
+            }
+            Some(SheetCmd::Props(id)) => {
+                self.checkpoint();
+                self.props = Some(Props::Sheet(id));
+            }
+            Some(SheetCmd::MultiProps) => self.open_multi_sheet_props(),
+            Some(SheetCmd::DeviceTable) => self.show_device_table = true,
+            Some(SheetCmd::TerminalTable) => self.open_report(3),
+            Some(SheetCmd::ProjectProps) => {
+                self.checkpoint();
+                self.props = Some(Props::Project);
+            }
+            Some(SheetCmd::Purge) => {
+                self.checkpoint();
+                let unused: Vec<Id> = self.project.devices.keys().copied().filter(|d| self.project.device_gates(*d).iter().all(|g| g.sheet.is_none())).filter(|d| self.project.devices[d].attributes.get("Don't purge").map(|v| v != "1").unwrap_or(true)).collect();
+                let n = unused.len();
+                for d in unused {
+                    self.project.delete_device(d);
+                }
+                self.log(format!("I - {n} unused devices purged"));
+            }
+            Some(SheetCmd::ResetHighlight) => {
+                self.hi_net = None;
+                self.hi_gates.clear();
+            }
+            None => {}
+        }
+    }
+
+    /// The Devices tree as the running original shows it: columns Devices | Placement; the
+    /// project, then =assignment folders (devices without one under "Unassigned", last), then
+    /// +location folders ("<Location>" for none) holding the devices directly, sorted, and the
+    /// terminal strips after them. A device opens into its symbols "SYMBOL (pins)" with their
+    /// placement; a strip opens into its terminals.
+    pub(crate) fn device_tree(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        header(ui, &["Devices", "Placement"]);
+        let sep = self.project.settings.clone();
+        // =HLA → +LOC → (devices, strips)
+        type Loc = (Vec<(String, Id)>, BTreeMap<(String, u64, String), (String, Vec<(String, Id)>)>);
+        let mut tree: BTreeMap<String, BTreeMap<String, Loc>> = Default::default();
+        for d in self.project.devices.values() {
+            let Some(c) = self.project.device_comp(d) else { continue };
+            if c.kind == CompKind::SignalRef {
+                continue;
+            }
+            let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
+            let slot = tree.entry(hkey).or_default().entry(d.loc.clone()).or_default();
+            if c.kind == CompKind::Terminal {
+                slot.1.entry(natural(&d.name)).or_insert_with(|| (d.name.clone(), vec![])).1.push((d.pin_names.values().next().cloned().unwrap_or_default(), d.id));
+            } else {
+                slot.0.push((d.name.clone(), d.id));
+            }
+        }
+        let mut cmd: Option<DevCmd> = None;
+        let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
+        row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
+        for (hla, locs) in tree.iter_mut() {
+            let (key, open) = open_state(ui, &format!("h{hla}"));
+            let t = if hla == "{FFFF}" { "Unassigned".to_string() } else { format!("{}{}", sep.sep_hla, hla) };
+            if row(ui, 16.0, Some(open), Icon::Folder, &t, "", "", false).clicked() {
+                ui.data_mut(|d| d.insert_temp(key, !open));
+            }
+            if !open {
+                continue;
+            }
+            // locations in order, "<Location>" (none) last
+            let mut keys: Vec<String> = locs.keys().cloned().collect();
+            keys.sort_by_key(|k| (k.is_empty(), k.clone()));
+            for loc in keys {
+                let (devs, strips) = locs.get_mut(&loc).unwrap();
+                let (key, open) = open_state(ui, &format!("h{hla}l{loc}"));
+                let t = if loc.is_empty() { "<Location>".to_string() } else { format!("{}{}", sep.sep_loc, loc) };
+                if row(ui, 32.0, Some(open), Icon::Folder, &t, "", "", false).clicked() {
+                    ui.data_mut(|d| d.insert_temp(key, !open));
+                }
+                if !open {
+                    continue;
+                }
+                devs.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+                for (name, id) in devs.iter() {
+                    self.device_node(ui, *id, &format!("{}{}", sep.sep_dev, name), 48.0, &mut cmd);
+                }
+                for (_, (strip, terms)) in strips.iter_mut() {
+                    terms.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+                    self.strip_node(ui, strip, if hla == "{FFFF}" { "" } else { hla.as_str() }, &loc, terms, 48.0, &mut cmd);
+                }
+            }
+        }
+        self.apply_dev_cmd(cmd);
+    }
+
+    /// Panel – Placed / Panel – Not Placed: devices by whether they have a view in the cabinet
+    /// layout. Ohmline has no cabinet layout yet, so every device is "not placed" there, listed
+    /// flat as "-NAME =HLA +LOC" like the original; "Placed" shows the structure only.
+    pub(crate) fn panel_tree(&mut self, ui: &mut egui::Ui, placed: bool) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        header(ui, &[if placed { "Panel - Placed" } else { "Panel - Not Placed" }, "Info column"]);
+        let sep = self.project.settings.clone();
+        row(ui, 0.0, Some(true), Icon::Project, &self.project.name, "", "", false);
+        if placed {
+            let mut hlas: Vec<String> = self.project.devices.values().map(|d| d.hla.clone()).filter(|h| !h.is_empty()).collect();
+            hlas.sort();
+            hlas.dedup();
+            for h in hlas {
+                row(ui, 16.0, Some(false), Icon::Folder, &format!("{}{h}", sep.sep_hla), "", "", false).on_hover_text("No device has a cabinet view yet");
+            }
+            return;
+        }
+        let mut list: Vec<(String, Id)> = vec![];
+        let mut strips_seen: Vec<String> = vec![];
+        for d in self.project.devices.values() {
+            let Some(c) = self.project.device_comp(d) else { continue };
+            if c.kind == CompKind::SignalRef {
+                continue;
+            }
+            let mut t = format!("{}{}", sep.sep_dev, d.name);
+            if !d.hla.is_empty() {
+                t += &format!(" {}{}", sep.sep_hla, d.hla);
+            }
+            if !d.loc.is_empty() {
+                t += &format!(" {}{}", sep.sep_loc, d.loc);
+            }
+            if c.kind == CompKind::Terminal {
+                if strips_seen.contains(&t) {
+                    continue;
+                }
+                strips_seen.push(t.clone());
+            }
+            list.push((t, d.id));
+        }
+        list.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+        let mut cmd = None;
+        for (t, id) in list {
+            let r = row(ui, 16.0, None, Icon::Panel, &t, "", "", false);
+            if r.double_clicked() {
+                cmd = Some(DevCmd::Props(id));
+            }
+        }
+        self.apply_dev_cmd(cmd);
+    }
+
+    fn device_node(&self, ui: &mut egui::Ui, id: Id, name: &str, ind: f32, cmd: &mut Option<DevCmd>) {
+        let Some(dev) = self.project.devices.get(&id) else { return };
+        let Some(comp) = self.project.device_comp(dev) else { return };
+        let gates: Vec<GateInst> = self.project.device_gates(id).into_iter().cloned().collect();
+        let (key, open) = open_state(ui, &format!("dev{id}"));
+        let sel_here = matches!(self.sel, Some(Sel::Gate(g)) if gates.iter().any(|x| x.id == g));
+        let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here).on_hover_text(format!("{}  {}", comp.part_number, comp.description));
+        if r.clicked() {
+            ui.data_mut(|d| d.insert_temp(key, !open));
+        }
+        if r.double_clicked() {
+            *cmd = Some(DevCmd::Props(id));
+        }
+        self.device_menu(&r, id, &gates, cmd);
+        if !open {
+            return;
+        }
+        for g in &gates {
+            self.symbol_node(ui, dev, comp, g, ind + 16.0, cmd);
+        }
+    }
+
+    fn symbol_node(&self, ui: &mut egui::Ui, dev: &Device, comp: &ComponentDef, g: &GateInst, ind: f32, cmd: &mut Option<DevCmd>) {
+        let Some(gd) = comp.gate(g.gate_no) else { return };
+        let pins: Vec<String> = gd.map.iter().map(|m| self.project.pin_name(dev, m.1)).collect();
+        let mut uniq = pins.clone();
+        uniq.dedup();
+        let role = if comp.is_master(g.gate_no) { " [M]" } else { "" };
+        let text = format!("{} ({}){role}", gd.symbol, uniq.join(","));
+        let place = if g.sheet.is_some() { engine::gate_ref(&self.project, g, None) } else { String::new() };
+        let (key, open) = open_state(ui, &format!("sym{}", g.id));
+        let selected = self.sel == Some(Sel::Gate(g.id)) || self.dev_tree_sel.contains(&g.id);
+        let r = row(ui, ind, Some(open), if g.sheet.is_some() { Icon::SymPlaced } else { Icon::SymOpen }, &text, &place, "", selected);
+        let hint = if g.sheet.is_some() { "placed (blue) – click to jump, double-click for properties" } else { "not placed (yellow) – click or drag onto the sheet to place" };
+        let r = r.on_hover_text(hint);
+        // expander toggles pins; the row selects / jumps / places
+        let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        if r.clicked() {
+            let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            if exp_hit {
+                ui.data_mut(|d| d.insert_temp(key, !open));
+            } else if ctrl || shift {
+                // collect several symbols for "Place One-by-One"
+                *cmd = Some(DevCmd::Place(u64::MAX - g.id));
+            } else {
+                match g.sheet {
+                    Some(_) => *cmd = Some(DevCmd::Goto(g.id)),
+                    None => *cmd = Some(DevCmd::Place(g.id)),
+                }
+            }
+        }
+        if r.drag_started() && g.sheet.is_none() {
+            *cmd = Some(DevCmd::Place(g.id));
+        }
+        if r.double_clicked() {
+            *cmd = Some(DevCmd::Props(dev.id));
+        }
+        let n_open = self.dev_tree_sel.iter().filter(|x| self.project.gates.get(x).map(|g| g.sheet.is_none()).unwrap_or(false)).count();
+        r.context_menu(|ui| {
+            if item(ui, "Place", "", g.sheet.is_none()) {
+                *cmd = Some(DevCmd::Place(g.id));
+            }
+            if item(ui, &format!("Place One-by-One ({} marked)", n_open.max(usize::from(g.sheet.is_none()))), "", n_open > 0 || g.sheet.is_none()) {
+                *cmd = Some(DevCmd::OneByOne);
+            }
+            if item(ui, "Jump to Symbol", "", g.sheet.is_some()) {
+                *cmd = Some(DevCmd::Goto(g.id));
+            }
+            if item(ui, "Highlight all symbols", "", true) {
+                *cmd = Some(DevCmd::Highlight(dev.id));
+            }
+            ui.separator();
+            if item(ui, "Device Properties...", "", true) {
+                *cmd = Some(DevCmd::Props(dev.id));
+            }
+            if item(ui, "Device Table...", "", true) {
+                *cmd = Some(DevCmd::Table);
+            }
+        });
+        if open {
+            let mut seen = vec![];
+            for (node, pin) in &gd.map {
+                if seen.contains(pin) {
+                    continue;
+                }
+                seen.push(*pin);
+                let sig = self
+                    .derived
+                    .pin_index
+                    .get(&(g.id, *node))
+                    .map(|&i| self.derived.potentials[self.derived.pot_of_pin[i]].signal.clone())
+                    .unwrap_or_default();
+                row(ui, ind + 16.0, None, Icon::Pin, &self.project.pin_name(dev, *pin), "", &sig, false);
+            }
+        }
+    }
+
+    /// Device menu in the Devices tree (observed in the original).
+    fn device_menu(&self, r: &egui::Response, id: Id, gates: &[GateInst], cmd: &mut Option<DevCmd>) {
+        r.context_menu(|ui| {
+            if item(ui, "Insert Terminal Plan...", "", true) {
+                *cmd = Some(DevCmd::TermReport);
+            }
+            ui.separator();
+            item(ui, "Cut", "Shift+Delete", false);
+            item(ui, "Cut External", "", false);
+            if item(ui, "Copy", "Ctrl+C", gates.iter().any(|g| g.sheet.is_some())) {
+                *cmd = Some(DevCmd::Copy(id));
+            }
+            if item(ui, "Delete Forced", "", true) {
+                *cmd = Some(DevCmd::Delete(id));
+            }
+            item(ui, "Lock Objects", "Ctrl+L", false);
+            if item(ui, "Rename", "", true) {
+                *cmd = Some(DevCmd::Props(id));
+            }
+            let placed: Vec<&GateInst> = gates.iter().filter(|g| g.sheet.is_some()).collect();
+            ui.add_enabled_ui(!placed.is_empty(), |ui| {
+                ui.menu_button("Jump", |ui| {
+                    for g in &placed {
+                        if item(ui, &engine::gate_ref(&self.project, g, None), "", true) {
+                            *cmd = Some(DevCmd::Goto(g.id));
+                        }
+                    }
+                });
+            });
+            if item(ui, "Highlight all symbols", "", true) {
+                *cmd = Some(DevCmd::Highlight(id));
+            }
+            if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", !placed.is_empty()) {
+                *cmd = placed.first().map(|g| DevCmd::Signal(g.id));
+            }
+            item(ui, "Save to Database...", "", false);
+            ui.separator();
+            item(ui, "Ignore for Cabling Table", "", false);
+            item(ui, "Allow for Cabling Table", "", false);
+            ui.separator();
+            if item(ui, "Device Properties...", "", true) {
+                *cmd = Some(DevCmd::Props(id));
+            }
+            if item(ui, "Device Table...", "", true) {
+                *cmd = Some(DevCmd::Table);
+            }
+            ui.separator();
+            item(ui, "Tree Control Properties...", "", false);
+            item(ui, "Search Configuration...", "", false);
+            item(ui, "Load Search Configuration...", "", false);
+        });
+    }
+
+    /// A terminal strip and its terminals. Each terminal is its own row (its number), opening
+    /// into its symbol; dragging the strip places new terminals with the next number.
+    #[allow(clippy::too_many_arguments)]
+    fn strip_node(&self, ui: &mut egui::Ui, strip: &str, hla: &str, loc: &str, terms: &[(String, Id)], ind: f32, cmd: &mut Option<DevCmd>) {
+        let sep = &self.project.settings;
+        let (key, open) = open_state(ui, &format!("strip{hla}|{loc}|{strip}"));
+        let part = terms.first().and_then(|t| self.project.devices.get(&t.1)).and_then(|d| self.project.device_comp(d)).map(|c| c.part_number.clone()).unwrap_or_default();
+        let r = row(ui, ind, Some(open), Icon::Strip, &format!("{}{}", sep.sep_dev, strip), "", "", false)
+            .on_hover_text(format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number", terms.len()));
+        if r.clicked() {
+            ui.data_mut(|d| d.insert_temp(key, !open));
+        }
+        let first = terms.first().map(|t| t.1);
+        if r.drag_started() {
+            if let Some(f) = first {
+                *cmd = Some(DevCmd::NewTerminal(f));
+            }
+        }
+        let next = self.project.next_terminal_no_at(strip, hla, loc);
+        let (s, h, l) = (strip.to_string(), hla.to_string(), loc.to_string());
+        r.context_menu(|ui| {
+            if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", first.is_some()) {
+                *cmd = first.map(DevCmd::NewTerminal);
+            }
+            if item(ui, "Insert Terminal Plan...", "", true) {
+                *cmd = Some(DevCmd::TermReport);
+            }
+            if item(ui, "Purge Terminal Strip", "", true) {
+                *cmd = Some(DevCmd::PurgeStrip(s.clone(), h.clone(), l.clone()));
+            }
+            if item(ui, "Sort Terminals...", "", true) {
+                *cmd = Some(DevCmd::SortStrip(s.clone(), h.clone(), l.clone()));
+            }
+            ui.separator();
+            item(ui, "Cut", "Shift+Delete", false);
+            item(ui, "Cut External", "", false);
+            if item(ui, "Delete Forced", "", true) {
+                *cmd = Some(DevCmd::DeleteStrip(s.clone(), h.clone(), l.clone()));
+            }
+            item(ui, "Lock Objects", "Ctrl+L", false);
+            ui.separator();
+            if item(ui, "Device Properties...", "", first.is_some()) {
+                *cmd = first.map(DevCmd::Props);
+            }
+            if item(ui, "Device Table...", "", true) {
+                *cmd = Some(DevCmd::Table);
+            }
+            if item(ui, "Terminal Table...", "", true) {
+                *cmd = Some(DevCmd::TermReport);
+            }
+            ui.separator();
+            item(ui, "Tree Control Properties...", "", false);
+            item(ui, "Search Configuration...", "", false);
+            item(ui, "Load Search Configuration...", "", false);
+        });
+        if !open {
+            return;
+        }
+        for (no, id) in terms {
+            let Some(dev) = self.project.devices.get(id) else { continue };
+            let Some(comp) = self.project.device_comp(dev) else { continue };
+            let gates: Vec<GateInst> = self.project.device_gates(*id).into_iter().cloned().collect();
+            let Some(g) = gates.first().cloned() else { continue };
+            let (tkey, topen) = open_state(ui, &format!("dev{id}"));
+            let r = row(ui, ind + 16.0, Some(topen), Icon::Terminal, no, "", "", self.sel == Some(Sel::Gate(g.id)));
+            let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 30.0).unwrap_or(false);
+            if r.clicked() {
+                if exp_hit {
+                    ui.data_mut(|d| d.insert_temp(tkey, !topen));
+                } else {
+                    *cmd = Some(match g.sheet {
+                        Some(_) => DevCmd::Goto(g.id),
+                        None => DevCmd::Place(g.id),
+                    });
+                }
+            }
+            if r.drag_started() {
+                *cmd = Some(match g.sheet {
+                    None => DevCmd::Place(g.id),
+                    Some(_) => DevCmd::NewTerminal(*id),
+                });
+            }
+            if r.double_clicked() {
+                *cmd = Some(DevCmd::Props(dev.id));
+            }
+            // terminal menu (observed)
+            r.context_menu(|ui| {
+                if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", true) {
+                    *cmd = Some(DevCmd::NewTerminal(*id));
+                }
+                ui.separator();
+                item(ui, "Cut", "Shift+Delete", false);
+                item(ui, "Cut External", "", false);
+                if item(ui, "Delete Forced", "", true) {
+                    *cmd = Some(DevCmd::Delete(*id));
+                }
+                item(ui, "Lock Objects", "Ctrl+L", false);
+                ui.add_enabled_ui(g.sheet.is_some(), |ui| {
+                    ui.menu_button("Jump", |ui| {
+                        if item(ui, &engine::gate_ref(&self.project, &g, None), "", true) {
+                            *cmd = Some(DevCmd::Goto(g.id));
+                        }
+                    });
+                });
+                if item(ui, "Highlight all symbols", "", true) {
+                    *cmd = Some(DevCmd::Highlight(*id));
+                }
+                if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", g.sheet.is_some()) {
+                    *cmd = Some(DevCmd::Signal(g.id));
+                }
+                item(ui, "Save to Database...", "", false);
+                ui.separator();
+                item(ui, "Ignore for Cabling Table", "", false);
+                item(ui, "Allow for Cabling Table", "", false);
+                ui.separator();
+                if item(ui, "Device Properties...", "", true) {
+                    *cmd = Some(DevCmd::Props(*id));
+                }
+                if item(ui, "Device Table...", "", true) {
+                    *cmd = Some(DevCmd::Table);
+                }
+                if item(ui, "Terminal Table...", "", true) {
+                    *cmd = Some(DevCmd::TermReport);
+                }
+                ui.separator();
+                item(ui, "Tree Control Properties...", "", false);
+                item(ui, "Search Configuration...", "", false);
+                item(ui, "Load Search Configuration...", "", false);
+            });
+            if topen {
+                for gg in &gates {
+                    self.symbol_node(ui, dev, comp, gg, ind + 32.0, cmd);
+                }
+            }
+        }
+    }
+
+    fn apply_dev_cmd(&mut self, cmd: Option<DevCmd>) {
+        let Some(cmd) = cmd else { return };
+        match cmd {
+            DevCmd::Signal(g) => {
+                if let Some(gi) = self.project.gates.get(&g).cloned() {
+                    if let Some(s) = gi.sheet {
+                        self.goto_sheet(s);
+                    }
+                    self.sel = Some(Sel::Gate(g));
+                    self.highlight_selected_signal();
+                }
+            }
+            DevCmd::Goto(g) => {
+                if let Some(gi) = self.project.gates.get(&g).cloned() {
+                    if let Some(s) = gi.sheet {
+                        self.goto_sheet(s);
+                        self.sel = Some(Sel::Gate(g));
+                        self.extra_sel.clear();
+                        self.center_on = Some([gi.x, gi.y]);
+                    }
+                }
+                self.dev_tree_sel = vec![g];
+            }
+            DevCmd::Place(g) if g > u64::MAX / 2 => {
+                // Ctrl/Shift+click: toggle the mark
+                let g = u64::MAX - g;
+                if let Some(i) = self.dev_tree_sel.iter().position(|x| *x == g) {
+                    self.dev_tree_sel.remove(i);
+                } else {
+                    self.dev_tree_sel.push(g);
+                }
+            }
+            DevCmd::Place(g) => {
+                self.place_queue.clear();
+                self.tool = Tool::PlaceGate { gate: g, rot: 0 };
+                self.dnd = true;
+                self.dev_tree_sel = vec![g];
+            }
+            DevCmd::OneByOne => {
+                let mut q: std::collections::VecDeque<Id> = self.dev_tree_sel.iter().copied().filter(|g| self.project.gates.get(g).map(|x| x.sheet.is_none()).unwrap_or(false)).collect();
+                if let Some(first) = q.pop_front() {
+                    let n = q.len() + 1;
+                    self.place_queue = q;
+                    self.tool = Tool::PlaceGate { gate: first, rot: 0 };
+                    self.log(format!("I - Place One-by-One: {n} symbols follow the cursor in turn"));
+                }
+            }
+            DevCmd::Props(d) => {
+                self.checkpoint();
+                self.props = Some(Props::Device(d));
+            }
+            DevCmd::Table => self.show_device_table = true,
+            DevCmd::Delete(d) => {
+                self.checkpoint();
+                let name = self.project.devices.get(&d).map(|x| self.project.designation(x)).unwrap_or_default();
+                self.project.delete_device(d);
+                self.sel = None;
+                self.log(format!("I - Device {name} deleted"));
+            }
+            DevCmd::Copy(d) => {
+                let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
+                if let Some(first) = gates.first() {
+                    self.sel = Some(Sel::Gate(*first));
+                    self.extra_sel = gates[1..].to_vec();
+                    self.copy_selection();
+                } else {
+                    self.log("I - Open the sheet where the device is placed to copy it");
+                }
+            }
+            DevCmd::Highlight(d) => {
+                self.hi_gates = self.project.device_gates(d).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
+                let n = self.hi_gates.len();
+                self.log(format!("I - {n} symbols highlighted (Shift+F3 resets)"));
+            }
+            DevCmd::TermReport => self.open_report(3),
+            DevCmd::NewTerminal(t) => self.start_terminal_placement(t),
+            DevCmd::PurgeStrip(s, h, l) => {
+                self.checkpoint();
+                let ids: Vec<Id> = self.strip_devices(&s, &h, &l).into_iter().filter(|d| self.project.device_gates(*d).iter().all(|g| g.sheet.is_none())).collect();
+                let n = ids.len();
+                for d in ids {
+                    self.project.delete_device(d);
+                }
+                self.log(format!("I - {n} unplaced terminals purged from -{s}"));
+            }
+            DevCmd::SortStrip(s, h, l) => {
+                // renumber terminals 1..n in drawing order (sheet, column, top to bottom)
+                self.checkpoint();
+                let mut ids: Vec<(usize, i64, i64, Id)> = self
+                    .strip_devices(&s, &h, &l)
+                    .into_iter()
+                    .map(|d| {
+                        let g = self.project.device_gates(d).first().map(|g| (*g).clone());
+                        match g.and_then(|g| g.sheet.map(|sh| (self.project.sheet_index(sh), (g.x * 10.0) as i64, (g.y * 10.0) as i64))) {
+                            Some((a, b, c)) => (a, b, c, d),
+                            None => (usize::MAX, 0, 0, d),
+                        }
+                    })
+                    .collect();
+                ids.sort();
+                for (i, (_, _, _, d)) in ids.iter().enumerate() {
+                    if let Some(dev) = self.project.devices.get_mut(d) {
+                        for v in dev.pin_names.values_mut() {
+                            *v = (i + 1).to_string();
+                        }
+                    }
+                }
+                self.project.touch();
+                self.log(format!("I - Terminals of -{s} renumbered 1..{} in drawing order", ids.len()));
+            }
+            DevCmd::DeleteStrip(s, h, l) => {
+                self.checkpoint();
+                for d in self.strip_devices(&s, &h, &l) {
+                    self.project.delete_device(d);
+                }
+                self.sel = None;
+                self.log(format!("I - Terminal strip -{s} deleted"));
+            }
+        }
+    }
+
+    fn strip_devices(&self, strip: &str, hla: &str, loc: &str) -> Vec<Id> {
+        self.project
+            .devices
+            .values()
+            .filter(|d| d.name == strip && d.hla == hla && d.loc == loc && self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false))
+            .map(|d| d.id)
+            .collect()
+    }
+}

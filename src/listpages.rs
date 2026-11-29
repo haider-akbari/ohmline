@@ -1,0 +1,171 @@
+//! Data for the list sheets laid out like the reference drawing: table of contents,
+//! bill of material (one row per article and location) and terminal lists (one strip per page,
+//! one column per terminal).
+
+use crate::engine::Derived;
+use crate::model::*;
+use crate::reports::{natural_key, pin_label, rows_per_page, table};
+use std::collections::BTreeMap;
+
+pub const TOC_ROW_H: f32 = 5.05;
+pub const BOM_ROW_H: f32 = 10.0;
+pub const TERM_COL_W: f32 = 7.0;
+pub const TERMS_PER_PAGE: usize = 40;
+
+pub fn toc_rows_per_page(p: &Project) -> usize {
+    (((p.frame.title_y() - 33.0 - 41.4) / TOC_ROW_H).round() as usize).max(1)
+}
+
+pub fn bom_rows_per_page(p: &Project) -> usize {
+    let top = p.frame.area_lo()[1] + 12.0 + BOM_ROW_H;
+    (((p.frame.title_y() - 9.0 - top) / BOM_ROW_H).floor() as usize).max(1)
+}
+
+/// Bill of material rows: one row per article and location,
+/// "(quantity) -A,-B", location, article number, manufacturer, description, HLA.
+pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
+    let mut groups: BTreeMap<(String, String, String, u32), Vec<&Device>> = BTreeMap::new();
+    for d in p.devices.values() {
+        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false) {
+            groups.entry((d.loc.clone(), d.hla.clone(), d.component.clone(), d.comp_version)).or_default().push(d);
+        }
+    }
+    let mut rows: Vec<(String, (String, u64, String), Vec<String>)> = vec![];
+    for ((loc, hla, name, ver), devs) in groups {
+        let Some(c) = p.library.component(&name, ver) else { continue };
+        let mut names: Vec<String> = devs.iter().map(|d| format!("{}{}", p.settings.sep_dev, d.name)).collect();
+        names.sort_by_key(|n| natural_key(n));
+        names.dedup();
+        let first = natural_key(names.first().map(|s| s.as_str()).unwrap_or(""));
+        rows.push((
+            loc.clone(),
+            first,
+            vec![
+                format!("({}) {}", devs.len(), names.join(",")),
+                if loc.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_loc, loc) },
+                c.part_number.clone(),
+                c.supplier.clone(),
+                c.description.clone(),
+                if hla.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_hla, hla) },
+            ],
+        ));
+    }
+    rows.sort_by(|a, b| (a.0.clone(), a.1.clone()).cmp(&(b.0.clone(), b.1.clone())));
+    rows.into_iter().map(|r| r.2).collect()
+}
+
+/// One terminal column of a terminal list page.
+pub struct TermCol {
+    pub placement: String,
+    pub internal: Vec<String>,
+    pub external: Vec<String>,
+    pub number: String,
+    pub potential: String,
+}
+
+/// One terminal list page: a strip (or part of a long strip).
+pub struct TermPage {
+    pub strip: String,
+    pub cols: Vec<TermCol>,
+    pub types: Vec<String>,
+}
+
+pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
+    let mut strips: BTreeMap<(String, u64, String), (String, Vec<&Device>)> = BTreeMap::new();
+    for dev in p.devices.values() {
+        if p.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+            let des = p.designation(dev);
+            strips.entry(natural_key(&des)).or_insert_with(|| (des.clone(), vec![])).1.push(dev);
+        }
+    }
+    let mut pages = vec![];
+    for (_, (strip, mut terms)) in strips {
+        terms.sort_by_key(|t| natural_key(&t.pin_names.values().next().cloned().unwrap_or_default()));
+        let mut cols = vec![];
+        let mut kinds: Vec<(String, String)> = vec![];
+        for t in &terms {
+            let tno = t.pin_names.values().next().cloned().unwrap_or_default();
+            kinds.push((p.device_comp(t).map(|c| c.part_number.clone()).unwrap_or_default(), tno.clone()));
+            let gate = p.device_gates(t.id).into_iter().find(|g| g.sheet.is_some());
+            let mut col = TermCol { placement: String::new(), internal: vec![], external: vec![], number: tno, potential: String::new() };
+            if let Some(g) = gate {
+                if let Some(s) = g.sheet.and_then(|s| p.sheet(s)) {
+                    col.placement = format!("/{}.{}{}", s.name, p.frame.row_of(g.y), p.frame.column_of(g.x));
+                }
+                for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+                    let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
+                    if col.potential.is_empty() {
+                        col.potential = d.potentials[d.pot_of_pin[pi]].signal.clone();
+                    }
+                    if let Some(wn) = d.wirenets.iter().find(|w| w.pins.contains(&pi)) {
+                        if let Some(num) = wn.wires.iter().filter_map(|w| p.wires.get(w)).map(|w| w.number.clone()).find(|n| !n.is_empty()) {
+                            col.potential = num;
+                        }
+                        for &o in &wn.pins {
+                            if d.pins[o].device == t.id {
+                                continue;
+                            }
+                            let od = &p.devices[&d.pins[o].device];
+                            // same assignment/location as the strip = inside the cabinet
+                            let same = od.hla == t.hla && od.loc == t.loc;
+                            let label = pin_label(p, d, o);
+                            if same && side == 0 {
+                                col.internal.push(label);
+                            } else {
+                                col.external.push(label);
+                            }
+                        }
+                    }
+                }
+            }
+            cols.push(col);
+        }
+        // long strips continue on further pages
+        let mut chunks: Vec<Vec<TermCol>> = vec![];
+        let mut cur = vec![];
+        for c in cols {
+            cur.push(c);
+            if cur.len() == TERMS_PER_PAGE {
+                chunks.push(std::mem::take(&mut cur));
+            }
+        }
+        if !cur.is_empty() {
+            chunks.push(cur);
+        }
+        let mut start = 0;
+        for chunk in chunks {
+            let mut types: Vec<String> = vec![];
+            let part = &kinds[start..start + chunk.len()];
+            let mut i = 0;
+            while i < part.len() {
+                let mut j = i;
+                while j + 1 < part.len() && part[j + 1].0 == part[i].0 {
+                    j += 1;
+                }
+                types.push(format!("{} [{} - {}]", part[i].0, part[i].1, part[j].1));
+                i = j + 1;
+            }
+            start += chunk.len();
+            pages.push(TermPage { strip: strip.clone(), cols: chunk, types });
+        }
+    }
+    pages
+}
+
+/// Title of each page a list needs now (the strip designation for terminal lists).
+pub fn page_titles(p: &Project, d: &Derived, kind: ReportKind) -> Vec<String> {
+    let n = match kind {
+        ReportKind::Terminals => {
+            let v: Vec<String> = terminal_pages(p, d).into_iter().map(|t| t.strip).collect();
+            return if v.is_empty() { vec![kind.title().to_string()] } else { v };
+        }
+        ReportKind::Contents => {
+            // the contents list their own pages too
+            let extra = if p.sheets.iter().any(|s| s.report == Some(ReportKind::Contents)) { 0 } else { 1 };
+            (p.sheets.len() + extra).div_ceil(toc_rows_per_page(p))
+        }
+        ReportKind::Bom => bom_sheet_rows(p).len().div_ceil(bom_rows_per_page(p)),
+        _ => table(p, d, kind).rows.len().div_ceil(rows_per_page(p)),
+    };
+    vec![kind.title().to_string(); n.max(1)]
+}

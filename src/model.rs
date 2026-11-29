@@ -1,0 +1,1549 @@
+//! Domain model: reusable library (symbols, components) and the project database.
+//! Units: millimetres, sheet origin top-left, Y grows downward.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub type Id = u64;
+
+// ───────────────────────────── Library ─────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Typed text slot kinds. The comment gives the matching text-type number of the
+/// reference catalogue for traceability (see docs/04).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextType {
+    PinName,       // 3
+    ComponentCode, // 5
+    SignalName,    // 7
+    Fixed,         // 11
+    DeviceTag,     // 12
+    Function,      // 33-like free function text
+    RefToMaster,   // 16
+    RefToSlave,    // 18
+    ContactMirror, // contact arrangement under a master
+    SheetRef,      // 1037
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Graphic {
+    Line { a: [f32; 2], b: [f32; 2] },
+    Dashed { a: [f32; 2], b: [f32; 2] },
+    Rect { a: [f32; 2], b: [f32; 2], fill: bool },
+    Circle { c: [f32; 2], r: f32, fill: bool },
+    Poly { pts: Vec<[f32; 2]>, closed: bool, fill: bool },
+    Label { p: [f32; 2], h: f32, text: String, align: Align },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SymNode {
+    pub no: u32,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextSlot {
+    pub ttype: TextType,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+    pub align: Align,
+    #[serde(default)]
+    pub node: Option<u32>,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SymKind {
+    Normal,
+    Terminal,
+    SignalRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SymbolDef {
+    pub name: String,
+    pub version: u32,
+    pub class: String,
+    pub description: String,
+    pub kind: SymKind,
+    pub graphics: Vec<Graphic>,
+    pub nodes: Vec<SymNode>,
+    pub texts: Vec<TextSlot>,
+}
+
+impl SymbolDef {
+    pub fn node(&self, no: u32) -> Option<&SymNode> {
+        self.nodes.iter().find(|n| n.no == no)
+    }
+    /// Bounding box of graphics and nodes (symbol units).
+    pub fn bbox(&self) -> ([f32; 2], [f32; 2]) {
+        let mut lo = [f32::MAX, f32::MAX];
+        let mut hi = [f32::MIN, f32::MIN];
+        let mut add = |p: [f32; 2]| {
+            lo[0] = lo[0].min(p[0]);
+            lo[1] = lo[1].min(p[1]);
+            hi[0] = hi[0].max(p[0]);
+            hi[1] = hi[1].max(p[1]);
+        };
+        for g in &self.graphics {
+            match g {
+                Graphic::Line { a, b } | Graphic::Dashed { a, b } | Graphic::Rect { a, b, .. } => {
+                    add(*a);
+                    add(*b);
+                }
+                Graphic::Circle { c, r, .. } => {
+                    add([c[0] - r, c[1] - r]);
+                    add([c[0] + r, c[1] + r]);
+                }
+                Graphic::Poly { pts, .. } => pts.iter().for_each(|p| add(*p)),
+                Graphic::Label { p, .. } => add(*p),
+            }
+        }
+        for n in &self.nodes {
+            add([n.x, n.y]);
+        }
+        if lo[0] > hi[0] {
+            return ([0.0, 0.0], [1.0, 1.0]);
+        }
+        (lo, hi)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompKind {
+    Device,
+    Terminal,
+    SignalRef,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VersionStatus {
+    Current,
+    Old,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PinDef {
+    pub no: u32,
+    pub name: String,
+}
+
+/// A symbol slot of a component (the reference product calls it a gate).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GateDef {
+    pub no: u32,
+    pub symbol: String,
+    /// (symbol node number, component pin number)
+    pub map: Vec<(u32, u32)>,
+    /// Ordered slave gates; non-empty ⇒ this gate is a master.
+    #[serde(default)]
+    pub slaves: Vec<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComponentDef {
+    pub name: String,
+    pub version: u32,
+    pub status: VersionStatus,
+    pub kind: CompKind,
+    pub part_number: String,
+    pub supplier: String,
+    pub description: String,
+    pub class_path: Vec<String>,
+    pub letter_code: String,
+    pub price: f64,
+    pub attributes: BTreeMap<String, String>,
+    pub pins: Vec<PinDef>,
+    pub gates: Vec<GateDef>,
+}
+
+impl ComponentDef {
+    pub fn pin(&self, no: u32) -> Option<&PinDef> {
+        self.pins.iter().find(|p| p.no == no)
+    }
+    pub fn gate(&self, no: u32) -> Option<&GateDef> {
+        self.gates.iter().find(|g| g.no == no)
+    }
+    /// Master gate of a given slave gate (first master that lists it).
+    pub fn master_of(&self, slave: u32) -> Option<u32> {
+        self.gates.iter().find(|g| g.slaves.contains(&slave)).map(|g| g.no)
+    }
+    pub fn is_master(&self, gate: u32) -> bool {
+        self.gate(gate).map(|g| !g.slaves.is_empty()).unwrap_or(false)
+    }
+    /// Pins drawn on no symbol (the reference's ".NOCONN." gate).
+    pub fn undrawn_pins(&self) -> Vec<&PinDef> {
+        self.pins
+            .iter()
+            .filter(|p| !self.gates.iter().any(|g| g.map.iter().any(|(_, pin)| *pin == p.no)))
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Library {
+    pub symbols: Vec<SymbolDef>,
+    pub components: Vec<ComponentDef>,
+}
+
+impl Library {
+    pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
+        self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)
+    }
+    pub fn component(&self, name: &str, version: u32) -> Option<&ComponentDef> {
+        self.components.iter().find(|c| c.name == name && c.version == version)
+    }
+    pub fn current_component(&self, name: &str) -> Option<&ComponentDef> {
+        self.components
+            .iter()
+            .filter(|c| c.name == name && c.status == VersionStatus::Current)
+            .max_by_key(|c| c.version)
+    }
+    pub fn current_components(&self) -> impl Iterator<Item = &ComponentDef> {
+        self.components.iter().filter(|c| c.status == VersionStatus::Current)
+    }
+    /// Store a component as a new version, marking older versions as Old.
+    pub fn save_component_version(&mut self, mut c: ComponentDef) -> u32 {
+        let next = self
+            .components
+            .iter()
+            .filter(|x| x.name == c.name)
+            .map(|x| x.version)
+            .max()
+            .map(|v| v + 1)
+            .unwrap_or(1);
+        for x in self.components.iter_mut().filter(|x| x.name == c.name) {
+            x.status = VersionStatus::Old;
+        }
+        c.version = next;
+        c.status = VersionStatus::Current;
+        self.components.push(c);
+        next
+    }
+}
+
+// ───────────────────────────── Project ─────────────────────────────
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WireNumbering {
+    Number,
+    SheetNumber,
+    Signal,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    pub grid_mm: f32,
+    pub numbering: WireNumbering,
+    pub number_start: u32,
+    /// Terminals interrupt wire numbering (reference default; "IgnoreTerminals" = false here).
+    pub terminals_interrupt: bool,
+    /// Number user-named signals too (reference "All" option).
+    pub number_all: bool,
+    pub sep_hla: String,
+    pub sep_loc: String,
+    pub sep_dev: String,
+    pub sep_pin: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            grid_mm: 4.0,
+            numbering: WireNumbering::Number,
+            number_start: 1,
+            terminals_interrupt: true,
+            number_all: false,
+            sep_hla: "=".into(),
+            sep_loc: "+".into(),
+            sep_dev: "-".into(),
+            sep_pin: ":".into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocType {
+    Cover,
+    Schematic,
+    /// A generated list (parts list, terminal plan...) drawn from the project data.
+    Report,
+}
+
+/// Lists that can be inserted into the project as sheets (they update by themselves).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ReportKind {
+    Contents,
+    Bom,
+    Devices,
+    Terminals,
+    Connections,
+    /// Modification list (revision management)
+    Changes,
+}
+
+impl ReportKind {
+    pub const ALL: [ReportKind; 6] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes];
+    pub fn title(self) -> &'static str {
+        match self {
+            ReportKind::Contents => "Table Of Contents",
+            ReportKind::Bom => "Bill Of Material",
+            ReportKind::Devices => "Device List",
+            ReportKind::Terminals => "Terminal List",
+            ReportKind::Connections => "Connection List",
+            ReportKind::Changes => "Modification List",
+        }
+    }
+    /// Sheet-name prefix used for generated pages.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            ReportKind::Contents => "TOC",
+            ReportKind::Bom => "BOM",
+            ReportKind::Devices => "DL",
+            ReportKind::Terminals => "TP",
+            ReportKind::Connections => "CL",
+            ReportKind::Changes => "ML",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sheet {
+    pub id: Id,
+    pub name: String,
+    pub title: String,
+    pub doc_type: DocType,
+    pub hla: String,
+    pub loc: String,
+    pub issue: String,
+    pub date: String,
+    pub drawn_by: String,
+    /// For a report sheet: which list, and which page of it (0-based).
+    #[serde(default)]
+    pub report: Option<ReportKind>,
+    #[serde(default)]
+    pub report_page: u32,
+}
+
+/// A field: a framed area of a sheet with its own assignment (=) and location (+).
+/// Devices placed inside it take that assignment and location.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub id: Id,
+    pub sheet: Id,
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+    pub hla: String,
+    pub loc: String,
+    #[serde(default)]
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Paper {
+    A4,
+    A3,
+    A2,
+    A1,
+    A0,
+}
+
+impl Paper {
+    pub const ALL: [Paper; 5] = [Paper::A4, Paper::A3, Paper::A2, Paper::A1, Paper::A0];
+    /// Landscape size in mm.
+    pub fn size(self) -> [f32; 2] {
+        match self {
+            Paper::A4 => [297.0, 210.0],
+            Paper::A3 => [420.0, 297.0],
+            Paper::A2 => [594.0, 420.0],
+            Paper::A1 => [841.0, 594.0],
+            Paper::A0 => [1189.0, 841.0],
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Paper::A4 => "DINA4",
+            Paper::A3 => "DINA3",
+            Paper::A2 => "DINA2",
+            Paper::A1 => "DINA1",
+            Paper::A0 => "DINA0",
+        }
+    }
+}
+
+/// One box of the title block. Position is relative to the title block's top-left corner (mm).
+/// `value` may hold placeholders such as {project}, {title}, {sheet}, {page}, {pages}, {hla},
+/// {loc}, {date}, {issue}, {drawn_by}, {doctype}, {order} and {attr:Name} (a project attribute).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameCell {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub label: String,
+    pub value: String,
+    pub size: f32,
+    #[serde(default)]
+    pub center: bool,
+}
+
+/// The plot frame (sheet format): paper size, reference grid, a note strip on the left, the
+/// title block of ordinary sheets and the layout of the cover sheet.
+///
+/// The default follows the reference A3 drawing: the frame runs on the reference grid
+/// (columns 1..8, rows A..F in the 4.8 mm margin), a 16.2 mm strip on the left carries the
+/// legal note written upwards, and a 16 mm title block runs along the whole bottom edge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameDef {
+    pub paper: Paper,
+    pub columns: u32,
+    pub rows: u32,
+    pub title_h: f32,
+    pub cells: Vec<FrameCell>,
+    /// Width of the note strip on the left (0 = none).
+    #[serde(default = "FrameDef::default_strip")]
+    pub strip_w: f32,
+    /// Boxes of the cover sheet, in sheet millimetres (absolute positions).
+    #[serde(default = "FrameDef::default_cover_cells")]
+    pub cover_cells: Vec<FrameCell>,
+    /// Layout generation; older saved frames are brought up to the current layout.
+    #[serde(default)]
+    pub version: u32,
+}
+
+pub const FRAME_VERSION: u32 = 2;
+
+impl Default for FrameDef {
+    fn default() -> Self {
+        FrameDef {
+            paper: Paper::A3,
+            columns: 8,
+            rows: 6,
+            title_h: 16.0,
+            cells: FrameDef::default_cells(),
+            strip_w: FrameDef::default_strip(),
+            cover_cells: FrameDef::default_cover_cells(),
+            version: FRAME_VERSION,
+        }
+    }
+}
+
+fn cell(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, size: f32, center: bool) -> FrameCell {
+    FrameCell { x, y, w, h, label: label.into(), value: value.into(), size, center }
+}
+
+impl FrameDef {
+    pub fn default_strip() -> f32 {
+        16.2
+    }
+
+    /// Title block of ordinary sheets, relative to its top-left corner (the frame's left edge).
+    pub fn default_cells() -> Vec<FrameCell> {
+        let c = cell;
+        let mut v = vec![];
+        // revision table: Index | Description | Date | Name; three release rows (newest lowest), labels below
+        let xs = [0.0, 16.2, 47.0, 59.6, 72.2];
+        let labels = ["Index", "Description", "Date", "Name"];
+        let fields = ["index", "text", "date", "user"];
+        for i in 0..4 {
+            let w = xs[i + 1] - xs[i];
+            for row in 0..3 {
+                v.push(c(xs[i], 4.0 * row as f32, w, 4.0, "", &format!("{{rev{}.{}}}", 3 - row, fields[i]), 1.5, false));
+            }
+            v.push(c(xs[i], 12.0, w, 4.0, "", labels[i], 1.3, false));
+        }
+        // subject with origin / replaced-for underneath
+        v.push(c(72.2, 0.0, 96.1, 12.0, "Subject:", "{attr:Sheet subject}", 2.0, false));
+        v.push(c(72.2, 12.0, 56.0, 4.0, "", "Origin", 1.3, false));
+        v.push(c(128.2, 12.0, 40.1, 4.0, "", "Repl. f.", 1.3, false));
+        // company box (a neutral name instead of a logo) with replaced-by underneath
+        v.push(c(168.3, 0.0, 43.5, 12.0, "", "{attr:Company}", 3.0, true));
+        v.push(c(168.3, 12.0, 43.5, 4.0, "", "Repl. by", 1.3, false));
+        // sheet title
+        v.push(c(211.8, 0.0, 80.3, 16.0, "Title:", "{doctype}\n{subtitle}", 2.2, true));
+        // order and drawing number
+        v.push(c(292.1, 0.0, 71.2, 6.0, "Order Nr:", "{order}", 2.0, false));
+        v.push(c(292.1, 6.0, 101.7, 10.0, "Drawing Nr:", "{attr:Drawing number}", 3.4, true));
+        // structure of the sheet
+        v.push(c(363.3, 0.0, 47.1, 3.0, "", "={hla}", 1.5, false));
+        v.push(c(363.3, 3.0, 47.1, 3.0, "", "+{loc}", 1.5, false));
+        // sheet number and sheet count
+        v.push(c(393.8, 6.0, 16.6, 5.0, "Sheet", "{page}", 1.8, true));
+        v.push(c(393.8, 11.0, 16.6, 5.0, "", "{pages} Sh.", 1.6, true));
+        v
+    }
+
+    /// Cover sheet layout (sheet millimetres): project data on the right, revision table and
+    /// company/client boxes along the bottom. Logo boxes hold names, never brand artwork.
+    pub fn default_cover_cells() -> Vec<FrameCell> {
+        let c = cell;
+        let mut v = vec![];
+        let (x0, x1) = (296.8, 415.2);
+        v.push(c(x0, 4.8, x1 - x0, 32.5, "PROJECT REF:", "{attr:Project ref}", 3.6, false));
+        v.push(c(386.8, 10.0, 22.8, 21.1, "", "QR\nCODE", 2.4, true));
+        v.push(c(x0, 37.3, x1 - x0, 57.9, "PROJECT NAME:", "{project}", 4.0, false));
+        v.push(c(x0, 95.2, x1 - x0, 40.1, "CONSULTANT :", "{attr:Consultant}", 3.6, false));
+        v.push(c(x0, 135.3, x1 - x0, 39.7, "CLIENT :", "{attr:Client}", 3.6, false));
+        v.push(c(x0, 175.0, x1 - x0, 78.0, "SUBJECT :", "{attr:Subject}", 3.6, false));
+        v.push(c(x0, 253.0, 67.2, 11.4, "", "{doctype}", 4.0, false));
+        v.push(c(364.0, 253.0, x1 - 364.0, 11.4, "", "", 2.0, false));
+        v.push(c(x0, 264.4, 81.3, 8.6, "", "DRAWING NUMBER", 2.0, true));
+        v.push(c(378.1, 264.4, 17.9, 8.6, "", "SHEET", 2.0, true));
+        v.push(c(396.0, 264.4, x1 - 396.0, 8.6, "", "SH", 2.0, true));
+        v.push(c(x0, 273.0, 81.3, 8.6, "Order Nr:", "{order}", 2.4, false));
+        v.push(c(x0, 281.6, 81.3, 10.6, "Drawing Nr:", "{attr:Drawing number}", 3.2, true));
+        v.push(c(378.1, 273.0, 17.9, 19.2, "", "{page}", 4.0, true));
+        v.push(c(396.0, 273.0, x1 - 396.0, 19.2, "", "{pages}", 4.0, true));
+        // middle block: scale and projection, company box, client box, company address
+        v.push(c(208.1, 163.8, 42.7, 11.2, "", "SCALE:   {attr:Scale}", 3.2, true));
+        v.push(c(250.8, 163.8, 46.0, 11.2, "", "{symbol:projection}", 2.0, true));
+        v.push(c(208.1, 175.0, 88.7, 36.2, "", "{attr:Company}", 6.0, true));
+        v.push(c(208.1, 211.2, 88.7, 41.8, "", "{attr:Client short}", 6.0, true));
+        v.push(c(208.1, 253.0, 88.7, 39.2, "", "{attr:Company address}", 2.8, true));
+        // revision table: 12 release rows (newest lowest) above the column labels
+        let xs = [20.5, 33.4, 61.1, 118.5, 148.4, 178.5, 208.1];
+        let labels = ["INDEX", "DATE", "DESCRIPTION", "DRAWN BY", "CHECKED BY", "APPROVED BY"];
+        let fields = ["index", "date", "text", "user", "checked", "approved"];
+        let rh = (273.0 - 163.8) / 12.0;
+        for i in 0..6 {
+            let w = xs[i + 1] - xs[i];
+            for row in 0..12 {
+                v.push(c(xs[i], 163.8 + rh * row as f32, w, rh, "", &format!("{{rev{}.{}}}", 12 - row, fields[i]), 2.8, false));
+            }
+            v.push(c(xs[i], 273.0, w, 19.2, "", labels[i], 2.8, true));
+        }
+        v
+    }
+
+    pub fn size(&self) -> [f32; 2] {
+        self.paper.size()
+    }
+    /// The frame (it runs on the reference grid; grid labels sit in the margin outside).
+    pub fn frame_lo(&self) -> [f32; 2] {
+        [4.8, 4.8]
+    }
+    pub fn frame_hi(&self) -> [f32; 2] {
+        let s = self.size();
+        [s[0] - 4.8, s[1] - 4.8]
+    }
+    /// Top-left of the drawing area (right of the note strip).
+    pub fn area_lo(&self) -> [f32; 2] {
+        [self.frame_lo()[0] + self.strip_w.clamp(0.0, 60.0), self.frame_lo()[1]]
+    }
+    pub fn title_y(&self) -> f32 {
+        self.frame_hi()[1] - self.title_h.clamp(0.0, 120.0)
+    }
+    /// Width the title block cells need.
+    pub fn title_w(&self) -> f32 {
+        self.cells.iter().map(|c| c.x + c.w).fold(0.0, f32::max)
+    }
+    /// Title block origin (top-left) and horizontal scale so it fits the frame (right-aligned).
+    pub fn title_origin(&self) -> ([f32; 2], f32) {
+        let avail = self.frame_hi()[0] - self.frame_lo()[0];
+        let w = self.title_w().max(1.0);
+        let k = (avail / w).min(1.0);
+        ([self.frame_hi()[0] - w * k, self.title_y()], k)
+    }
+    pub fn col_bounds(&self) -> Vec<f32> {
+        let n = self.columns.clamp(1, 40) as usize;
+        if self.paper == Paper::A3 && n == 8 {
+            return crate::geom::COL_BOUNDS.to_vec();
+        }
+        let (a, b) = (4.8, self.size()[0] - 4.8);
+        (0..=n).map(|i| a + (b - a) * i as f32 / n as f32).collect()
+    }
+    pub fn row_bounds(&self) -> Vec<f32> {
+        let n = self.rows.clamp(1, 26) as usize;
+        if self.paper == Paper::A3 && n == 6 {
+            return crate::geom::ROW_BOUNDS.to_vec();
+        }
+        let (a, b) = (4.8, self.size()[1] - 4.8);
+        (0..=n).map(|i| a + (b - a) * i as f32 / n as f32).collect()
+    }
+    pub fn row_name(i: usize) -> String {
+        ((b'A' + (i as u8 % 26)) as char).to_string()
+    }
+    pub fn column_of(&self, x: f32) -> usize {
+        let b = self.col_bounds();
+        for i in 0..b.len() - 1 {
+            if x < b[i + 1] {
+                return i + 1;
+            }
+        }
+        b.len() - 1
+    }
+    pub fn row_of(&self, y: f32) -> String {
+        let b = self.row_bounds();
+        for i in 0..b.len() - 1 {
+            if y < b[i + 1] {
+                return Self::row_name(i);
+            }
+        }
+        Self::row_name(b.len() - 2)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    pub id: Id,
+    pub name: String,
+    pub hla: String,
+    pub loc: String,
+    pub component: String,
+    pub comp_version: u32,
+    #[serde(default)]
+    pub function: String,
+    #[serde(default)]
+    pub attributes: BTreeMap<String, String>,
+    /// Per-device pin name overrides (terminal numbers).
+    #[serde(default)]
+    pub pin_names: BTreeMap<u32, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GateInst {
+    pub id: Id,
+    pub device: Id,
+    pub gate_no: u32,
+    pub sheet: Option<Id>,
+    pub x: f32,
+    pub y: f32,
+    pub rot: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Node {
+    pub id: Id,
+    pub sheet: Id,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wire {
+    pub id: Id,
+    pub sheet: Id,
+    pub a: Id,
+    pub b: Id,
+    #[serde(default)]
+    pub number: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub section: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FreeText {
+    pub id: Id,
+    pub sheet: Id,
+    pub x: f32,
+    pub y: f32,
+    pub h: f32,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format: String,
+    pub schema: u32,
+    pub name: String,
+    pub order_no: String,
+    pub settings: Settings,
+    /// Embedded copies of every library item used (name + version).
+    pub library: Library,
+    pub sheets: Vec<Sheet>,
+    pub devices: BTreeMap<Id, Device>,
+    pub gates: BTreeMap<Id, GateInst>,
+    pub nodes: BTreeMap<Id, Node>,
+    pub wires: BTreeMap<Id, Wire>,
+    pub texts: BTreeMap<Id, FreeText>,
+    #[serde(default)]
+    pub fields: BTreeMap<Id, Field>,
+    /// Plot frame (sheet format and title block) used by every sheet.
+    #[serde(default)]
+    pub frame: FrameDef,
+    /// Project attributes (Company, Customer...), usable in the title block as {attr:Name}.
+    #[serde(default)]
+    pub attributes: BTreeMap<String, String>,
+    /// Released states (revision management), oldest first.
+    #[serde(default)]
+    pub revisions: Vec<crate::revision::Revision>,
+    /// Change marks of the last modification release.
+    #[serde(default)]
+    pub change_marks: Vec<crate::revision::ChangeMark>,
+    pub next_id: Id,
+    #[serde(skip)]
+    pub rev: u64,
+}
+
+impl Project {
+    pub fn new(name: &str) -> Self {
+        Project {
+            format: "ohmline-project".into(),
+            schema: 1,
+            name: name.into(),
+            order_no: String::new(),
+            settings: Settings::default(),
+            library: Library::default(),
+            sheets: vec![],
+            devices: BTreeMap::new(),
+            gates: BTreeMap::new(),
+            nodes: BTreeMap::new(),
+            wires: BTreeMap::new(),
+            texts: BTreeMap::new(),
+            fields: BTreeMap::new(),
+            frame: FrameDef::default(),
+            attributes: default_project_attributes(),
+            revisions: vec![],
+            change_marks: vec![],
+            next_id: 1,
+            rev: 1,
+        }
+    }
+
+    /// Assignment and location at a point of a sheet: the innermost field holding it,
+    /// else the sheet's own.
+    pub fn area_at(&self, sheet: Id, p: [f32; 2]) -> (String, String) {
+        let inside = |f: &&Field| {
+            f.sheet == sheet && p[0] >= f.lo[0].min(f.hi[0]) && p[0] <= f.lo[0].max(f.hi[0]) && p[1] >= f.lo[1].min(f.hi[1]) && p[1] <= f.lo[1].max(f.hi[1])
+        };
+        if let Some(f) = self.fields.values().filter(inside).min_by(|a, b| {
+            let ar = ((a.hi[0] - a.lo[0]) * (a.hi[1] - a.lo[1])).abs();
+            let br = ((b.hi[0] - b.lo[0]) * (b.hi[1] - b.lo[1])).abs();
+            ar.partial_cmp(&br).unwrap_or(std::cmp::Ordering::Equal)
+        }) {
+            return (f.hla.clone(), f.loc.clone());
+        }
+        self.sheet(sheet).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default()
+    }
+
+    /// Give a device an assignment and location, renaming it when its name is already used there
+    /// (terminals get the next terminal number of their strip there).
+    pub fn assign_area(&mut self, dev: Id, hla: &str, loc: &str) {
+        let Some(d) = self.devices.get(&dev) else { return };
+        if d.hla == hla && d.loc == loc {
+            return;
+        }
+        let Some(c) = self.device_comp(d).cloned() else { return };
+        let name = d.name.clone();
+        match c.kind {
+            CompKind::SignalRef => {}
+            CompKind::Terminal => {
+                let no = self.next_terminal_no_at(&name, hla, loc);
+                if let Some(d) = self.devices.get_mut(&dev) {
+                    for v in d.pin_names.values_mut() {
+                        *v = no.clone();
+                    }
+                }
+            }
+            CompKind::Device => {
+                let taken = self.devices.values().any(|o| o.id != dev && o.name == name && o.hla == hla && o.loc == loc);
+                if taken {
+                    let n = self.next_device_name(&c.letter_code, hla, loc);
+                    if let Some(d) = self.devices.get_mut(&dev) {
+                        d.name = n;
+                    }
+                }
+            }
+        }
+        if let Some(d) = self.devices.get_mut(&dev) {
+            d.hla = hla.to_string();
+            d.loc = loc.to_string();
+        }
+        self.touch();
+    }
+
+    /// A device just created gets the assignment/location of where it is placed, with the
+    /// next free name (or terminal number) there.
+    pub fn init_area(&mut self, dev: Id, hla: &str, loc: &str) {
+        let Some(d) = self.devices.get(&dev) else { return };
+        let Some(c) = self.device_comp(d).cloned() else { return };
+        let strip = d.name.clone();
+        let (name, term_no) = match c.kind {
+            CompKind::Device => (self.next_device_name(&c.letter_code, hla, loc), None),
+            CompKind::Terminal => (strip.clone(), Some(self.next_terminal_no_at(&strip, hla, loc))),
+            CompKind::SignalRef => (strip.clone(), None),
+        };
+        if let Some(d) = self.devices.get_mut(&dev) {
+            d.name = name;
+            d.hla = hla.to_string();
+            d.loc = loc.to_string();
+            if let Some(no) = term_no {
+                for v in d.pin_names.values_mut() {
+                    *v = no.clone();
+                }
+            }
+        }
+        self.touch();
+    }
+
+    /// Devices with a symbol placed inside a field.
+    pub fn devices_in_field(&self, fid: Id) -> Vec<Id> {
+        let Some(f) = self.fields.get(&fid) else { return vec![] };
+        let (lo, hi) = ([f.lo[0].min(f.hi[0]), f.lo[1].min(f.hi[1])], [f.lo[0].max(f.hi[0]), f.lo[1].max(f.hi[1])]);
+        let mut v: Vec<Id> = self
+            .gates
+            .values()
+            .filter(|g| g.sheet == Some(f.sheet) && g.x >= lo[0] && g.x <= hi[0] && g.y >= lo[1] && g.y <= hi[1])
+            .map(|g| g.device)
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// Devices with a symbol on a sheet and not inside any field of it.
+    pub fn devices_on_sheet_outside_fields(&self, sheet: Id) -> Vec<Id> {
+        let mut v: Vec<Id> = self
+            .gates
+            .values()
+            .filter(|g| g.sheet == Some(sheet))
+            .filter(|g| {
+                !self.fields.values().any(|f| {
+                    f.sheet == sheet
+                        && g.x >= f.lo[0].min(f.hi[0])
+                        && g.x <= f.lo[0].max(f.hi[0])
+                        && g.y >= f.lo[1].min(f.hi[1])
+                        && g.y <= f.lo[1].max(f.hi[1])
+                })
+            })
+            .map(|g| g.device)
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    pub fn alloc(&mut self) -> Id {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn touch(&mut self) {
+        self.rev += 1;
+    }
+
+    pub fn sheet(&self, id: Id) -> Option<&Sheet> {
+        self.sheets.iter().find(|s| s.id == id)
+    }
+    pub fn sheet_index(&self, id: Id) -> usize {
+        self.sheets.iter().position(|s| s.id == id).unwrap_or(usize::MAX)
+    }
+
+    pub fn add_sheet(&mut self, name: &str, title: &str, doc_type: DocType) -> Id {
+        let id = self.alloc();
+        self.sheets.push(Sheet {
+            id,
+            name: name.into(),
+            title: title.into(),
+            doc_type,
+            hla: String::new(),
+            loc: String::new(),
+            issue: "A".into(),
+            date: today(),
+            drawn_by: "Engineer".into(),
+            report: None,
+            report_page: 0,
+        });
+        self.touch();
+        id
+    }
+
+    pub fn device_comp(&self, dev: &Device) -> Option<&ComponentDef> {
+        self.library.component(&dev.component, dev.comp_version)
+    }
+
+    pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, &SymbolDef)> {
+        let dev = self.devices.get(&g.device)?;
+        let comp = self.device_comp(dev)?;
+        let gd = comp.gate(g.gate_no)?;
+        let sym = self.library.symbol(&gd.symbol)?;
+        Some((comp, gd, sym))
+    }
+
+    /// Ensure a library component (and its symbols) is copied into the project.
+    pub fn import_component(&mut self, lib: &Library, name: &str, version: u32) -> bool {
+        let Some(c) = lib.component(name, version) else { return false };
+        if self.library.component(name, version).is_none() {
+            let mut c2 = c.clone();
+            c2.status = VersionStatus::Current;
+            self.library.components.push(c2);
+        }
+        for g in &c.gates {
+            if self.library.symbol(&g.symbol).is_none() {
+                if let Some(s) = lib.symbol(&g.symbol) {
+                    self.library.symbols.push(s.clone());
+                }
+            }
+        }
+        true
+    }
+
+    /// Full designation  =HLA+LOC-NAME
+    pub fn designation(&self, dev: &Device) -> String {
+        let s = &self.settings;
+        let mut out = String::new();
+        if !dev.hla.is_empty() {
+            out += &s.sep_hla;
+            out += &dev.hla;
+        }
+        if !dev.loc.is_empty() {
+            out += &s.sep_loc;
+            out += &dev.loc;
+        }
+        if self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+            out += &dev.name;
+        } else {
+            out += &s.sep_dev;
+            out += &dev.name;
+        }
+        out
+    }
+
+    pub fn pin_name(&self, dev: &Device, pin_no: u32) -> String {
+        if let Some(n) = dev.pin_names.get(&pin_no) {
+            return n.clone();
+        }
+        self.device_comp(dev)
+            .and_then(|c| c.pin(pin_no))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| format!("?{pin_no}"))
+    }
+
+    /// Next free device name for a letter code (smallest unused positive number).
+    pub fn next_device_name(&self, letter: &str, hla: &str, loc: &str) -> String {
+        let mut used = std::collections::BTreeSet::new();
+        for d in self.devices.values() {
+            if d.hla == hla && d.loc == loc {
+                if let Some(rest) = d.name.strip_prefix(letter) {
+                    if let Ok(n) = rest.parse::<u32>() {
+                        used.insert(n);
+                    }
+                }
+            }
+        }
+        let mut n = 1;
+        while used.contains(&n) {
+            n += 1;
+        }
+        format!("{letter}{n}")
+    }
+
+    /// Next terminal number on a strip.
+    pub fn next_terminal_no(&self, strip: &str) -> String {
+        let mut max = 0;
+        for d in self.devices.values() {
+            if d.name == strip && self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                for v in d.pin_names.values() {
+                    if let Ok(n) = v.parse::<u32>() {
+                        max = max.max(n);
+                    }
+                }
+            }
+        }
+        (max + 1).to_string()
+    }
+
+    /// Next terminal number on the strip `strip` in assignment `hla` / location `loc`
+    /// (highest number used + 1).
+    pub fn next_terminal_no_at(&self, strip: &str, hla: &str, loc: &str) -> String {
+        let mut max = 0;
+        for d in self.devices.values() {
+            if d.name == strip && d.hla == hla && d.loc == loc && self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                for v in d.pin_names.values() {
+                    if let Ok(n) = v.parse::<u32>() {
+                        max = max.max(n);
+                    }
+                }
+            }
+        }
+        (max + 1).to_string()
+    }
+
+    /// Add one more terminal to a strip (component already embedded); returns the new device.
+    pub fn add_terminal(&mut self, comp: &str, version: u32, strip: &str, hla: &str, loc: &str) -> Option<Id> {
+        let no = self.next_terminal_no_at(strip, hla, loc);
+        let id = self.create_device(comp, version)?;
+        let d = self.devices.get_mut(&id)?;
+        d.name = strip.to_string();
+        d.hla = hla.to_string();
+        d.loc = loc.to_string();
+        for v in d.pin_names.values_mut() {
+            *v = no.clone();
+        }
+        Some(id)
+    }
+
+    /// Create a device from an embedded component; all gates start unplaced.
+    pub fn create_device(&mut self, comp_name: &str, version: u32) -> Option<Id> {
+        let comp = self.library.component(comp_name, version)?.clone();
+        let id = self.alloc();
+        let name = match comp.kind {
+            CompKind::SignalRef => "SIG".to_string(),
+            CompKind::Terminal => "X1".to_string(),
+            CompKind::Device => self.next_device_name(&comp.letter_code, "", ""),
+        };
+        let mut dev = Device {
+            id,
+            name,
+            hla: String::new(),
+            loc: String::new(),
+            component: comp.name.clone(),
+            comp_version: comp.version,
+            function: String::new(),
+            attributes: BTreeMap::new(),
+            pin_names: BTreeMap::new(),
+        };
+        if comp.kind == CompKind::Terminal {
+            let t = self.next_terminal_no(&dev.name);
+            for p in &comp.pins {
+                dev.pin_names.insert(p.no, t.clone());
+            }
+        }
+        self.devices.insert(id, dev);
+        for g in &comp.gates {
+            let gid = self.alloc();
+            self.gates.insert(
+                gid,
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0 },
+            );
+        }
+        self.touch();
+        Some(id)
+    }
+
+    pub fn device_gates(&self, dev: Id) -> Vec<&GateInst> {
+        let mut v: Vec<&GateInst> = self.gates.values().filter(|g| g.device == dev).collect();
+        v.sort_by_key(|g| g.gate_no);
+        v
+    }
+
+    pub fn delete_device(&mut self, dev: Id) {
+        self.devices.remove(&dev);
+        self.gates.retain(|_, g| g.device != dev);
+        self.touch();
+    }
+
+    // ── wires and nodes ──
+
+    pub fn node_at(&self, sheet: Id, p: [f32; 2]) -> Option<Id> {
+        self.nodes
+            .values()
+            .find(|n| n.sheet == sheet && (n.x - p[0]).abs() < 0.05 && (n.y - p[1]).abs() < 0.05)
+            .map(|n| n.id)
+    }
+
+    fn new_node(&mut self, sheet: Id, p: [f32; 2]) -> Id {
+        let id = self.alloc();
+        self.nodes.insert(id, Node { id, sheet, x: p[0], y: p[1] });
+        id
+    }
+
+    /// Existing node at p, or split a wire passing through p (T-junction), or a new node.
+    pub fn get_or_create_node(&mut self, sheet: Id, p: [f32; 2]) -> Id {
+        if let Some(n) = self.node_at(sheet, p) {
+            return n;
+        }
+        let mut split: Option<Id> = None;
+        for w in self.wires.values() {
+            if w.sheet != sheet {
+                continue;
+            }
+            let (Some(a), Some(b)) = (self.nodes.get(&w.a), self.nodes.get(&w.b)) else { continue };
+            if point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05) {
+                split = Some(w.id);
+                break;
+            }
+        }
+        let nid = self.new_node(sheet, p);
+        if let Some(wid) = split {
+            let w = self.wires.get(&wid).cloned().unwrap();
+            let id2 = self.alloc();
+            self.wires.get_mut(&wid).unwrap().b = nid;
+            self.wires.insert(id2, Wire { id: id2, a: nid, ..w });
+        }
+        nid
+    }
+
+    /// Add a polyline of wire segments; returns the created wire ids.
+    pub fn add_wire_path(&mut self, sheet: Id, pts: &[[f32; 2]]) -> Vec<Id> {
+        let mut out = vec![];
+        for win in pts.windows(2) {
+            if (win[0][0] - win[1][0]).abs() < 0.01 && (win[0][1] - win[1][1]).abs() < 0.01 {
+                continue;
+            }
+            let a = self.get_or_create_node(sheet, win[0]);
+            let b = self.get_or_create_node(sheet, win[1]);
+            if a == b {
+                continue;
+            }
+            // nodes strictly inside the new segment become junctions on it
+            let inner: Vec<(f32, Id)> = self
+                .nodes
+                .values()
+                .filter(|n| n.sheet == sheet && n.id != a && n.id != b)
+                .filter(|n| point_on_segment([n.x, n.y], win[0], win[1], 0.05))
+                .map(|n| (dist2([n.x, n.y], win[0]), n.id))
+                .collect();
+            let mut chain = vec![a];
+            let mut inner = inner;
+            inner.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+            chain.extend(inner.into_iter().map(|x| x.1));
+            chain.push(b);
+            for pair in chain.windows(2) {
+                let id = self.alloc();
+                self.wires.insert(
+                    id,
+                    Wire { id, sheet, a: pair[0], b: pair[1], number: String::new(), color: String::new(), section: String::new() },
+                );
+                out.push(id);
+            }
+        }
+        self.touch();
+        out
+    }
+
+    /// After nodes moved (with a symbol), re-route every wire that became slanted between a
+    /// moved node and a fixed node as an orthogonal Z: it leaves the pin in its original
+    /// direction, jogs at a grid-snapped midpoint, and arrives at the fixed end.
+    pub fn orthogonalize(&mut self, moved: &[(Id, [f32; 2])], grid: f32) {
+        let moved_ids: std::collections::HashSet<Id> = moved.iter().map(|m| m.0).collect();
+        let eps = 0.01;
+        let pins = self.pin_keys();
+        for (nid, old) in moved {
+            let Some(n) = self.nodes.get(nid).cloned() else { continue };
+            let p = [n.x, n.y];
+            let touching: Vec<Wire> = self.wires.values().filter(|w| w.a == *nid || w.b == *nid).cloned().collect();
+            for w in touching {
+                let far_id = if w.a == *nid { w.b } else { w.a };
+                if moved_ids.contains(&far_id) {
+                    continue;
+                }
+                let Some(f) = self.nodes.get(&far_id).cloned() else { continue };
+                let q = [f.x, f.y];
+                if (p[0] - q[0]).abs() < eps || (p[1] - q[1]).abs() < eps {
+                    continue;
+                }
+                let was_horizontal = (old[1] - q[1]).abs() < eps && (old[0] - q[0]).abs() >= eps;
+                let was_vertical = (old[0] - q[0]).abs() < eps && (old[1] - q[1]).abs() >= eps;
+                // Rubber band: when the far end is a free corner (not a pin, exactly one other
+                // wire, running across this one), slide the corner so this wire keeps its
+                // direction; the other wire just gets longer or shorter and stays straight.
+                if (was_horizontal || was_vertical) && !pins.contains(&pin_key(f.sheet, q)) {
+                    let others: Vec<&Wire> = self.wires.values().filter(|x| x.id != w.id && (x.a == far_id || x.b == far_id)).collect();
+                    if others.len() == 1 {
+                        let o = others[0];
+                        let oo = if o.a == far_id { o.b } else { o.a };
+                        if let Some(on) = self.nodes.get(&oo) {
+                            let other_horizontal = (on.y - q[1]).abs() < eps;
+                            let other_vertical = (on.x - q[0]).abs() < eps;
+                            if (was_vertical && other_horizontal) || (was_horizontal && other_vertical) {
+                                let fq = self.nodes.get_mut(&far_id).unwrap();
+                                if was_vertical {
+                                    fq.x = p[0];
+                                } else {
+                                    fq.y = p[1];
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let pts: Vec<[f32; 2]> = if was_horizontal {
+                    let mut mid = crate::geom::snap((p[0] + q[0]) / 2.0, grid);
+                    if (mid - p[0]).abs() < eps || (mid - q[0]).abs() < eps {
+                        mid = (p[0] + q[0]) / 2.0;
+                    }
+                    vec![p, [mid, p[1]], [mid, q[1]], q]
+                } else {
+                    let mut mid = crate::geom::snap((p[1] + q[1]) / 2.0, grid);
+                    if (mid - p[1]).abs() < eps || (mid - q[1]).abs() < eps {
+                        mid = (p[1] + q[1]) / 2.0;
+                    }
+                    vec![p, [p[0], mid], [q[0], mid], q]
+                };
+                self.wires.remove(&w.id);
+                let sheet = w.sheet;
+                let mut ids = vec![*nid];
+                for bend in &pts[1..3] {
+                    let id = self.alloc();
+                    self.nodes.insert(id, Node { id, sheet, x: bend[0], y: bend[1] });
+                    ids.push(id);
+                }
+                ids.push(far_id);
+                for pair in ids.windows(2) {
+                    let id = self.alloc();
+                    self.wires.insert(id, Wire { id, a: pair[0], b: pair[1], ..w.clone() });
+                }
+            }
+        }
+        self.remove_zero_wires();
+        self.touch();
+    }
+
+    /// Connect a placed symbol to wires its connection points land on: a wire passing
+    /// through a pin is split there, and the piece of wire left between two pins of this
+    /// same symbol is removed, so the symbol ends up in series in the wire.
+    pub fn insert_into_wires(&mut self, gid: Id) {
+        let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else { return };
+        let pins: Vec<[f32; 2]> = crate::engine::pin_points(self).into_iter().filter(|pp| pp.gate == gid).map(|pp| pp.pos).collect();
+        if pins.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for p in &pins {
+            if self.node_at(sheet, *p).is_some() {
+                continue;
+            }
+            let on_wire = self.wires.values().any(|w| {
+                w.sheet == sheet
+                    && match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                        (Some(a), Some(b)) => point_on_segment(*p, [a.x, a.y], [b.x, b.y], 0.05),
+                        _ => false,
+                    }
+            });
+            if on_wire {
+                self.get_or_create_node(sheet, *p);
+                changed = true;
+            }
+        }
+        // wires running from one pin of this symbol straight to another would short it out
+        let keys: std::collections::HashSet<(Id, i64, i64)> = pins.iter().map(|p| pin_key(sheet, *p)).collect();
+        let inside: Vec<Id> = self
+            .wires
+            .values()
+            .filter(|w| w.sheet == sheet)
+            .filter(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                (Some(a), Some(b)) => keys.contains(&pin_key(sheet, [a.x, a.y])) && keys.contains(&pin_key(sheet, [b.x, b.y])),
+                _ => false,
+            })
+            .map(|w| w.id)
+            .collect();
+        if changed || !inside.is_empty() {
+            for w in inside {
+                self.wires.remove(&w);
+            }
+            let used: std::collections::HashSet<Id> = self.wires.values().flat_map(|w| [w.a, w.b]).collect();
+            self.nodes.retain(|id, _| used.contains(id));
+            self.touch();
+        }
+    }
+
+    /// Layout problems on a sheet that must never be created: wires lying on top of each
+    /// other (same line, overlapping stretch) and connection points of two different symbols
+    /// on the same spot.
+    pub fn conflicts(&self, sheet: Id) -> usize {
+        let eps = 0.01;
+        let segs: Vec<([f32; 2], [f32; 2])> = self
+            .wires
+            .values()
+            .filter(|w| w.sheet == sheet)
+            .filter_map(|w| Some(([self.nodes.get(&w.a)?.x, self.nodes.get(&w.a)?.y], [self.nodes.get(&w.b)?.x, self.nodes.get(&w.b)?.y])))
+            .collect();
+        let mut n = 0;
+        for i in 0..segs.len() {
+            let (a1, b1) = segs[i];
+            let h1 = (a1[1] - b1[1]).abs() < eps;
+            let v1 = (a1[0] - b1[0]).abs() < eps;
+            for (a2, b2) in segs.iter().skip(i + 1) {
+                let h2 = (a2[1] - b2[1]).abs() < eps;
+                let v2 = (a2[0] - b2[0]).abs() < eps;
+                let overlap = if h1 && h2 && !v1 && !v2 && (a1[1] - a2[1]).abs() < eps {
+                    a1[0].max(b1[0]).min(a2[0].max(b2[0])) - a1[0].min(b1[0]).max(a2[0].min(b2[0]))
+                } else if v1 && v2 && !h1 && !h2 && (a1[0] - a2[0]).abs() < eps {
+                    a1[1].max(b1[1]).min(a2[1].max(b2[1])) - a1[1].min(b1[1]).max(a2[1].min(b2[1]))
+                } else {
+                    0.0
+                };
+                if overlap > eps {
+                    n += 1;
+                }
+            }
+        }
+        let mut at: std::collections::HashMap<(Id, i64, i64), std::collections::HashSet<Id>> = Default::default();
+        for pp in crate::engine::pin_points(self).into_iter().filter(|pp| pp.sheet == sheet) {
+            at.entry(pin_key(sheet, pp.pos)).or_default().insert(pp.gate);
+        }
+        n + at.values().filter(|g| g.len() > 1).count()
+    }
+
+    /// Insert → Autoconnect: connect free pins inside an area that face each other straight up/down
+    /// (vertical) and/or straight across (horizontal). Pins of the same symbol are never joined,
+    /// a pair with another pin between them is skipped, and no wire may end up on another.
+    pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
+        let lo = [a[0].min(b[0]), a[1].min(b[1])];
+        let hi = [a[0].max(b[0]), a[1].max(b[1])];
+        let all: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| p.sheet == sheet).collect();
+        let free: Vec<&crate::engine::PinPoint> = all
+            .iter()
+            .filter(|p| p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01)
+            .filter(|p| self.node_at(sheet, p.pos).is_none())
+            .collect();
+        let mut pairs: Vec<([f32; 2], [f32; 2])> = vec![];
+        for (on, axis) in [(vertical, 0usize), (horizontal, 1usize)] {
+            if !on {
+                continue;
+            }
+            let other = 1 - axis;
+            let mut lines: std::collections::BTreeMap<i64, Vec<&crate::engine::PinPoint>> = Default::default();
+            for p in &free {
+                lines.entry((p.pos[axis] * 20.0).round() as i64).or_default().push(p);
+            }
+            for list in lines.values_mut() {
+                list.sort_by(|x, y| x.pos[other].partial_cmp(&y.pos[other]).unwrap());
+                for w in list.windows(2) {
+                    let (p, q) = (w[0], w[1]);
+                    if p.gate == q.gate {
+                        continue;
+                    }
+                    let blocked = all.iter().any(|o| {
+                        (o.pos[axis] - p.pos[axis]).abs() < 0.05 && o.pos[other] > p.pos[other] + 0.05 && o.pos[other] < q.pos[other] - 0.05
+                    });
+                    if !blocked {
+                        pairs.push((p.pos, q.pos));
+                    }
+                }
+            }
+        }
+        let mut made = 0;
+        for (p, q) in pairs {
+            let before = self.conflicts(sheet);
+            let snapshot = (self.wires.clone(), self.nodes.clone(), self.next_id);
+            self.add_wire_path(sheet, &[p, q]);
+            if self.conflicts(sheet) > before {
+                self.wires = snapshot.0;
+                self.nodes = snapshot.1;
+                self.next_id = snapshot.2;
+            } else {
+                made += 1;
+            }
+        }
+        self.touch();
+        made
+    }
+
+    /// Edit → Unconnect: remove the connection lines attached to the pins of these symbols.
+    /// (Signals in Ohmline follow the connections, so a removed line takes its signal with it.)
+    pub fn unconnect(&mut self, gates: &[Id]) -> usize {
+        let pins: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| gates.contains(&p.gate)).collect();
+        let mut n = 0;
+        for pp in pins {
+            if let Some(node) = self.node_at(pp.sheet, pp.pos) {
+                let ws: Vec<Id> = self.wires.values().filter(|w| w.a == node || w.b == node).map(|w| w.id).collect();
+                for w in ws {
+                    self.delete_wire(w);
+                    n += 1;
+                }
+            }
+        }
+        self.touch();
+        n
+    }
+
+    /// Sheet positions of every placed pin, rounded (for "is this node on a pin?").
+    pub fn pin_keys(&self) -> std::collections::HashSet<(Id, i64, i64)> {
+        crate::engine::pin_points(self).iter().map(|pp| pin_key(pp.sheet, pp.pos)).collect()
+    }
+
+    /// Drop wires that shrank to nothing, joining their two nodes into one.
+    pub fn remove_zero_wires(&mut self) {
+        loop {
+            let zero = self.wires.values().find(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                (Some(a), Some(b)) => (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01,
+                _ => true,
+            });
+            let Some(w) = zero.cloned() else { break };
+            self.wires.remove(&w.id);
+            if w.a != w.b && self.nodes.contains_key(&w.a) {
+                for x in self.wires.values_mut() {
+                    if x.a == w.b {
+                        x.a = w.a;
+                    }
+                    if x.b == w.b {
+                        x.b = w.a;
+                    }
+                }
+                self.nodes.remove(&w.b);
+            }
+        }
+        // wires that now join a node to itself, and nodes left without wires
+        self.wires.retain(|_, w| w.a != w.b);
+        let used: std::collections::HashSet<Id> = self.wires.values().flat_map(|w| [w.a, w.b]).collect();
+        self.nodes.retain(|id, _| used.contains(id));
+    }
+
+    /// Drag one wire segment sideways by `delta` (horizontal segments only move up/down,
+    /// vertical ones only left/right). An end that is free (a corner) moves with the segment
+    /// and its crossing wire stretches; an end held by a pin, a junction or a straight
+    /// continuation stays where it is and gets a short right-angled jog to the moved segment.
+    pub fn drag_segment(&mut self, wid: Id, delta: [f32; 2]) {
+        let Some(w) = self.wires.get(&wid).cloned() else { return };
+        let (Some(a), Some(b)) = (self.nodes.get(&w.a).cloned(), self.nodes.get(&w.b).cloned()) else { return };
+        let eps = 0.01;
+        let horizontal = (a.y - b.y).abs() < eps;
+        let vertical = (a.x - b.x).abs() < eps;
+        let d = if horizontal && !vertical {
+            [0.0, delta[1]]
+        } else if vertical && !horizontal {
+            [delta[0], 0.0]
+        } else {
+            delta
+        };
+        if d[0].abs() < eps && d[1].abs() < eps {
+            return;
+        }
+        let pins = self.pin_keys();
+        for (end, end_node) in [(0, &a), (1, &b)] {
+            let others: Vec<Wire> = self.wires.values().filter(|x| x.id != wid && (x.a == end_node.id || x.b == end_node.id)).cloned().collect();
+            let on_pin = pins.contains(&pin_key(end_node.sheet, [end_node.x, end_node.y]));
+            // a free end: every other wire there runs along the drag direction (a corner, or a
+            // T-junction on a line crossing the segment), so the end slides along that line
+            let free = !on_pin
+                && !others.is_empty()
+                && others.iter().all(|o| {
+                    let far = if o.a == end_node.id { o.b } else { o.a };
+                    self.nodes.get(&far).map(|f| if horizontal { (f.x - end_node.x).abs() < eps } else if vertical { (f.y - end_node.y).abs() < eps } else { false }).unwrap_or(false)
+                });
+            let np = [end_node.x + d[0], end_node.y + d[1]];
+            if free || (others.is_empty() && !on_pin) {
+                let n = self.nodes.get_mut(&end_node.id).unwrap();
+                n.x = np[0];
+                n.y = np[1];
+            } else {
+                // keep the end, add a jog
+                let nid = self.alloc();
+                self.nodes.insert(nid, Node { id: nid, sheet: w.sheet, x: np[0], y: np[1] });
+                let wm = self.wires.get_mut(&wid).unwrap();
+                if end == 0 {
+                    wm.a = nid;
+                } else {
+                    wm.b = nid;
+                }
+                let jid = self.alloc();
+                self.wires.insert(jid, Wire { id: jid, a: end_node.id, b: nid, ..w.clone() });
+            }
+        }
+        self.remove_zero_wires();
+        self.touch();
+    }
+
+    /// Move a wire node (junction dot, bend or open end) to `to`; its wires stay orthogonal.
+    pub fn move_node(&mut self, nid: Id, to: [f32; 2], grid: f32) {
+        let Some(n) = self.nodes.get_mut(&nid) else { return };
+        let old = [n.x, n.y];
+        n.x = to[0];
+        n.y = to[1];
+        self.orthogonalize(&[(nid, old)], grid);
+    }
+
+    pub fn delete_wire(&mut self, wid: Id) {
+        if let Some(w) = self.wires.remove(&wid) {
+            for n in [w.a, w.b] {
+                if !self.wires.values().any(|x| x.a == n || x.b == n) {
+                    self.nodes.remove(&n);
+                }
+            }
+        }
+        self.touch();
+    }
+}
+
+pub fn pin_key(sheet: Id, p: [f32; 2]) -> (Id, i64, i64) {
+    (sheet, (p[0] * 20.0).round() as i64, (p[1] * 20.0).round() as i64)
+}
+
+pub fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+/// True when p lies strictly inside segment ab (not on its ends).
+pub fn point_on_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2], tol: f32) -> bool {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    if len2 < 1e-6 {
+        return false;
+    }
+    let t = ((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2;
+    if t <= 0.001 || t >= 0.999 {
+        return false;
+    }
+    let q = [a[0] + ab[0] * t, a[1] + ab[1] * t];
+    dist2(p, q) < tol * tol
+}
+
+pub fn seg_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let t = if len2 < 1e-6 { 0.0 } else { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) };
+    dist2(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]).sqrt()
+}
+
+/// Project attributes the frame and cover sheet use ({attr:Name}); every new project has them.
+pub fn default_project_attributes() -> BTreeMap<String, String> {
+    [
+        ("Company", "OHMLINE"),
+        ("Company address", "OHMLINE\nStreet, City\n\nTel: \nFax: "),
+        ("Client", ""),
+        ("Client short", ""),
+        ("Consultant", ""),
+        ("Project ref", ""),
+        ("Subject", ""),
+        ("Scale", "NTS"),
+        ("Drawing number", ""),
+        ("Checked by", ""),
+        ("Approved by", ""),
+        ("Quantity", "1"),
+        (
+            "Disclaimer",
+            "All technical information contained in this document is the exclusive property of {attr:Company} and may neither be used\nnor disclosed without its prior written consent. Only drawings and diagrams issued after order booking are binding for execution.\nAll devices shown in this diagram are in open position, drawn out, with operating mechanism discharged and all power sources off.",
+        ),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
+impl Project {
+    /// Bring a project saved with an older frame layout up to the current one (keeping its
+    /// paper size, grid and attributes; missing attributes are added).
+    pub fn upgrade_frame(&mut self) {
+        if self.frame.version < FRAME_VERSION {
+            let paper = self.frame.paper;
+            let (c, r) = (self.frame.columns, self.frame.rows);
+            self.frame = FrameDef { paper, columns: c, rows: r, ..FrameDef::default() };
+        }
+        for (k, v) in default_project_attributes() {
+            self.attributes.entry(k).or_insert(v);
+        }
+    }
+}
+
+pub fn today() -> String {
+    // Civil date from the system clock (UTC), no external crates.
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let z = secs / 86400 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
