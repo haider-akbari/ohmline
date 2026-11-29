@@ -1,4 +1,4 @@
-//! In-memory probes for Demo Conveyor and the Quick Tour comparison. See docs/08 and docs/09.
+//! In-memory probes for Demo Conveyor, the Quick Tour and the gap closure audit (docs/08–10).
 //! The application is a binary crate: use its actual model and exporters, without starting egui.
 #![allow(dead_code)]
 
@@ -11,6 +11,7 @@
 #[path = "../src/revision.rs"] mod revision;
 #[path = "../src/seed.rs"] mod seed;
 #[path = "schematic_audit/quicktour.rs"] mod quicktour;
+#[path = "schematic_audit/closure.rs"] mod closure;
 
 use model::{CompKind, DocType, Project, ReportKind};
 use std::{collections::BTreeSet, error::Error, fs, path::PathBuf};
@@ -119,5 +120,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("Wrote the unmodified demo outputs to {}", dir.display());
     }
     quicktour::run(&library, &p, dir.as_deref())?;
+    closure::run(&library, &p, dir.as_deref())?;
     Ok(())
 }

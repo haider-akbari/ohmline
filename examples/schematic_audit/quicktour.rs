@@ -123,10 +123,16 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
         let dev = p.add_terminal("TB-2.5-GY", 1, "X1", "", "").unwrap();
         place(&mut p, dev, 1, sheet, [28.0 + 20.0 * (i % 10) as f32, 32.0 + 24.0 * (i / 10) as f32]);
     }
-    println!("After growing -X1 from 3 to 41 terminals, before Update:");
+    println!("Raw model after growing -X1 from 3 to 41 (bypasses App::refresh):");
     show_page_set(&p);
     write_pdf(&p, dir, "qt-before-update.pdf")?;
     let d = engine::compute(&p);
+    // Test the current automatic path separately from the historical manual workaround.
+    let mut auto = p.clone();
+    reports::sync_report_sheets(&mut auto, &d); // invoked by App::refresh before File → Export → PDF
+    println!("After automatic report sync (no manual Update):");
+    show_page_set(&auto);
+    write_pdf(&auto, dir, "qt-auto-refresh.pdf")?;
     reports::update_report_sheets(&mut p, &d, ReportKind::Terminals);
     println!("After updating the terminal plan:");
     show_page_set(&p);
