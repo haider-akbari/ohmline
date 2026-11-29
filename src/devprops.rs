@@ -404,17 +404,48 @@ impl App {
             let mut open = true;
             let mut goto: Option<Id> = None;
             let mut edit: Option<(Id, usize, String)> = None;
+            let mut batch: Option<Vec<Id>> = None;
+            let mut shown: Vec<Id> = vec![];
             crate::dialog::Dialog::new("Device Table").open(&mut open).default_size([760.0, 440.0]).resizable(true).show(ctx, |ui| {
-                ui.label("Edit designation, assignment, location or function directly; the drawing updates at once. Type in the first row to filter (* = any text).");
-                let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).collect();
+                ui.label("Edit designation, assignment, location or function directly; the drawing updates at once. Type in the first row to filter (* = any text). Tick rows to change their = / + together.");
+                // preselected from sheets chosen in the Sheets tree
+                let on_sheets: Option<Vec<Id>> = self.devtable_sheets.clone();
+                if let Some(ss) = &on_sheets {
+                    let names: Vec<String> = self.project.sheets.iter().filter(|s| ss.contains(&s.id)).map(|s| s.name.clone()).collect();
+                    ui.horizontal(|ui| {
+                        ui.label(format!("Devices on sheets {}", names.join(", ")));
+                        if ui.link("Show all devices").clicked() {
+                            self.devtable_sheets = None;
+                        }
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} ticked:", self.devtable_sel.len()));
+                    ui.label("=");
+                    ui.add(egui::TextEdit::singleline(&mut self.devtable_batch.0).desired_width(80.0));
+                    ui.label("+");
+                    ui.add(egui::TextEdit::singleline(&mut self.devtable_batch.1).desired_width(80.0));
+                    if ui.add_enabled(!self.devtable_sel.is_empty(), egui::Button::new("Apply to ticked rows")).clicked() {
+                        batch = Some(self.devtable_sel.iter().copied().collect());
+                    }
+                    if ui.button("Tick all shown").clicked() {
+                        batch = Some(vec![]);
+                    }
+                    if ui.button("Untick all").clicked() {
+                        self.devtable_sel.clear();
+                    }
+                });
+                let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).filter(|d| on_sheets.as_ref().map(|ss| self.project.device_gates(d.id).iter().any(|g| g.sheet.map(|s| ss.contains(&s)).unwrap_or(false))).unwrap_or(true)).collect();
                 list.sort_by(|a, b| natural(&self.project.designation(a)).cmp(&natural(&self.project.designation(b))));
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new("devtable").striped(true).num_columns(6).spacing([6.0, 2.0]).show(ui, |ui| {
+                    egui::Grid::new("devtable").striped(true).num_columns(7).spacing([6.0, 2.0]).show(ui, |ui| {
+                        ui.label("");
                         for h in ["Device", "Assignment", "Location", "Component", "Function"] {
                             ui.strong(h);
                         }
                         ui.strong("Placement");
                         ui.end_row();
+                        ui.label("");
                         for f in self.devtable_filter.iter_mut() {
                             ui.add(egui::TextEdit::singleline(f).hint_text("<All>").desired_width(120.0));
                         }
@@ -437,6 +468,15 @@ impl App {
                             if !vals.iter().zip(self.devtable_filter.iter()).all(|(v, f)| matches(f, v)) {
                                 continue;
                             }
+                            shown.push(d.id);
+                            let mut on = self.devtable_sel.contains(&d.id);
+                            if ui.checkbox(&mut on, "").changed() {
+                                if on {
+                                    self.devtable_sel.insert(d.id);
+                                } else {
+                                    self.devtable_sel.remove(&d.id);
+                                }
+                            }
                             for (col, v) in vals.iter().enumerate() {
                                 if col == 3 || (col == 0 && name != d.name) {
                                     ui.label(v);
@@ -456,6 +496,14 @@ impl App {
                     });
                 });
             });
+            match batch {
+                Some(ids) if ids.is_empty() => self.devtable_sel.extend(shown.iter().copied()),
+                Some(ids) => {
+                    let (h, l) = self.devtable_batch.clone();
+                    self.move_devices(&ids, &h, Some(&l));
+                }
+                None => {}
+            }
             if let Some((id, col, s)) = edit {
                 if !self.devtable_cp {
                     self.checkpoint();

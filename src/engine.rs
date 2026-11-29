@@ -1015,4 +1015,49 @@ mod tests {
         // ending on its connection point from outside is fine
         assert_eq!(p.symbol_in_way(s2, [60.0, 50.0], [60.0, 60.0]), None);
     }
+
+    #[test]
+    fn g49_sheet_area_change_takes_its_devices_along() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        // -S1 is drawn on sheet 2 outside fields; -P2 sits in the +DESK field there
+        let n = p.set_sheet_area(s2, "A1", "CAB");
+        assert!(n > 0);
+        let dev = |p: &Project, n: &str| p.devices.values().find(|d| d.name == n).unwrap().clone();
+        assert_eq!((dev(&p, "S1").hla.as_str(), dev(&p, "S1").loc.as_str()), ("A1", "CAB"));
+        assert_eq!(dev(&p, "P2").loc, "DESK", "a device in a field keeps the field's location");
+        // placed on that sheet now, a new device takes = A1 + CAB (P9)
+        p.import_component(&lib, "CTR-09-24DC", 1);
+        let id = p.create_device("CTR-09-24DC", 1).unwrap();
+        let (h, l) = p.area_at(s2, [300.0, 200.0]);
+        p.init_area(id, &h, &l);
+        // -K1 (its coil is on sheet 2) moved along too, so the new contactor is -K2
+        assert_eq!(p.designation(&p.devices[&id]), "=A1+CAB-K2");
+        // and is drawn short, as the sheet already says = A1 + CAB (G44)
+        assert_eq!(p.designation_at(&p.devices[&id], s2, [300.0, 200.0]), "-K2");
+    }
+
+    #[test]
+    fn g50_sheets_reorder_renumber_and_sort() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let id = |p: &Project, n: &str| p.sheets.iter().find(|s| s.name == n).unwrap().id;
+        let (s1, s2) = (id(&p, "1"), id(&p, "2"));
+        p.move_sheets(&[s2], Some(s1));
+        let names: Vec<&str> = p.sheets.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.iter().position(|n| *n == "2") < names.iter().position(|n| *n == "1"), "{names:?}");
+        // renumber the two schematic sheets from 10 in their new order: 2 -> 10, 1 -> 11
+        assert_eq!(p.renumber_start(&[s1, s2]), 1);
+        p.renumber_sheets(&[s1, s2], 10).unwrap();
+        assert_eq!((p.sheet(s2).unwrap().name.as_str(), p.sheet(s1).unwrap().name.as_str()), ("10", "11"));
+        // sort puts 10 before 11 again by name … here already in order; swap and sort
+        p.move_sheets(&[s1], Some(s2));
+        p.sort_sheets(&[s1, s2]);
+        let i = |x: Id| p.sheets.iter().position(|s| s.id == x).unwrap();
+        assert!(i(s2) < i(s1));
+        // a new name another sheet uses is refused
+        let s0 = id(&p, "0");
+        assert!(p.renumber_plan(&[s0], 10).is_err());
+    }
 }

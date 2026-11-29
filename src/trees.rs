@@ -42,6 +42,22 @@ enum SheetCmd {
     ResetHighlight,
     DeviceTable,
     TerminalTable,
+    /// Renumber… on these sheets (Sheet Renumber dialog)
+    Renumber(Vec<Id>),
+    /// Sort these sheets by name in the places they take
+    Sort(Vec<Id>),
+    /// Sheet Properties for a folder's sheets
+    PropsOf(Vec<Id>),
+}
+
+/// Where sheets dragged in the Sheets tree are dropped.
+pub(crate) enum SheetDrop {
+    /// in front of this sheet, into its folder
+    Sheet(Id),
+    /// into a =/+ folder (key of the tree node)
+    Folder(String),
+    /// onto the project: no = / +, at the end
+    Project,
 }
 
 enum DevCmd {
@@ -64,6 +80,42 @@ enum DevCmd {
     DeleteStrip(String, String, String),
     /// highlight the signal at this symbol's first pin (F6)
     Signal(Id),
+    /// Ctrl+click: add or remove a device from the selection
+    ToggleDev(Id),
+    /// start dragging this device (with the other selected ones)
+    DragDevs(Id),
+    /// Properties of a =/+ folder: change the = / + of every device in it
+    FolderProps(String, Option<String>),
+}
+
+/// The Ctrl / Shift state at the moment of this frame's click (the button events carry it),
+/// so a quick Ctrl+click still counts even when Ctrl is let go in the same frame.
+fn click_mods(ui: &egui::Ui) -> egui::Modifiers {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|e| match e {
+                egui::Event::PointerButton { button: egui::PointerButton::Primary, modifiers, .. } => Some(*modifiers),
+                _ => None,
+            })
+            .map(|m| egui::Modifiers { command: m.command || i.modifiers.command, shift: m.shift || i.modifiers.shift, ..m })
+            .unwrap_or(i.modifiers)
+    })
+}
+
+/// Right-click menu of a =/+ folder in the Devices tree.
+fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Option<DevCmd>) {
+    r.context_menu(|ui| {
+        if item(ui, "Device Table...", "", true) {
+            *cmd = Some(DevCmd::Table);
+        }
+        ui.separator();
+        // the guide: change = and + of all devices in a folder through its Properties
+        if item(ui, "Properties...", "", true) {
+            *cmd = Some(DevCmd::FolderProps(hla.to_string(), loc.map(str::to_string)));
+        }
+    });
 }
 
 /// One tree row with three columns. Returns the row's response.
@@ -267,6 +319,8 @@ impl App {
             }
         };
         let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];
+        // the = / + a sheet dropped on a folder takes (None: keeps its location, guide p. 2270)
+        let mut areas: std::collections::HashMap<String, (String, Option<String>)> = Default::default();
         let root_sheets = sheets_in("", "");
         let n_root = root_sheets.len() + hlas.len() + loose_locs.len();
         let mut i_root = 0;
@@ -283,6 +337,7 @@ impl App {
             let first = sheets.iter().find(|s| &s.hla == h).map(|s| s.id);
             let o = open_of(ui, &key);
             nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("={h}"), open: Some(o), key: key.clone() });
+            areas.insert(key.clone(), (h.clone(), None));
             if !o {
                 continue;
             }
@@ -292,7 +347,8 @@ impl App {
                 let ckey = format!("h{h}l{l}");
                 let co = open_of(ui, &ckey);
                 let first = list.first().map(|s| s.id);
-                nodes.push(N { depth: 2, last: ci + 1 == nc, kind: K::Folder(ckey.clone(), first), text, open: if list.is_empty() { None } else { Some(co) }, key: ckey });
+                nodes.push(N { depth: 2, last: ci + 1 == nc, kind: K::Folder(ckey.clone(), first), text, open: if list.is_empty() { None } else { Some(co) }, key: ckey.clone() });
+                areas.insert(ckey.clone(), (h.clone(), Some(l.clone())));
                 if co {
                     let n = list.len();
                     for (si, s) in list.iter().enumerate() {
@@ -308,6 +364,7 @@ impl App {
             let o = open_of(ui, &key);
             let first = list.first().map(|s| s.id);
             nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("+{l}"), open: if list.is_empty() { None } else { Some(o) }, key: key.clone() });
+            areas.insert(key.clone(), (String::new(), Some(l.clone())));
             if o {
                 let n = list.len();
                 for (si, s) in list.iter().enumerate() {
@@ -326,6 +383,10 @@ impl App {
         let mut new_folder_sel: Option<Option<String>> = None;
         // "has more siblings below" per depth, to continue vertical lines through deeper rows
         let mut more: Vec<bool> = vec![false; 8];
+        // sheets in the order the tree shows them (Shift+click ranges, drag and drop)
+        let visible: Vec<Id> = nodes.iter().filter_map(|n| if let K::Sheet(id) = n.kind { Some(id) } else { None }).collect();
+        let mut drop_at: Option<(SheetDrop, Rect)> = None;
+        let mut start_drag: Option<Id> = None;
         for n in &nodes {
             let (rect, resp) = ui.allocate_exact_size(vec2(w.max(200.0), ROW), Sense::click_and_drag());
             let p = ui.painter().clone();
@@ -463,6 +524,24 @@ impl App {
             let hit = resp.interact_pointer_pos();
             let on_box = hit.map(|q| n.open.is_some() && (q.x - bx).abs() <= 6.0).unwrap_or(false);
             let on_check = hit.map(|q| matches!(n.kind, K::Sheet(_)) && q.x >= ix - 4.0 && q.x <= ix + 9.0).unwrap_or(false);
+            // drag and drop: a sheet row drags the sheet (or all selected sheets)
+            if let K::Sheet(id) = &n.kind {
+                if resp.drag_started() {
+                    start_drag = Some(*id);
+                }
+            }
+            if self.sheet_drag.is_some() {
+                if let Some(pp) = ui.ctx().pointer_latest_pos() {
+                    if rect.contains(pp) {
+                        let t = match &n.kind {
+                            K::Project => SheetDrop::Project,
+                            K::Folder(k, _) => SheetDrop::Folder(k.clone()),
+                            K::Sheet(id) => SheetDrop::Sheet(*id),
+                        };
+                        drop_at = Some((t, rect));
+                    }
+                }
+            }
             match &n.kind {
                 K::Project => {
                     resp.context_menu(|ui| {
@@ -493,11 +572,15 @@ impl App {
                         ui.separator();
                         item(ui, "Lock Structure", "", false);
                         item(ui, "Lock Objects", "Ctrl+L", false);
-                        item(ui, "Renumber...", "", false);
+                        if item(ui, "Renumber...", "", true) {
+                            cmd = Some(SheetCmd::Renumber(self.project.sheets.iter().map(|s| s.id).collect()));
+                        }
                         if item(ui, "Reset Highlight", "", has_hi) {
                             cmd = Some(SheetCmd::ResetHighlight);
                         }
-                        item(ui, "Sort", "", false);
+                        if item(ui, "Sort", "", true) {
+                            cmd = Some(SheetCmd::Sort(self.project.sheets.iter().map(|s| s.id).collect()));
+                        }
                         ui.separator();
                         item(ui, "Group Objects", "", false);
                         ui.separator();
@@ -532,6 +615,14 @@ impl App {
                         }
                     }
                     let first = *first;
+                    // the folder's sheets, plus any sheets selected with Ctrl (guide p. 3406)
+                    let mut members: Vec<Id> = match areas.get(key) {
+                        Some((h, Some(l))) => sheets.iter().filter(|s| &s.hla == h && &s.loc == l).map(|s| s.id).collect(),
+                        Some((h, None)) => sheets.iter().filter(|s| &s.hla == h).map(|s| s.id).collect(),
+                        None => vec![],
+                    };
+                    let with_sel: Vec<Id> = sheets.iter().map(|s| s.id).filter(|id| members.contains(id) || self.sheet_sel.contains(id)).collect();
+                    members.sort_by_key(|id| visible.iter().position(|v| v == id));
                     resp.context_menu(|ui| {
                         ui.menu_button("New Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
@@ -566,9 +657,13 @@ impl App {
                         item(ui, "Delete Forced", "", false);
                         item(ui, "Lock Objects", "Ctrl+L", false);
                         item(ui, "Rename", "", false);
-                        item(ui, "Renumber...", "", false);
+                        if item(ui, "Renumber...", "", !with_sel.is_empty()) {
+                            cmd = Some(SheetCmd::Renumber(with_sel.clone()));
+                        }
                         item(ui, "Highlight", "", false);
-                        item(ui, "Sort", "", false);
+                        if item(ui, "Sort", "", members.len() > 1) {
+                            cmd = Some(SheetCmd::Sort(members.clone()));
+                        }
                         ui.separator();
                         item(ui, "Group Objects", "", false);
                         ui.separator();
@@ -576,7 +671,7 @@ impl App {
                         item(ui, "Allow for Cabling Table", "", false);
                         ui.separator();
                         if item(ui, "Sheet Properties...", "", first.is_some()) {
-                            cmd = first.map(SheetCmd::Props);
+                            cmd = Some(if members.len() > 1 { SheetCmd::PropsOf(members.clone()) } else { first.map(SheetCmd::Props).unwrap_or(SheetCmd::PropsOf(vec![])) });
                         }
                         item(ui, "Structure Node Properties...", "", false);
                         if item(ui, "Device Table...", "", true) {
@@ -670,6 +765,44 @@ impl App {
                 }
             }
         }
+        if let Some(id) = start_drag {
+            let ids: Vec<Id> = if self.sheet_sel.contains(&id) && self.sheet_sel.len() > 1 { visible.iter().copied().filter(|s| self.sheet_sel.contains(s)).collect() } else { vec![id] };
+            self.sheet_drag = Some(ids);
+        }
+        if let Some(ids) = self.sheet_drag.clone() {
+            let blue = Color32::from_rgb(0, 120, 215);
+            if let Some((t, r)) = &drop_at {
+                match t {
+                    SheetDrop::Sheet(_) => {
+                        ui.painter().line_segment([pos2(r.min.x + 30.0, r.min.y + 0.5), pos2(r.max.x - 4.0, r.min.y + 0.5)], Stroke::new(2.0, blue));
+                    }
+                    _ => {
+                        ui.painter().rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, blue), StrokeKind::Inside);
+                    }
+                }
+            }
+            let what = match &drop_at {
+                Some((SheetDrop::Sheet(t), _)) => format!("in front of sheet {}", self.project.sheet(*t).map(|s| s.name.clone()).unwrap_or_default()),
+                Some((SheetDrop::Folder(k), _)) => match areas.get(k) {
+                    Some((h, Some(l))) if h.is_empty() => format!("into +{l}"),
+                    Some((h, Some(l))) if l.is_empty() => format!("into ={h}"),
+                    Some((h, Some(l))) => format!("into ={h} +{l}"),
+                    Some((h, None)) => format!("into ={h}"),
+                    None => String::new(),
+                },
+                Some((SheetDrop::Project, _)) => "to the end, without = / +".into(),
+                None => "(release over the tree)".into(),
+            };
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("sheet_drag_tip"), egui::PopupAnchor::Pointer).show(|ui| {
+                ui.label(format!("Move {} sheet(s) {what}", ids.len()));
+            });
+            if ui.input(|i| i.pointer.any_released()) {
+                self.sheet_drag = None;
+                if let Some((t, _)) = drop_at {
+                    self.drop_sheets(ids, t, &areas);
+                }
+            }
+        }
         if let Some(f) = new_folder_sel {
             ui.data_mut(|d| {
                 if let Some(k) = f {
@@ -689,18 +822,22 @@ impl App {
             // the Preview window shows the clicked sheet
             self.tree_pick = Some(TreePick::Sheet(id));
             self.lib_sel = None;
-            let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            let m = click_mods(ui);
+            let (ctrl, shift) = (m.command, m.shift);
             if ctrl {
                 if !self.sheet_sel.remove(&id) {
                     self.sheet_sel.insert(id);
                 }
+                self.sheet_anchor = Some(id);
             } else if shift {
-                let order: Vec<Id> = self.project.sheets.iter().map(|s| s.id).collect();
-                let a = order.iter().position(|x| *x == self.cur_sheet).unwrap_or(0);
-                let b = order.iter().position(|x| *x == id).unwrap_or(0);
-                self.sheet_sel = order[a.min(b)..=a.max(b)].iter().copied().collect();
+                // a range in the order the tree shows, from the last plain click
+                let from = self.sheet_anchor.filter(|a| visible.contains(a)).unwrap_or(self.cur_sheet);
+                let a = visible.iter().position(|x| *x == from).unwrap_or(0);
+                let b = visible.iter().position(|x| *x == id).unwrap_or(0);
+                self.sheet_sel = visible[a.min(b)..=a.max(b)].iter().copied().collect();
             } else {
                 self.sheet_sel = [id].into_iter().collect();
+                self.sheet_anchor = Some(id);
             }
         }
         match cmd {
@@ -722,7 +859,30 @@ impl App {
                 self.props = Some(Props::Sheet(id));
             }
             Some(SheetCmd::MultiProps) => self.open_multi_sheet_props(),
-            Some(SheetCmd::DeviceTable) => self.show_device_table = true,
+            Some(SheetCmd::PropsOf(ids)) => {
+                if !ids.is_empty() {
+                    self.sheet_sel = ids.into_iter().collect();
+                    self.open_multi_sheet_props();
+                }
+            }
+            Some(SheetCmd::Renumber(ids)) => {
+                // report sheets keep their own names (BOM.1, TP.1 …)
+                let ids: Vec<Id> = self.project.sheets.iter().filter(|s| ids.contains(&s.id) && s.report.is_none()).map(|s| s.id).collect();
+                if !ids.is_empty() {
+                    let start = self.project.renumber_start(&ids);
+                    self.renumber = Some((ids, start));
+                }
+            }
+            Some(SheetCmd::Sort(ids)) => {
+                self.checkpoint();
+                self.project.sort_sheets(&ids);
+                self.log(format!("I - {} sheets sorted by name", ids.len()));
+            }
+            Some(SheetCmd::DeviceTable) => {
+                // several sheets selected: the table lists only the devices on them
+                self.devtable_sheets = if self.sheet_sel.len() > 1 { Some(self.sheet_sel.iter().copied().collect()) } else { None };
+                self.show_device_table = true;
+            }
             Some(SheetCmd::TerminalTable) => self.open_report(3),
             Some(SheetCmd::ProjectProps) => {
                 self.checkpoint();
@@ -773,12 +933,18 @@ impl App {
         let mut cmd: Option<DevCmd> = None;
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
         row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
+        // folders a dragged device can be dropped on: (row, = , + or None to keep its +)
+        let mut targets: Vec<(Rect, String, Option<String>)> = vec![];
         for (hla, locs) in tree.iter_mut() {
             let (key, open) = open_state(ui, &format!("h{hla}"));
             let t = if hla == "{FFFF}" { "Unassigned".to_string() } else { format!("{}{}", sep.sep_hla, hla) };
-            if row(ui, 16.0, Some(open), Icon::Folder, &t, "", "", false).clicked() {
+            let h = if hla == "{FFFF}" { String::new() } else { hla.clone() };
+            let r = row(ui, 16.0, Some(open), Icon::Folder, &t, "", "", false);
+            if r.clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !open));
             }
+            targets.push((r.rect, h.clone(), None));
+            folder_menu(&r, &h, None, &mut cmd);
             if !open {
                 continue;
             }
@@ -789,9 +955,12 @@ impl App {
                 let (devs, strips) = locs.get_mut(&loc).unwrap();
                 let (key, open) = open_state(ui, &format!("h{hla}l{loc}"));
                 let t = if loc.is_empty() { "<Location>".to_string() } else { format!("{}{}", sep.sep_loc, loc) };
-                if row(ui, 32.0, Some(open), Icon::Folder, &t, "", "", false).clicked() {
+                let r = row(ui, 32.0, Some(open), Icon::Folder, &t, "", "", false);
+                if r.clicked() {
                     ui.data_mut(|d| d.insert_temp(key, !open));
                 }
+                targets.push((r.rect, h.clone(), Some(loc.clone())));
+                folder_menu(&r, &h, Some(&loc), &mut cmd);
                 if !open {
                     continue;
                 }
@@ -805,7 +974,53 @@ impl App {
                 }
             }
         }
+        // devices dragged onto a folder take its = (and + for a location folder); an
+        // assignment folder keeps their location (guide p. 2270)
+        if let Some(ids) = self.dev_drag.clone() {
+            let over = ui.ctx().pointer_latest_pos().and_then(|p| targets.iter().find(|t| t.0.contains(p)).cloned());
+            let blue = Color32::from_rgb(0, 120, 215);
+            if let Some((r, _, _)) = &over {
+                ui.painter().rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, blue), StrokeKind::Inside);
+            }
+            let what = match &over {
+                Some((_, h, Some(l))) if l.is_empty() => format!("into {}", if h.is_empty() { "Unassigned".into() } else { format!("={h}") }),
+                Some((_, h, Some(l))) if h.is_empty() => format!("into +{l}"),
+                Some((_, h, Some(l))) => format!("into ={h} +{l}"),
+                Some((_, h, None)) if h.is_empty() => "into Unassigned".into(),
+                Some((_, h, None)) => format!("into ={h}"),
+                None => "(release over a folder)".into(),
+            };
+            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("dev_drag_tip"), egui::PopupAnchor::Pointer).show(|ui| {
+                ui.label(format!("Move {} device(s) {what}", ids.len()));
+            });
+            if ui.input(|i| i.pointer.any_released()) {
+                self.dev_drag = None;
+                if let Some((_, h, l)) = over {
+                    self.move_devices(&ids, &h, l.as_deref());
+                }
+            }
+        }
         self.apply_dev_cmd(cmd);
+    }
+
+    /// Give devices a new = (and + when `loc` is given, else they keep theirs), renamed where
+    /// their name is taken there.
+    pub(crate) fn move_devices(&mut self, ids: &[Id], hla: &str, loc: Option<&str>) {
+        self.checkpoint();
+        let mut n = 0;
+        for id in ids {
+            let Some(d) = self.project.devices.get(id) else { continue };
+            let l = loc.map(str::to_string).unwrap_or_else(|| d.loc.clone());
+            if d.hla != hla || d.loc != l {
+                self.project.assign_area(*id, hla, &l);
+                n += 1;
+            }
+        }
+        let place = match loc {
+            Some(l) if !l.is_empty() => format!("={hla} +{l}"),
+            _ => format!("={hla}"),
+        };
+        self.log(format!("I - {n} device(s) moved to {place}"));
     }
 
     /// Panel – Placed / Panel – Not Placed: devices by whether they have a view in the cabinet
@@ -863,7 +1078,7 @@ impl App {
         let Some(comp) = self.project.device_comp(dev) else { return };
         let gates: Vec<GateInst> = self.project.device_gates(id).into_iter().cloned().collect();
         let (key, open) = open_state(ui, &format!("dev{id}"));
-        let sel_here = self.tree_pick == Some(TreePick::Device(id));
+        let sel_here = self.tree_pick == Some(TreePick::Device(id)) || self.dev_sel.contains(&id);
         let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here).on_hover_text(format!("{}  {}", comp.part_number, comp.description));
         // as in the original: the +/- box or a double-click opens/closes the device, a click on
         // the name selects it (the Preview window shows its symbol)
@@ -871,7 +1086,11 @@ impl App {
         if r.double_clicked() || (r.clicked() && exp_hit) {
             ui.data_mut(|d| d.insert_temp(key, !open));
         } else if r.clicked() {
-            *cmd = Some(DevCmd::Pick(TreePick::Device(id)));
+            // Ctrl+click adds devices to a selection that moves or opens together
+            *cmd = Some(if click_mods(ui).command { DevCmd::ToggleDev(id) } else { DevCmd::Pick(TreePick::Device(id)) });
+        }
+        if r.drag_started() {
+            *cmd = Some(DevCmd::DragDevs(id));
         }
         self.device_menu(&r, id, &gates, cmd);
         if !open {
@@ -904,7 +1123,8 @@ impl App {
                 None => DevCmd::Place(g.id),
             });
         } else if r.clicked() {
-            let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+            let m = click_mods(ui);
+            let (ctrl, shift) = (m.command, m.shift);
             if exp_hit {
                 ui.data_mut(|d| d.insert_temp(key, !open));
             } else if ctrl || shift {
@@ -954,6 +1174,155 @@ impl App {
                     .unwrap_or_default();
                 row(ui, ind + 16.0, None, Icon::Pin, &self.project.pin_name(dev, *pin), "", &sig, false);
             }
+        }
+    }
+
+    /// Sheets dropped in the Sheets tree. In front of a sheet: they move there and join that
+    /// sheet's folder. On a folder: they take its = (and + for a location folder; an
+    /// assignment folder keeps their location, guide p. 2270) and go after its last sheet. The
+    /// devices on them go along (`set_sheet_area`).
+    pub(crate) fn drop_sheets(&mut self, ids: Vec<Id>, t: SheetDrop, areas: &std::collections::HashMap<String, (String, Option<String>)>) {
+        if ids.is_empty() || matches!(t, SheetDrop::Sheet(s) if ids.contains(&s)) {
+            return;
+        }
+        self.checkpoint();
+        let mut moved_devs = 0;
+        let mut area = |p: &mut Project, h: &str, l: Option<&str>| {
+            for id in &ids {
+                let keep = p.sheet(*id).map(|s| s.loc.clone()).unwrap_or_default();
+                moved_devs += p.set_sheet_area(*id, h, l.unwrap_or(&keep));
+            }
+        };
+        let place = match &t {
+            SheetDrop::Sheet(target) => {
+                let (h, l) = self.project.sheet(*target).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+                area(&mut self.project, &h, Some(&l));
+                self.project.move_sheets(&ids, Some(*target));
+                format!("in front of sheet {}", self.project.sheet(*target).map(|s| s.name.clone()).unwrap_or_default())
+            }
+            SheetDrop::Folder(k) => {
+                let Some((h, l)) = areas.get(k).cloned() else {
+                    self.undo.pop();
+                    return;
+                };
+                area(&mut self.project, &h, l.as_deref());
+                // after the folder's last other sheet
+                let last = self.project.sheets.iter().rposition(|s| !ids.contains(&s.id) && s.hla == h && l.as_ref().map(|l| &s.loc == l).unwrap_or(true));
+                let before = last.and_then(|i| self.project.sheets[i + 1..].iter().find(|s| !ids.contains(&s.id)).map(|s| s.id));
+                self.project.move_sheets(&ids, before);
+                match l {
+                    Some(l) if h.is_empty() => format!("into +{l}"),
+                    Some(l) if !l.is_empty() => format!("into ={h} +{l}"),
+                    _ => format!("into ={h}"),
+                }
+            }
+            SheetDrop::Project => {
+                area(&mut self.project, "", Some(""));
+                self.project.move_sheets(&ids, None);
+                "to the end".into()
+            }
+        };
+        self.sheet_sel = ids.iter().copied().collect();
+        self.log(format!("I - {} sheet(s) moved {place}; {moved_devs} device(s) moved along", ids.len()));
+    }
+
+    /// Properties of a =/+ folder in the Devices tree: a new = (and + for a location folder)
+    /// for every device in it (guide p. 112).
+    pub(crate) fn folder_props_dialog(&mut self, ctx: &egui::Context) {
+        let Some((h0, l0, mut h, mut l)) = self.folder_edit.clone() else { return };
+        let devs: Vec<Id> = self
+            .project
+            .devices
+            .values()
+            .filter(|d| d.hla == h0 && l0.as_ref().map(|l0| &d.loc == l0).unwrap_or(true))
+            .filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false))
+            .map(|d| d.id)
+            .collect();
+        let mut open = true;
+        let mut answer = None;
+        let title = match &l0 {
+            Some(l) if !l.is_empty() => format!("Folder ={h0} +{l}"),
+            _ if h0.is_empty() => "Folder Unassigned".to_string(),
+            _ => format!("Folder ={h0}"),
+        };
+        crate::dialog::Dialog::new(title).open(&mut open).show(ctx, |ui| {
+            ui.label(format!("{} device(s) in this folder", devs.len()));
+            ui.add_space(4.0);
+            egui::Grid::new("folderp").num_columns(2).show(ui, |ui| {
+                ui.label("Higher level assignment (=)");
+                ui.text_edit_singleline(&mut h);
+                ui.end_row();
+                if l0.is_some() {
+                    ui.label("Location (+)");
+                    ui.text_edit_singleline(&mut l);
+                    ui.end_row();
+                }
+            });
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
+        if let Some(e) = self.folder_edit.as_mut() {
+            e.2 = h.clone();
+            e.3 = l.clone();
+        }
+        match answer {
+            Some(0) => {
+                self.folder_edit = None;
+                self.move_devices(&devs, &h, l0.as_ref().map(|_| l.as_str()));
+            }
+            Some(_) => self.folder_edit = None,
+            None if !open => self.folder_edit = None,
+            None => {}
+        }
+    }
+
+    /// The Sheet Renumber dialog (guide p. 3406): start number, current and new names.
+    pub(crate) fn renumber_dialog(&mut self, ctx: &egui::Context) {
+        let Some((ids, mut start)) = self.renumber.clone() else { return };
+        let mut open = true;
+        let mut answer = None;
+        let plan = self.project.renumber_plan(&ids, start);
+        crate::dialog::Dialog::new("Sheet Renumber").open(&mut open).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Start sheet name");
+                ui.add(egui::DragValue::new(&mut start).range(0..=99999));
+            });
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                egui::Grid::new("renum").striped(true).num_columns(2).min_col_width(140.0).show(ui, |ui| {
+                    ui.strong("Current sheet name");
+                    ui.strong("New sheet name");
+                    ui.end_row();
+                    match &plan {
+                        Ok(rows) => {
+                            for (_, old, new) in rows {
+                                ui.label(old);
+                                ui.label(new);
+                                ui.end_row();
+                            }
+                        }
+                        Err(e) => {
+                            ui.colored_label(Color32::from_rgb(200, 0, 0), e);
+                            ui.end_row();
+                        }
+                    }
+                });
+            });
+            answer = crate::dialog::buttons(ui, &[("OK", plan.is_ok()), ("Cancel", true)]);
+        });
+        if let Some((_, s)) = self.renumber.as_mut() {
+            *s = start;
+        }
+        match answer {
+            Some(0) => {
+                self.checkpoint();
+                if let Ok(n) = self.project.renumber_sheets(&ids, start) {
+                    self.log(format!("I - {n} sheets renumbered from {start}"));
+                }
+                self.renumber = None;
+            }
+            Some(_) => self.renumber = None,
+            None if !open => self.renumber = None,
+            None => {}
         }
     }
 
@@ -1186,7 +1555,24 @@ impl App {
                     self.highlight_selected_signal();
                 }
             }
+            DevCmd::ToggleDev(id) => {
+                if !self.dev_sel.remove(&id) {
+                    self.dev_sel.insert(id);
+                }
+            }
+            DevCmd::DragDevs(id) => {
+                let ids: Vec<Id> = if self.dev_sel.contains(&id) { self.dev_sel.iter().copied().collect() } else { vec![id] };
+                self.dev_drag = Some(ids);
+            }
+            DevCmd::FolderProps(h, l) => {
+                let new_l = l.clone().unwrap_or_default();
+                self.folder_edit = Some((h.clone(), l, h, new_l));
+            }
             DevCmd::Pick(p) => {
+                self.dev_sel = match p {
+                    TreePick::Device(d) => [d].into_iter().collect(),
+                    _ => Default::default(),
+                };
                 self.tree_pick = Some(p);
                 self.lib_sel = None;
                 self.dev_tree_sel = match p {

@@ -820,6 +820,108 @@ impl Project {
     }
 
     /// Devices with a symbol on a sheet and not inside any field of it.
+    /// Give a sheet a new assignment (=) and location (+). As in the reference with "Use HLA and
+    /// location of sheet/field" and "Rename devices when changing the designations for
+    /// sheet/field" (both on, P4), the devices drawn on the sheet outside fields that carried
+    /// the sheet's old designation go with it, renamed where their name is taken. Returns how
+    /// many devices moved.
+    pub fn set_sheet_area(&mut self, sheet: Id, hla: &str, loc: &str) -> usize {
+        let Some(s) = self.sheet(sheet) else { return 0 };
+        let (old_h, old_l) = (s.hla.clone(), s.loc.clone());
+        if old_h == hla && old_l == loc {
+            return 0;
+        }
+        let devs: Vec<Id> = self
+            .devices_on_sheet_outside_fields(sheet)
+            .into_iter()
+            .filter(|d| self.devices.get(d).map(|d| d.hla == old_h && d.loc == old_l).unwrap_or(false))
+            .collect();
+        if let Some(s) = self.sheets.iter_mut().find(|s| s.id == sheet) {
+            s.hla = hla.to_string();
+            s.loc = loc.to_string();
+        }
+        for d in &devs {
+            self.assign_area(*d, hla, loc);
+        }
+        self.touch();
+        devs.len()
+    }
+
+    /// Move `ids` (kept in their project order) in front of the sheet `before`, or to the end.
+    pub fn move_sheets(&mut self, ids: &[Id], before: Option<Id>) {
+        if before.map(|b| ids.contains(&b)).unwrap_or(false) {
+            return;
+        }
+        let moving: Vec<Sheet> = self.sheets.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
+        if moving.is_empty() {
+            return;
+        }
+        self.sheets.retain(|s| !ids.contains(&s.id));
+        let at = before.and_then(|b| self.sheets.iter().position(|s| s.id == b)).unwrap_or(self.sheets.len());
+        for (k, s) in moving.into_iter().enumerate() {
+            self.sheets.insert(at + k, s);
+        }
+        self.touch();
+    }
+
+    /// New names for renumbering `ids` from `start` in project order (Sheet Renumber, guide
+    /// p. 3406): (sheet, current name, new name). An error names a new name another sheet uses.
+    pub fn renumber_plan(&self, ids: &[Id], start: u32) -> Result<Vec<(Id, String, String)>, String> {
+        let mut out = vec![];
+        let mut n = start;
+        for s in self.sheets.iter().filter(|s| ids.contains(&s.id)) {
+            out.push((s.id, s.name.clone(), n.to_string()));
+            n += 1;
+        }
+        for (_, _, new) in &out {
+            if let Some(o) = self.sheets.iter().find(|s| !ids.contains(&s.id) && &s.name == new) {
+                return Err(format!("sheet name {} is already used by another sheet ({})", new, o.title));
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn renumber_sheets(&mut self, ids: &[Id], start: u32) -> Result<usize, String> {
+        let plan = self.renumber_plan(ids, start)?;
+        for (id, _, new) in &plan {
+            if let Some(s) = self.sheets.iter_mut().find(|s| s.id == *id) {
+                s.name = new.clone();
+            }
+        }
+        self.touch();
+        Ok(plan.len())
+    }
+
+    /// The smallest numeric name among `ids`, the Renumber dialog's default start.
+    pub fn renumber_start(&self, ids: &[Id]) -> u32 {
+        self.sheets.iter().filter(|s| ids.contains(&s.id)).filter_map(|s| s.name.parse::<u32>().ok()).min().unwrap_or(1)
+    }
+
+    /// Sort `ids` by name (numbers as numbers) within the places they take in the project
+    /// (Sort, guide p. 345).
+    pub fn sort_sheets(&mut self, ids: &[Id]) {
+        let slots: Vec<usize> = self.sheets.iter().enumerate().filter(|(_, s)| ids.contains(&s.id)).map(|(i, _)| i).collect();
+        let mut sorted: Vec<Sheet> = slots.iter().map(|&i| self.sheets[i].clone()).collect();
+        let key = |n: &str| {
+            let digits: String = n.chars().take_while(|c| c.is_ascii_digit()).collect();
+            (digits.is_empty(), digits.parse::<u64>().unwrap_or(0), n.to_string())
+        };
+        sorted.sort_by_key(|s| key(&s.name));
+        for (slot, s) in slots.into_iter().zip(sorted) {
+            self.sheets[slot] = s;
+        }
+        self.touch();
+    }
+
+    /// The designation as drawn at `at` on `sheet`: the assignment and location are left out
+    /// where they are those of the sheet or field the symbol sits in ("Shorten HLA/location
+    /// against sheet/field", P4; G44). The full designation stays in lists and the project.
+    pub fn designation_at(&self, dev: &Device, sheet: Id, at: [f32; 2]) -> String {
+        let (h, l) = self.area_at(sheet, at);
+        let short = Device { hla: if dev.hla == h { String::new() } else { dev.hla.clone() }, loc: if dev.loc == l { String::new() } else { dev.loc.clone() }, ..dev.clone() };
+        self.designation(&short)
+    }
+
     pub fn devices_on_sheet_outside_fields(&self, sheet: Id) -> Vec<Id> {
         let mut v: Vec<Id> = self
             .gates

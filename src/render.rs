@@ -635,7 +635,10 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             pos = [pos[0] + m[0], pos[1] + m[1]];
         }
         let s: String = match t.ttype {
-            TextType::DeviceTag => p.designation(dev),
+            TextType::DeviceTag => match g.sheet {
+                Some(s) => p.designation_at(dev, s, at),
+                None => p.designation(dev),
+            },
             TextType::ComponentCode => comp.part_number.clone(),
             TextType::Function => dev.function.clone(),
             TextType::Fixed => t.text.clone(),

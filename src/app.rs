@@ -94,6 +94,10 @@ pub(crate) struct SheetDraft {
     pub issue: (bool, String),
     pub date: (bool, String),
     pub drawn_by: (bool, String),
+    /// the selected sheets have different document types (none ticked until one is chosen)
+    pub cover_mixed: bool,
+    /// fields whose value differs between the sheets: title, =, +, issue, date, drawn by
+    pub mixed: [bool; 6],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -212,6 +216,12 @@ pub struct App {
     pub(crate) last_title: String,
     pub(crate) focus_canvas: bool,
     pub(crate) sheet_sel: std::collections::BTreeSet<Id>,
+    /// Last sheet clicked without Shift: the start of a Shift+click range.
+    pub(crate) sheet_anchor: Option<Id>,
+    /// Sheets being dragged in the Sheets tree.
+    pub(crate) sheet_drag: Option<Vec<Id>>,
+    /// Open Sheet Renumber dialog: the sheets and the start number.
+    pub(crate) renumber: Option<(Vec<Id>, u32)>,
     pub(crate) sheet_draft: SheetDraft,
     /// Space while drawing a connection: route vertical first instead of horizontal first
     pub(crate) wire_vfirst: bool,
@@ -257,6 +267,12 @@ pub struct App {
     pub(crate) new_sheet: Option<NewSheetDraft>,
     /// symbols marked in the device tree (Ctrl/Shift+click) for "Place One-by-One"
     pub(crate) dev_tree_sel: Vec<Id>,
+    /// Devices selected in the Devices tree (Ctrl+click adds).
+    pub(crate) dev_sel: std::collections::BTreeSet<Id>,
+    /// Devices being dragged in the Devices tree.
+    pub(crate) dev_drag: Option<Vec<Id>>,
+    /// Folder Properties dialog: old =, old + (None for an = folder), new =, new +.
+    pub(crate) folder_edit: Option<(String, Option<String>, String, String)>,
     /// last item clicked in the Sheets/Devices tree, shown in the Preview window
     pub(crate) tree_pick: Option<TreePick>,
     /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
@@ -264,6 +280,11 @@ pub struct App {
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
+    /// Device Table rows ticked for a batch change, and the = / + to give them.
+    pub(crate) devtable_sel: std::collections::BTreeSet<Id>,
+    pub(crate) devtable_batch: (String, String),
+    /// Device Table preselected from sheets chosen in the Sheets tree (None: all devices).
+    pub(crate) devtable_sheets: Option<Vec<Id>>,
 }
 
 /// Insert New Sheet dialog fields.
@@ -369,6 +390,9 @@ impl App {
             last_title: String::new(),
             focus_canvas: false,
             sheet_sel: Default::default(),
+            sheet_anchor: None,
+            sheet_drag: None,
+            renumber: None,
             sheet_draft: SheetDraft::default(),
             wire_vfirst: false,
             extra_sel: vec![],
@@ -404,11 +428,17 @@ impl App {
             devtable_filter: Default::default(),
             new_sheet: None,
             dev_tree_sel: vec![],
+            dev_sel: Default::default(),
+            dev_drag: None,
+            folder_edit: None,
             tree_pick: None,
             props_base: None,
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
+            devtable_sel: Default::default(),
+            devtable_batch: Default::default(),
+            devtable_sheets: None,
         }
     }
 
@@ -994,19 +1024,81 @@ impl App {
         if self.sheet_sel.is_empty() {
             self.sheet_sel.insert(self.cur_sheet);
         }
-        let first = self.sheet_sel.iter().next().and_then(|id| self.project.sheet(*id)).cloned();
-        if let Some(s) = first {
-            self.sheet_draft = SheetDraft {
-                title: (false, s.title),
-                cover: (false, s.doc_type == DocType::Cover),
-                hla: (false, s.hla),
-                loc: (false, s.loc),
-                issue: (false, s.issue),
-                date: (false, s.date),
-                drawn_by: (false, s.drawn_by),
-            };
-        }
+        let sel: Vec<Sheet> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).cloned().collect();
+        // a value all selected sheets share is shown; one that differs is left blank
+        let common = |f: &dyn Fn(&Sheet) -> String| -> (bool, String) {
+            let v = sel.first().map(f).unwrap_or_default();
+            (false, if sel.iter().all(|s| f(s) == v) { v } else { String::new() })
+        };
+        let covers: Vec<bool> = sel.iter().map(|s| s.doc_type == DocType::Cover).collect();
+        self.sheet_draft = SheetDraft {
+            title: common(&|s| s.title.clone()),
+            cover: (false, covers.first().copied().unwrap_or(false)),
+            hla: common(&|s| s.hla.clone()),
+            loc: common(&|s| s.loc.clone()),
+            issue: common(&|s| s.issue.clone()),
+            date: common(&|s| s.date.clone()),
+            drawn_by: common(&|s| s.drawn_by.clone()),
+            cover_mixed: covers.iter().any(|c| *c != covers[0]),
+            mixed: {
+                let fs: [&dyn Fn(&Sheet) -> String; 6] = [&|s| s.title.clone(), &|s| s.hla.clone(), &|s| s.loc.clone(), &|s| s.issue.clone(), &|s| s.date.clone(), &|s| s.drawn_by.clone()];
+                fs.map(|f| sel.iter().any(|s| f(s) != sel.first().map(f).unwrap_or_default()))
+            },
+        };
+        self.checkpoint();
         self.props = Some(Props::Sheets);
+    }
+
+    /// OK / Apply in Sheet Properties: a new = / + of a sheet takes its devices along
+    /// (`set_sheet_area`); for several sheets the typed fields go to every one of them.
+    pub(crate) fn sheet_area_follow(&mut self, pr: Props) {
+        match pr {
+            Props::Sheet(id) => {
+                let old = self.props_base.as_ref().and_then(|(_, b)| b.sheet(id)).map(|s| (s.hla.clone(), s.loc.clone()));
+                let new = self.project.sheet(id).map(|s| (s.hla.clone(), s.loc.clone()));
+                if let (Some(old), Some(new)) = (old, new) {
+                    if old != new {
+                        if let Some(s) = self.project.sheets.iter_mut().find(|s| s.id == id) {
+                            s.hla = old.0;
+                            s.loc = old.1;
+                        }
+                        let n = self.project.set_sheet_area(id, &new.0, &new.1);
+                        self.log(format!("I - Sheet now ={} +{}; {n} device(s) on it moved along", new.0, new.1));
+                    }
+                }
+            }
+            Props::Sheets => {
+                let d = self.sheet_draft.clone();
+                let ids: Vec<Id> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect();
+                let mut moved = 0;
+                for id in &ids {
+                    let Some(s) = self.project.sheet(*id).cloned() else { continue };
+                    let h = if d.hla.0 { d.hla.1.clone() } else { s.hla.clone() };
+                    let l = if d.loc.0 { d.loc.1.clone() } else { s.loc.clone() };
+                    moved += self.project.set_sheet_area(*id, &h, &l);
+                    if let Some(s) = self.project.sheets.iter_mut().find(|s| s.id == *id) {
+                        if d.title.0 {
+                            s.title = d.title.1.clone();
+                        }
+                        if d.issue.0 {
+                            s.issue = d.issue.1.clone();
+                        }
+                        if d.date.0 {
+                            s.date = d.date.1.clone();
+                        }
+                        if d.drawn_by.0 {
+                            s.drawn_by = d.drawn_by.1.clone();
+                        }
+                        if d.cover.0 {
+                            s.doc_type = if d.cover.1 { DocType::Cover } else { DocType::Schematic };
+                        }
+                    }
+                }
+                self.project.touch();
+                self.log(format!("I - Properties applied to {} sheets; {moved} device(s) moved along", ids.len()));
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn goto_sheet(&mut self, id: Id) {
@@ -1401,6 +1493,8 @@ impl eframe::App for App {
 
         self.dialogs(&ctx);
         self.file_guard(&ctx);
+        self.renumber_dialog(&ctx);
+        self.folder_props_dialog(&ctx);
 
         // --screenshot: draw ~120 frames, save the window picture, exit
         if let Some(shot) = self.shot.as_mut() {

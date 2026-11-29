@@ -34,10 +34,16 @@ impl App {
                 changed = self.props_ui(ui, pr);
                 // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
                 match crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]) {
-                    Some(0) => self.props = None,
+                    Some(0) => {
+                        self.sheet_area_follow(pr);
+                        self.props = None;
+                    }
                     Some(1) => cancel = true,
                     // Apply: keep what is there now as the state Cancel returns to
-                    Some(2) => self.props_base = Some((pr, self.project.clone())),
+                    Some(2) => {
+                        self.sheet_area_follow(pr);
+                        self.props_base = Some((pr, self.project.clone()));
+                    }
                     _ => {}
                 }
             });
@@ -194,103 +200,54 @@ impl App {
                     });
                 }
                 ui.separator();
-                let devs = self.project.devices_on_sheet_outside_fields(id);
-                ui.horizontal(|ui| {
-                    if ui.button(format!("Give the {} devices on this sheet (outside fields) its = and +", devs.len())).clicked() {
-                        if let Some(s) = self.project.sheet(id).cloned() {
-                            self.checkpoint();
-                            for d in &devs {
-                                self.project.assign_area(*d, &s.hla, &s.loc);
-                            }
-                            self.messages.push(format!("I - {} devices now ={} +{}", devs.len(), s.hla, s.loc));
-                            changed = true;
-                        }
-                    }
-                    if ui.button("Edit Plot Frame…").clicked() {
-                        self.show_frame_editor = true;
-                    }
-                });
-                let idx = self.project.sheet_index(id);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(idx > 0 && idx != usize::MAX, egui::Button::new("Move up")).clicked() {
-                        self.project.sheets.swap(idx, idx - 1);
-                        changed = true;
-                    }
-                    if ui.add_enabled(idx + 1 < self.project.sheets.len(), egui::Button::new("Move down")).clicked() {
-                        self.project.sheets.swap(idx, idx + 1);
-                        changed = true;
-                    }
-                });
+                ui.label(egui::RichText::new("On OK / Apply, devices drawn on this sheet with its old = and + take the new ones.").weak());
+                if ui.button("Edit Plot Frame…").clicked() {
+                    self.show_frame_editor = true;
+                }
             }
             Props::Sheets => {
-                let names: Vec<String> = self.sheet_sel.iter().filter_map(|id| self.project.sheet(*id)).map(|s| s.name.clone()).collect();
-                ui.label(format!("{} sheets selected: {}", names.len(), names.join(", ")));
-                ui.label("Tick a field to set it on every selected sheet; unticked fields stay as they are.");
-                ui.separator();
+                // the Sheet Properties dialog for several sheets at once: a value the sheets
+                // share is shown, one that differs is left blank; whatever is typed goes to
+                // every selected sheet on OK / Apply (guide p. 781)
+                let names: Vec<String> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.name.clone()).collect();
+                ui.label(format!("{} sheets: {}", names.len(), names.join(", ")));
+                ui.add_space(4.0);
                 let d = &mut self.sheet_draft;
-                egui::Grid::new("msheet").num_columns(3).show(ui, |ui| {
-                    for (label, f) in [
+                let mixed = d.mixed;
+                egui::Grid::new("msheet").num_columns(2).show(ui, |ui| {
+                    for (k, (label, f)) in [
                         ("Title", &mut d.title),
                         ("Higher level assignment (=)", &mut d.hla),
                         ("Location (+)", &mut d.loc),
                         ("Issue", &mut d.issue),
                         ("Date", &mut d.date),
                         ("Drawn by", &mut d.drawn_by),
-                    ] {
-                        ui.checkbox(&mut f.0, "");
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         ui.label(label);
-                        if ui.text_edit_singleline(&mut f.1).changed() {
+                        let hint = if mixed[k] && !f.0 { "<different>" } else { "" };
+                        let r = ui.add(egui::TextEdit::singleline(&mut f.1).hint_text(hint));
+                        if r.changed() {
                             f.0 = true;
                         }
                         ui.end_row();
                     }
-                    ui.checkbox(&mut d.cover.0, "");
                     ui.label("Document type");
                     ui.horizontal(|ui| {
-                        if ui.radio(!d.cover.1, "Schematic").clicked() {
+                        let known = d.cover.0 || !d.cover_mixed;
+                        if ui.radio(known && !d.cover.1, "Schematic").clicked() {
                             d.cover = (true, false);
                         }
-                        if ui.radio(d.cover.1, "Cover").clicked() {
+                        if ui.radio(known && d.cover.1, "Cover").clicked() {
                             d.cover = (true, true);
                         }
                     });
                     ui.end_row();
                 });
                 ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(format!("Apply to {} sheets", names.len())).clicked() {
-                        let d = self.sheet_draft.clone();
-                        self.checkpoint();
-                        for s in self.project.sheets.iter_mut().filter(|s| self.sheet_sel.contains(&s.id)) {
-                            if d.title.0 {
-                                s.title = d.title.1.clone();
-                            }
-                            if d.hla.0 {
-                                s.hla = d.hla.1.clone();
-                            }
-                            if d.loc.0 {
-                                s.loc = d.loc.1.clone();
-                            }
-                            if d.issue.0 {
-                                s.issue = d.issue.1.clone();
-                            }
-                            if d.date.0 {
-                                s.date = d.date.1.clone();
-                            }
-                            if d.drawn_by.0 {
-                                s.drawn_by = d.drawn_by.1.clone();
-                            }
-                            if d.cover.0 {
-                                s.doc_type = if d.cover.1 { DocType::Cover } else { DocType::Schematic };
-                            }
-                        }
-                        changed = true;
-                        self.messages.push(format!("I - Properties applied to {} sheets", names.len()));
-                    }
-                    if ui.button("Select all sheets").clicked() {
-                        self.sheet_sel = self.project.sheets.iter().map(|s| s.id).collect();
-                    }
-                });
+                ui.label(egui::RichText::new("Devices drawn on these sheets with a sheet's old = and + take the new ones.").weak());
             }
             Props::Field(id) => {
                 let Some(f) = self.project.fields.get(&id).cloned() else { return false };
