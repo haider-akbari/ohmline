@@ -447,7 +447,7 @@ impl App {
                         ui.end_row();
                         ui.label("");
                         for f in self.devtable_filter.iter_mut() {
-                            ui.add(egui::TextEdit::singleline(f).hint_text("<All>").desired_width(120.0));
+                            ui.add_sized([110.0, 18.0], egui::TextEdit::singleline(f).hint_text("<All>"));
                         }
                         ui.label("");
                         ui.end_row();
@@ -483,7 +483,7 @@ impl App {
                                     continue;
                                 }
                                 let mut s = v.clone();
-                                if ui.add(egui::TextEdit::singleline(&mut s).desired_width(120.0)).changed() {
+                                if ui.add_sized([110.0, 18.0], egui::TextEdit::singleline(&mut s)).changed() {
                                     edit = Some((d.id, col, s));
                                 }
                             }

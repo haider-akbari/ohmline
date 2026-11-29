@@ -1039,7 +1039,7 @@ mod tests {
     }
 
     #[test]
-    fn g50_sheets_reorder_renumber_and_sort() {
+    fn g50_g52_sheets_reorder_renumber_and_sort() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
         let id = |p: &Project, n: &str| p.sheets.iter().find(|s| s.name == n).unwrap().id;

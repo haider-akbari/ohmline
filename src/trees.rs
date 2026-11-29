@@ -1017,7 +1017,9 @@ impl App {
             }
         }
         let place = match loc {
-            Some(l) if !l.is_empty() => format!("={hla} +{l}"),
+            Some(l) if !l.is_empty() && !hla.is_empty() => format!("={hla} +{l}"),
+            Some(l) if !l.is_empty() => format!("+{l}"),
+            _ if hla.is_empty() => "Unassigned".to_string(),
             _ => format!("={hla}"),
         };
         self.log(format!("I - {n} device(s) moved to {place}"));
