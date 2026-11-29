@@ -253,6 +253,14 @@ pub struct Settings {
     pub sep_loc: String,
     pub sep_dev: String,
     pub sep_pin: String,
+    /// Deleting a symbol that sits in a connection joins the two wire ends again when both
+    /// carry the same wire data (reference "Reconnect after deleting symbols", on there; G32).
+    #[serde(default = "default_true")]
+    pub reconnect_after_delete: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -267,6 +275,7 @@ impl Default for Settings {
             sep_loc: "+".into(),
             sep_dev: "-".into(),
             sep_pin: ":".into(),
+            reconnect_after_delete: true,
         }
     }
 }
@@ -1194,6 +1203,108 @@ impl Project {
         }
         self.remove_zero_wires();
         self.touch();
+    }
+
+    /// The wires that go with a copy of `gates` on `sheet` (G30): every segment lying inside
+    /// the box `lo`–`hi` around the symbols, plus every connection that joins only these
+    /// symbols, wherever it runs. Lines leading out to other symbols stay behind.
+    pub fn wires_for_copy(&self, sheet: Id, gates: &[Id], lo: [f32; 2], hi: [f32; 2]) -> Vec<Id> {
+        let d = crate::engine::compute(self);
+        let inside = |n: &Id| self.nodes.get(n).map(|n| n.x >= lo[0] - 0.01 && n.x <= hi[0] + 0.01 && n.y >= lo[1] - 0.01 && n.y <= hi[1] + 0.01).unwrap_or(false);
+        let mut out: Vec<Id> = self.wires.values().filter(|w| w.sheet == sheet && inside(&w.a) && inside(&w.b)).map(|w| w.id).collect();
+        for wn in &d.wirenets {
+            let own = wn.pins.len() >= 2 && wn.pins.iter().all(|&i| gates.contains(&d.pins[i].gate));
+            if own {
+                out.extend(wn.wires.iter().filter(|w| self.wires.get(w).map(|w| w.sheet == sheet).unwrap_or(false)));
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Take a symbol off its sheet. With `reconnect`, a symbol sitting in a connection leaves
+    /// no gap (G32): two of its connection points on one line, each with a single wire
+    /// leading away from the other, are joined by a new wire when both wires carry the same
+    /// colour and cross-section. Returns how many gaps were closed.
+    pub fn unplace_gate(&mut self, gid: Id, reconnect: bool) -> usize {
+        let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else { return 0 };
+        let pins: Vec<[f32; 2]> = crate::engine::pin_points(self).into_iter().filter(|pp| pp.gate == gid).map(|pp| pp.pos).collect();
+        // other symbols' connection points: a pin shared with another symbol is not a free end
+        let others: std::collections::HashSet<(Id, i64, i64)> = crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|pp| pp.gate != gid && pp.sheet == sheet)
+            .map(|pp| pin_key(sheet, pp.pos))
+            .collect();
+        if let Some(g) = self.gates.get_mut(&gid) {
+            g.sheet = None;
+        }
+        self.touch();
+        if !reconnect {
+            return 0;
+        }
+        // each connection point with exactly one wire: (pin position, node, its wire, far end)
+        let mut ends: Vec<([f32; 2], Id, Wire, [f32; 2])> = vec![];
+        for p in &pins {
+            if others.contains(&pin_key(sheet, *p)) {
+                continue;
+            }
+            let Some(n) = self.node_at(sheet, *p) else { continue };
+            let ws: Vec<&Wire> = self.wires.values().filter(|w| w.a == n || w.b == n).collect();
+            if ws.len() != 1 {
+                continue;
+            }
+            let w = ws[0].clone();
+            let far = self.nodes.get(if w.a == n { &w.b } else { &w.a }).map(|f| [f.x, f.y]);
+            if let Some(far) = far {
+                ends.push((*p, n, w, far));
+            }
+        }
+        let eps = 0.01;
+        let mut used = vec![false; ends.len()];
+        let mut closed = 0;
+        for i in 0..ends.len() {
+            if used[i] {
+                continue;
+            }
+            // nearest partner on the same line whose wire leads the other way
+            let mut best: Option<(usize, f32)> = None;
+            for j in 0..ends.len() {
+                if i == j || used[j] {
+                    continue;
+                }
+                let (pa, pb) = (ends[i].0, ends[j].0);
+                let vertical = (pa[0] - pb[0]).abs() < eps;
+                let horizontal = (pa[1] - pb[1]).abs() < eps;
+                if !vertical && !horizontal {
+                    continue;
+                }
+                let k = if vertical { 1 } else { 0 };
+                let dir = (pb[k] - pa[k]).signum();
+                // each wire must run away from the partner
+                let away_a = (ends[i].3[k] - pa[k]) * dir < -eps && (ends[i].3[1 - k] - pa[1 - k]).abs() < eps;
+                let away_b = (ends[j].3[k] - pb[k]) * -dir < -eps && (ends[j].3[1 - k] - pb[1 - k]).abs() < eps;
+                let same_data = ends[i].2.color == ends[j].2.color && ends[i].2.section == ends[j].2.section;
+                if away_a && away_b && same_data {
+                    let d = dist2(pa, pb);
+                    if best.map(|b| d < b.1).unwrap_or(true) {
+                        best = Some((j, d));
+                    }
+                }
+            }
+            if let Some((j, _)) = best {
+                used[i] = true;
+                used[j] = true;
+                let w = ends[i].2.clone();
+                let id = self.alloc();
+                self.wires.insert(id, Wire { id, sheet, a: ends[i].1, b: ends[j].1, ..w });
+                closed += 1;
+            }
+        }
+        if closed > 0 {
+            self.touch();
+        }
+        closed
     }
 
     /// Connect a placed symbol to wires its connection points land on: a wire passing

@@ -462,8 +462,29 @@ impl App {
         }
         let n = items.len();
         self.clipboard = items;
+        // the wires joining the copied symbols go along (G30)
+        let gate_ids = self.selected_gates();
+        let mut lo = [f32::MAX; 2];
+        let mut hi = [f32::MIN; 2];
+        for gid in &gate_ids {
+            if let Some((l, h)) = self.project.gates.get(gid).and_then(|g| self.gate_bbox(g)) {
+                lo = [lo[0].min(l[0]), lo[1].min(l[1])];
+                hi = [hi[0].max(h[0]), hi[1].max(h[1])];
+            }
+        }
+        let wires = self.project.wires_for_copy(self.cur_sheet, &gate_ids, lo, hi);
+        self.clip_wire_ids = wires.clone();
+        self.clip_wires = wires
+            .iter()
+            .filter_map(|w| self.project.wires.get(w))
+            .filter_map(|w| {
+                let (a, b) = (self.project.nodes.get(&w.a)?, self.project.nodes.get(&w.b)?);
+                Some(crate::app::ClipWire { a: [a.x - g0.x, a.y - g0.y], b: [b.x - g0.x, b.y - g0.y], color: w.color.clone(), section: w.section.clone() })
+            })
+            .collect();
         self.clip_sys = true;
-        self.log(format!("I - {n} symbols copied (Ctrl+V pastes)"));
+        let nw = self.clip_wires.len();
+        self.log(format!("I - {n} symbols and {nw} connection segments copied (Ctrl+V pastes)"));
         true
     }
 
@@ -483,6 +504,10 @@ impl App {
             if let Some(g) = self.project.gates.get_mut(gid) {
                 g.sheet = None;
             }
+        }
+        // the copied wires leave with the symbols and come back on paste
+        for w in std::mem::take(&mut self.clip_wire_ids) {
+            self.project.delete_wire(w);
         }
         self.project.remove_zero_wires();
         self.project.touch();
@@ -557,13 +582,23 @@ impl App {
                 placed.push(gid);
             }
         }
+        // the copied connections, re-drawn between the pasted symbols (G30)
+        for cw in self.clip_wires.clone() {
+            let ids = self.project.add_wire_path(self.cur_sheet, &[[at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]]]);
+            for id in ids {
+                if let Some(w) = self.project.wires.get_mut(&id) {
+                    w.color = cw.color.clone();
+                    w.section = cw.section.clone();
+                }
+            }
+        }
         self.project.touch();
         if !self.settle_symbols(&placed, "Pasting") {
             return;
         }
         self.sel = first.map(Sel::Gate);
-        self.extra_sel.clear();
-        self.log(format!("I - Pasted {}", names.join(", ")));
+        self.extra_sel = placed.iter().copied().filter(|g| Some(*g) != first).collect();
+        self.log(format!("I - Pasted {} with {} connection segment(s)", names.join(", "), self.clip_wires.len()));
     }
 
     // ───────────── moving ─────────────
@@ -1220,6 +1255,9 @@ impl App {
                 }
             }
             Tool::Paste { items } => {
+                for cw in &self.clip_wires {
+                    pen.line([at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]], 0.25, BLUE);
+                }
                 for it in items {
                     let sym = self
                         .project

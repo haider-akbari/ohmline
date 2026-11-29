@@ -357,6 +357,9 @@ impl App {
                     ui.label("Terminals interrupt numbering");
                     changed |= ui.checkbox(&mut p.settings.terminals_interrupt, "").changed();
                     ui.end_row();
+                    ui.label("Reconnect after deleting symbols");
+                    changed |= ui.checkbox(&mut p.settings.reconnect_after_delete, "").changed();
+                    ui.end_row();
                     ui.label("Number user signals too");
                     changed |= ui.checkbox(&mut p.settings.number_all, "").changed();
                     ui.end_row();

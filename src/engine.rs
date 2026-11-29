@@ -922,4 +922,56 @@ mod tests {
         assert!(!pdf.contains("mm?"));
         assert!(pdf.contains("/BaseFont /Symbol"));
     }
+
+    #[test]
+    fn g30_copy_takes_the_joining_wires_not_the_outgoing_ones() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gate = |n: &str| {
+            let dev = p.devices.values().find(|d| d.name == n).unwrap().id;
+            p.gates.values().find(|g| g.device == dev).unwrap().id
+        };
+        let (g1, g2) = (gate("S1"), gate("S2"));
+        // box around Stop (60,60) and Start (60,88) and their symbols
+        let wires = p.wires_for_copy(s2, &[g1, g2], [54.0, 60.0], [66.0, 100.0]);
+        let seg = |w: &Id| {
+            let w = &p.wires[w];
+            let (a, b) = (&p.nodes[&w.a], &p.nodes[&w.b]);
+            ((a.x, a.y), (b.x, b.y))
+        };
+        let segs: Vec<_> = wires.iter().map(seg).collect();
+        // the joining line S1:12 -> S2:13 (through the junction at y 80) goes along
+        assert!(segs.iter().any(|s| s.0 .0 == 60.0 && s.1 .0 == 60.0 && s.0 .1.min(s.1 .1) >= 72.0 && s.0 .1.max(s.1 .1) <= 88.0), "{segs:?}");
+        // the 24 V rail above and the line down to K1 stay behind
+        assert!(segs.iter().all(|s| s.0 .1.min(s.1 .1) >= 60.0 && s.0 .1.max(s.1 .1) <= 100.0), "{segs:?}");
+    }
+
+    #[test]
+    fn g32_deleting_an_inline_symbol_reconnects_when_set() {
+        let lib = crate::seed::library();
+        for reconnect in [true, false] {
+            let mut p = crate::seed::demo_project(&lib);
+            let s2 = p.sheets[sh(&p, "2")].id;
+            let t = p.add_terminal("TB-2.5-GY", 1, "X3", "", "").unwrap();
+            let gid = p.device_gates(t)[0].id;
+            {
+                let g = p.gates.get_mut(&gid).unwrap();
+                g.sheet = Some(s2);
+                g.x = 60.0;
+                g.y = 140.0;
+            }
+            p.insert_into_wires(gid);
+            let s2_pin = |d: &Derived, p: &Project, name: &str, pin: &str| {
+                d.pins.iter().position(|pp| p.devices[&pp.device].name == name && p.pin_name(&p.devices[&pp.device], pp.pin_no) == pin).unwrap()
+            };
+            let closed = p.unplace_gate(gid, reconnect);
+            let d = compute(&p);
+            let (a, b) = (s2_pin(&d, &p, "S2", "14"), s2_pin(&d, &p, "K1", "A1"));
+            let same = d.pot_of_pin[a] == d.pot_of_pin[b];
+            assert_eq!(same, reconnect, "reconnect={reconnect}");
+            assert_eq!(closed, usize::from(reconnect));
+            assert_eq!(p.conflicts(s2), 0);
+        }
+    }
 }

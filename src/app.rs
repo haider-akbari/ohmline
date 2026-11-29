@@ -62,6 +62,15 @@ pub(crate) struct ClipItem {
     pub cut_gate: Option<Id>,
 }
 
+/// One copied wire segment, relative to the first copied symbol (G30).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ClipWire {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub color: String,
+    pub section: String,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Props {
     Device(Id),
@@ -207,6 +216,10 @@ pub struct App {
     /// further selected symbols (Ctrl+A, Ctrl+click)
     pub(crate) extra_sel: Vec<Id>,
     pub(crate) clipboard: Vec<ClipItem>,
+    /// Wires copied with the symbols: the lines joining them and those inside the selection.
+    pub(crate) clip_wires: Vec<ClipWire>,
+    /// The source wires of the last copy (a cut removes them).
+    pub(crate) clip_wire_ids: Vec<Id>,
     pub(crate) clip_sys: bool,
     pub(crate) last_comp: Option<(String, u32)>,
     pub(crate) pending_click: Option<[f32; 2]>,
@@ -354,6 +367,8 @@ impl App {
             wire_vfirst: false,
             extra_sel: vec![],
             clipboard: vec![],
+            clip_wires: vec![],
+            clip_wire_ids: vec![],
             clip_sys: false,
             last_comp: None,
             pending_click: None,
@@ -857,14 +872,14 @@ impl App {
     }
 
     pub(crate) fn delete_selected(&mut self) {
+        let reconnect = self.project.settings.reconnect_after_delete;
+        let mut closed = 0;
         let extra = std::mem::take(&mut self.extra_sel);
         if !extra.is_empty() {
             self.checkpoint();
             for gid in extra {
                 if let Some(dev) = self.project.gates.get(&gid).map(|g| g.device) {
-                    if let Some(g) = self.project.gates.get_mut(&gid) {
-                        g.sheet = None;
-                    }
+                    closed += self.project.unplace_gate(gid, reconnect);
                     if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
                         self.project.delete_device(dev);
                     }
@@ -877,10 +892,14 @@ impl App {
                 }
             }
         }
-        let Some(sel) = self.sel else { return };
+        let Some(sel) = self.sel else {
+            self.log_reconnect(closed);
+            return;
+        };
         if let Sel::Gate(g) = sel {
             if !self.project.gates.contains_key(&g) {
                 self.sel = None;
+                self.log_reconnect(closed);
                 return;
             }
         }
@@ -889,15 +908,13 @@ impl App {
             Sel::Gate(gid) => {
                 let dev = self.project.gates[&gid].device;
                 let total = self.project.device_gates(dev).len();
+                closed += self.project.unplace_gate(gid, reconnect);
                 if total <= 1 {
                     let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
                     self.project.delete_device(dev);
                     self.log(format!("I - Device {name} deleted"));
-                } else {
-                    self.project.gates.get_mut(&gid).unwrap().sheet = None;
-                    if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
-                        self.project.delete_device(dev);
-                    }
+                } else if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
+                    self.project.delete_device(dev);
                 }
             }
             Sel::Wire(wid) => self.project.delete_wire(wid),
@@ -910,6 +927,13 @@ impl App {
         }
         self.project.touch();
         self.sel = None;
+        self.log_reconnect(closed);
+    }
+
+    fn log_reconnect(&mut self, closed: usize) {
+        if closed > 0 {
+            self.log(format!("I - {closed} connection(s) closed where the symbol was (Reconnect after deleting symbols)"));
+        }
     }
 
     pub(crate) fn start_place_comp(&mut self, name: &str, version: u32) {
