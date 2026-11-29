@@ -591,35 +591,60 @@ pub fn draw_symbol_graphics(sym: &SymbolDef, rot: u8, at: [f32; 2], pen: &mut dy
     }
 }
 
-fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
-    let Some((comp, gd, sym)) = p.gate_def(g) else { return };
+/// One text of a placed symbol, where it is drawn.
+pub struct GateText {
+    /// index of the symbol's text slot
+    pub slot: u32,
+    pub ttype: TextType,
+    pub pos: [f32; 2],
+    pub h: f32,
+    pub text: String,
+    pub align: Align,
+}
+
+impl GateText {
+    /// The text's box on the sheet (estimated from its length, as for free texts).
+    pub fn bbox(&self) -> ([f32; 2], [f32; 2]) {
+        let w = self.text.chars().count() as f32 * self.h * 0.6;
+        let x0 = match self.align {
+            Align::Left => self.pos[0],
+            Align::Center => self.pos[0] - w / 2.0,
+            Align::Right => self.pos[0] - w,
+        };
+        ([x0, self.pos[1] - self.h * 0.6], [x0 + w, self.pos[1] + self.h * 0.6])
+    }
+    /// Texts the user can pick and move on their own (G2), as the device designation in the
+    /// reference: not pin names or signal names, which belong to their connection points.
+    pub fn movable(&self) -> bool {
+        matches!(self.ttype, TextType::DeviceTag | TextType::Function | TextType::ComponentCode | TextType::RefToMaster | TextType::RefToSlave | TextType::Fixed)
+    }
+}
+
+/// The texts of a placed symbol with their values and sheet positions, including any shift
+/// the user gave them. The contact mirror is not a text and is left out.
+pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
+    let Some((comp, gd, sym)) = p.gate_def(g) else { return vec![] };
     let dev = &p.devices[&g.device];
     let at = [g.x, g.y];
-    draw_symbol_graphics(sym, g.rot, at, pen, INK);
     let slaves = engine::slave_refs(p, g);
     let mut slave_i = 0;
-    let vertical_sym = g.rot & 1 == 1;
-    let mirrored = g.rot & MIRROR != 0;
-    for t in &sym.texts {
-        let pos = xform([t.x, t.y], g.rot, at);
+    let mut out = vec![];
+    for (i, t) in sym.texts.iter().enumerate() {
+        let mut pos = xform([t.x, t.y], g.rot, at);
+        if let Some(m) = g.text_moves.get(&(i as u32)) {
+            pos = [pos[0] + m[0], pos[1] + m[1]];
+        }
         let s: String = match t.ttype {
             TextType::DeviceTag => p.designation(dev),
             TextType::ComponentCode => comp.part_number.clone(),
             TextType::Function => dev.function.clone(),
             TextType::Fixed => t.text.clone(),
-            TextType::PinName => t
-                .node
-                .and_then(|n| gd.map.iter().find(|m| m.0 == n))
-                .map(|m| p.pin_name(dev, m.1))
-                .unwrap_or_default(),
+            TextType::PinName => t.node.and_then(|n| gd.map.iter().find(|m| m.0 == n)).map(|m| p.pin_name(dev, m.1)).unwrap_or_default(),
             TextType::SignalName => {
                 if comp.kind == CompKind::SignalRef {
                     dev.name.clone()
                 } else {
-                    t.node
-                        .and_then(|n| d.pin_index.get(&(g.id, n)))
-                        .map(|&i| d.potentials[d.pot_of_pin[i]].signal.clone())
-                        .unwrap_or_default()
+                    t.node.and_then(|n| d.pin_index.get(&(g.id, n))).map(|&i| d.potentials[d.pot_of_pin[i]].signal.clone()).unwrap_or_default()
                 }
             }
             TextType::RefToMaster => engine::master_ref(p, g),
@@ -629,21 +654,13 @@ fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
                 r
             }
             TextType::SheetRef => engine::signal_ref_targets(p, g),
-            TextType::ContactMirror => {
-                draw_mirror(p, g, pos, t.h, pen);
-                String::new()
-            }
+            TextType::ContactMirror => String::new(),
         };
         if s.is_empty() {
             continue;
         }
-        let col = match t.ttype {
-            TextType::RefToMaster | TextType::RefToSlave | TextType::SheetRef => REF_INK,
-            _ => INK,
-        };
         // texts stay upright; when the symbol's local x axis points left on the sheet
         // (mirrored or turned 180°) left/right alignment swaps so texts keep their side
-        let _ = (vertical_sym, mirrored);
         let ax = xform([1.0, 0.0], g.rot, [0.0, 0.0]);
         let align = if ax[0] < -0.5 {
             match t.align {
@@ -654,7 +671,30 @@ fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
         } else {
             t.align
         };
-        pen.text(pos, t.h, &s, align, false, col, false);
+        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align });
+    }
+    out
+}
+
+fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
+    let Some((_, _, sym)) = p.gate_def(g) else { return };
+    let at = [g.x, g.y];
+    draw_symbol_graphics(sym, g.rot, at, pen, INK);
+    for (i, t) in sym.texts.iter().enumerate() {
+        if t.ttype == TextType::ContactMirror {
+            let mut pos = xform([t.x, t.y], g.rot, at);
+            if let Some(m) = g.text_moves.get(&(i as u32)) {
+                pos = [pos[0] + m[0], pos[1] + m[1]];
+            }
+            draw_mirror(p, g, pos, t.h, pen);
+        }
+    }
+    for t in gate_texts(p, d, g) {
+        let col = match t.ttype {
+            TextType::RefToMaster | TextType::RefToSlave | TextType::SheetRef => REF_INK,
+            _ => INK,
+        };
+        pen.text(t.pos, t.h, &t.text, t.align, false, col, false);
     }
 }
 

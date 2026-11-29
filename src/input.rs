@@ -721,6 +721,13 @@ impl App {
                                     self.extra_sel.retain(|x| *x != gid);
                                     self.begin_move(gid, o, false);
                                 }
+                                Some(Sel::Label(gid, slot)) => {
+                                    // the text alone moves, the symbol stays (G2)
+                                    self.sel = Some(Sel::Label(gid, slot));
+                                    self.extra_sel.clear();
+                                    let orig = self.project.gates.get(&gid).and_then(|g| g.text_moves.get(&slot).copied()).unwrap_or([0.0, 0.0]);
+                                    self.label_drag = Some((gid, slot, o, orig, self.project.clone()));
+                                }
                                 Some(Sel::Wire(wid)) => {
                                     self.sel = Some(Sel::Wire(wid));
                                     self.extra_sel.clear();
@@ -733,7 +740,18 @@ impl App {
                 }
                 if resp.dragged_by(egui::PointerButton::Primary) {
                     if let Some(cur) = press_mm {
-                        if self.wdrag.is_some() {
+                        if let Some((gid, slot, start, orig)) = self.label_drag.as_ref().map(|l| (l.0, l.1, l.2, l.3)) {
+                            let g = self.project.settings.grid_mm / 8.0;
+                            let off = [snap(orig[0] + cur[0] - start[0], g), snap(orig[1] + cur[1] - start[1], g)];
+                            if let Some(gi) = self.project.gates.get_mut(&gid) {
+                                if off == [0.0, 0.0] {
+                                    gi.text_moves.remove(&slot);
+                                } else {
+                                    gi.text_moves.insert(slot, off);
+                                }
+                            }
+                            self.project.touch();
+                        } else if self.wdrag.is_some() {
                             self.wire_drag_to(cur);
                         } else if self.drag.is_some() {
                             self.move_to(cur);
@@ -743,6 +761,14 @@ impl App {
                     }
                 }
                 if resp.drag_stopped() {
+                    if let Some((_, _, _, _, before)) = self.label_drag.take() {
+                        let moved = before.gates != self.project.gates;
+                        if moved {
+                            self.undo.push(before);
+                            self.redo.clear();
+                            self.log("I - Text moved");
+                        }
+                    }
                     if let Some(wd) = self.wdrag.take() {
                         if wd.moved {
                             self.undo.push(wd.before);

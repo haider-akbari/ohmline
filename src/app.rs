@@ -24,6 +24,8 @@ pub(crate) enum Sel {
     Wire(Id),
     Text(Id),
     Field(Id),
+    /// A symbol text moved on its own (G2): its symbol and text slot.
+    Label(Id, u32),
 }
 
 #[derive(Clone, PartialEq)]
@@ -220,6 +222,8 @@ pub struct App {
     pub(crate) clip_wires: Vec<ClipWire>,
     /// The source wires of the last copy (a cut removes them).
     pub(crate) clip_wire_ids: Vec<Id>,
+    /// A symbol text being dragged: symbol, slot, grab point, shift at the start, project before.
+    pub(crate) label_drag: Option<(Id, u32, [f32; 2], [f32; 2], Project)>,
     pub(crate) clip_sys: bool,
     pub(crate) last_comp: Option<(String, u32)>,
     pub(crate) pending_click: Option<[f32; 2]>,
@@ -369,6 +373,7 @@ impl App {
             clipboard: vec![],
             clip_wires: vec![],
             clip_wire_ids: vec![],
+            label_drag: None,
             clip_sys: false,
             last_comp: None,
             pending_click: None,
@@ -649,7 +654,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0 });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -706,6 +711,7 @@ impl App {
             Some(Sel::Wire(w)) => Some(Props::Wire(w)),
             Some(Sel::Text(t)) => Some(Props::Text(t)),
             Some(Sel::Field(f)) => Some(Props::Field(f)),
+            Some(Sel::Label(g, _)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
             None => None,
         };
         if self.props.is_some() {
@@ -733,8 +739,26 @@ impl App {
         Some((mn, mx))
     }
 
+    /// A movable symbol text (designation, function …) under `mm` (G2).
+    pub(crate) fn hit_label(&self, mm: [f32; 2]) -> Option<(Id, u32)> {
+        let pad = (2.0 / self.zoom).max(0.3);
+        for g in self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)) {
+            for t in render::gate_texts(&self.project, &self.derived, g) {
+                let (lo, hi) = t.bbox();
+                if t.movable() && mm[0] >= lo[0] - pad && mm[0] <= hi[0] + pad && mm[1] >= lo[1] - pad && mm[1] <= hi[1] + pad {
+                    return Some((g.id, t.slot));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn hit(&self, mm: [f32; 2]) -> Option<Sel> {
         let tol = (4.0 / self.zoom).max(0.6);
+        // a symbol's designation is its own object: a click on it picks only the text (G2)
+        if let Some((g, slot)) = self.hit_label(mm) {
+            return Some(Sel::Label(g, slot));
+        }
         for g in self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)) {
             if let Some((lo, hi)) = self.gate_bbox(g) {
                 if mm[0] >= lo[0] - 1.0 && mm[0] <= hi[0] + 1.0 && mm[1] >= lo[1] - 1.0 && mm[1] <= hi[1] + 1.0 {
@@ -920,6 +944,9 @@ impl App {
             Sel::Wire(wid) => self.project.delete_wire(wid),
             Sel::Text(tid) => {
                 self.project.texts.remove(&tid);
+            }
+            Sel::Label(..) => {
+                self.log("I - A designation belongs to its device: select the symbol to delete it");
             }
             Sel::Field(fid) => {
                 self.project.fields.remove(&fid);
@@ -1147,6 +1174,14 @@ impl App {
                 if let Some(tx) = self.project.texts.get(&t) {
                     let w = tx.text.chars().count() as f32 * tx.h * 0.6;
                     pen.rect([tx.x - 0.5, tx.y - tx.h * 0.7], [tx.x + w, tx.y + tx.h * 0.7], 0.2, SEL, None);
+                }
+            }
+            Some(Sel::Label(g, slot)) => {
+                if let Some(gi) = self.project.gates.get(&g) {
+                    if let Some(t) = render::gate_texts(&self.project, &self.derived, gi).into_iter().find(|t| t.slot == slot) {
+                        let (lo, hi) = t.bbox();
+                        pen.rect([lo[0] - 0.4, lo[1] - 0.2], [hi[0] + 0.4, hi[1] + 0.2], 0.2, SEL, None);
+                    }
                 }
             }
             Some(Sel::Field(f)) => {

@@ -974,4 +974,29 @@ mod tests {
             assert_eq!(p.conflicts(s2), 0);
         }
     }
+
+    #[test]
+    fn g2_designation_moves_on_its_own_and_follows_the_symbol() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let dev = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let gid = p.gates.values().find(|g| g.device == dev).unwrap().id;
+        let tag = |p: &Project| {
+            let d = compute(p);
+            crate::render::gate_texts(p, &d, &p.gates[&gid]).into_iter().find(|t| t.ttype == TextType::DeviceTag).unwrap()
+        };
+        let before = tag(&p);
+        assert!(before.movable());
+        let (gx, gy) = (p.gates[&gid].x, p.gates[&gid].y);
+        p.gates.get_mut(&gid).unwrap().text_moves.insert(before.slot, [-6.0, 2.0]);
+        let moved = tag(&p);
+        assert_eq!(moved.pos, [before.pos[0] - 6.0, before.pos[1] + 2.0]);
+        assert_eq!((p.gates[&gid].x, p.gates[&gid].y), (gx, gy), "the symbol stays");
+        // the shift survives save/open and moves with the symbol
+        let mut q: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        q.gates.get_mut(&gid).unwrap().x += 8.0;
+        assert_eq!(tag(&q).pos, [moved.pos[0] + 8.0, moved.pos[1]]);
+        // untouched symbols save exactly as before
+        assert!(!serde_json::to_string(&crate::seed::demo_project(&lib)).unwrap().contains("text_moves"));
+    }
 }

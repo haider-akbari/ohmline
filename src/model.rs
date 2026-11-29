@@ -627,6 +627,10 @@ pub struct GateInst {
     pub x: f32,
     pub y: f32,
     pub rot: u8,
+    /// Symbol texts moved on their own (G2): text slot index → shift on the sheet (mm). They
+    /// keep the shift when the symbol moves.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_moves: BTreeMap<u32, [f32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1029,7 +1033,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0 },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() },
             );
         }
         self.touch();

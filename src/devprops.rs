@@ -37,7 +37,7 @@ impl App {
         for g in &comp.gates {
             if !have.contains(&g.no) {
                 let gid = self.project.alloc();
-                self.project.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0 });
+                self.project.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() });
             }
         }
         // drop unplaced symbol slots the new component does not have
