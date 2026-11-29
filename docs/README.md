@@ -10,6 +10,7 @@
 8. [Ohmline vs. Zuken E³: schematic workflow audit](08_E3_FUNCTIONAL_AUDIT.md) — tested capabilities, production blockers and how to reproduce the findings.
 9. [Can Ohmline finish the E³ Quick Tour?](09_E3_QUICK_TOUR.md) — page-cited checkpoints for the pump, panel, cable and database exercises, with tested native equivalents.
 10. [E3 workflow investigation log (operated original, session 3)](e3-workflow-log.md) — the W/O/P evidence behind gap-log entries G1–G23.
+11. [Gap closure audit at `899cd61`](10_GAP_CLOSURE_AUDIT.md) — which fixes held, which cases still fail, and how to repeat them.
 
 [Ohmline vs E3.series – gap log (fix later)](ohmline-gap-log.md) — the issue tracker for the original desktop observations and subsequent audit findings, with stable IDs, statuses and evidence.
 
@@ -18,7 +19,7 @@ Engineering rules with their sources: [../MECHANICS.md](../MECHANICS.md).
 ## Phase-1 application (this build)
 Run the built `ohmline.exe`. It opens Demo Conveyor: cover, contents, power and control circuits, bill of material and terminal plans.
 * Drag or double-click a part in the **Component** tree to place it; `R` rotates, `Esc` ends.
-* **Devices** tab: click an unplaced slave symbol to place it or a placed symbol to jump to it.
-* `C` draws connections; click a pin or wire to end one. `W` toggles snap move mode.
-* Tools → Wire Numbering / Renumber Devices / Verify / Reports / Start Database Editor.
+* **Devices** tab: a click selects a symbol; double-click a placed symbol to jump to it, or double-click/drag an unplaced symbol to place it.
+* `C` draws one connection; click a pin or wire to end it. `W` toggles snap move mode.
+* Tools → Verify / Reports / Start Database Editor. Wire numbering and device renumbering are under Add-ons.
 * File → Export → PDF (all sheets, vector) or Lists as CSV.

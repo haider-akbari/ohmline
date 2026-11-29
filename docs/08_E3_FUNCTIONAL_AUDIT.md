@@ -1,5 +1,7 @@
 # Functional audit: can Ohmline do the job of Zuken E³?
 
+**Historical baseline:** For current statuses and retests after the fix round, see the [gap closure audit](10_GAP_CLOSURE_AUDIT.md).
+
 **Build audited:** Ohmline 0.1.0, `f92dc86`, 29 November 2026. **Reference:** E³.series 2021 SP2 (build 22.20), the version studied in this repository. The primary question here is **single-user schematic design**, not whether every separately licensed E³ module is present.
 
 **Verdict:** An E³ user can recognize the workflow and perform meaningful schematic work: place a physical device, distribute its symbols across sheets, wire pins, follow a cross-reference and generate project documents. This is more than a drawing program. It is **not yet a substitute for E³ for issuing production wiring documentation**. In the supplied demo, the electrical checks report no errors or warnings, yet the connection list gives the wrong wire specification for part of the control circuit. Fixing that matters more than matching another menu or toolbar.

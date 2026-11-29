@@ -1,5 +1,7 @@
 # Can Ohmline finish the E³ Quick Tour?
 
+**Historical comparison (`f92dc86`):** The [gap closure audit](10_GAP_CLOSURE_AUDIT.md) retests wired copy, terminal pages, PDF units and other findings on the newer build.
+
 **Not end to end.** Ohmline can draw the third pump, connect its three phases, distribute a contactor across sheets, and count it **once** in the bill of material (BOM). It cannot copy the pump as a *wired circuit*, keep every terminal-plan sheet correct after a strip grows, or produce the cable and cabinet records that finish the tour. **Use it for a small schematic drafting pilot, not as the sole source of shop wiring instructions.**
 
 This compares Ohmline 0.1.0 (`f92dc86`) to the supplied Zuken *First Steps – Getting Acquainted with E³.series* (`quicktour_e.pdf`, ©2021). **Page references are the printed numbers; add 5 for the PDF viewer** (e.g. terminal editing on p. 57 is PDF page 62). The guide is not a specification for every E³ edition. In particular, it calls the pump chapter **E³.schematic in combination with E³.cable** (p. 22), and identifies the panel license separately (p. 71).
