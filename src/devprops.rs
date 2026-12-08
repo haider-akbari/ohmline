@@ -216,6 +216,43 @@ impl App {
                         ui.end_row();
                     }
                 });
+                // the cross-references as the named attributes the original shows (G16); they are
+                // worked out from the placements, so they are read-only here
+                ui.add_space(8.0);
+                ui.strong("Cross-reference attributes");
+                egui::Grid::new("devp_xref").striped(true).num_columns(3).show(ui, |ui| {
+                    ui.strong("Symbol");
+                    ui.strong("Name");
+                    ui.strong("Entry");
+                    ui.end_row();
+                    let mut any = false;
+                    for g in self.project.device_gates(id) {
+                        if g.sheet.is_none() {
+                            continue;
+                        }
+                        let Some(gd) = comp.gate(g.gate_no) else { continue };
+                        let m = engine::master_ref(&self.project, g);
+                        if !m.is_empty() {
+                            ui.label(&gd.symbol);
+                            ui.label("Reference to master");
+                            ui.label(m);
+                            ui.end_row();
+                            any = true;
+                        }
+                        for (k, s) in engine::slave_refs(&self.project, g).iter().enumerate() {
+                            ui.label(&gd.symbol);
+                            ui.label(format!("Reference to slave ({})", k + 1));
+                            ui.label(s);
+                            ui.end_row();
+                            any = true;
+                        }
+                    }
+                    if !any {
+                        ui.label("–");
+                        ui.label("no master/slave references");
+                        ui.end_row();
+                    }
+                });
             }
             2 | 3 => {
                 let rows: Vec<(String, String, bool, u32)> = {

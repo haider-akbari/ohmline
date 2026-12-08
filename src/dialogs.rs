@@ -10,6 +10,7 @@ impl App {
         self.command_windows(ctx);
         self.extra_windows(ctx);
         self.frame_editor(ctx);
+        self.pdf_windows(ctx);
         self.revision_windows(ctx);
         let mut open = self.props.is_some();
         let mut changed = false;

@@ -287,6 +287,11 @@ impl App {
                     it.dy = p[1];
                     it.rot = f(it.rot);
                 }
+                // the copied connections turn with the symbols, so the pins stay connected (G30)
+                for cw in self.paste_wires.iter_mut() {
+                    cw.a = xform(cw.a, f(0), [0.0, 0.0]);
+                    cw.b = xform(cw.b, f(0), [0.0, 0.0]);
+                }
             }
             _ => self.reorient_selected(f),
         }
@@ -473,6 +478,17 @@ impl App {
                 hi = [hi[0].max(h[0]), hi[1].max(h[1])];
             }
         }
+        // a frame selection also takes the lines lying inside the frame, e.g. outgoing legs
+        if let Some((fl, fh, fg)) = &self.sel_frame {
+            let mut a = fg.clone();
+            let mut b = gate_ids.clone();
+            a.sort();
+            b.sort();
+            if a == b {
+                lo = [lo[0].min(fl[0]), lo[1].min(fl[1])];
+                hi = [hi[0].max(fh[0]), hi[1].max(fh[1])];
+            }
+        }
         let wires = self.project.wires_for_copy(self.cur_sheet, &gate_ids, lo, hi);
         self.clip_wire_ids = wires.clone();
         self.clip_wires = wires
@@ -525,6 +541,7 @@ impl App {
             return;
         }
         self.tool = Tool::Paste { items: self.clipboard.clone() };
+        self.paste_wires = self.clip_wires.clone();
     }
 
     pub(crate) fn paste_at(&mut self, at: [f32; 2], items: &[ClipItem]) {
@@ -584,7 +601,9 @@ impl App {
             }
         }
         // the copied connections, re-drawn between the pasted symbols (G30)
-        for cw in self.clip_wires.clone() {
+        let wires = if self.paste_wires.is_empty() { self.clip_wires.clone() } else { std::mem::take(&mut self.paste_wires) };
+        let nwires = wires.len();
+        for cw in wires {
             let ids = self.project.add_wire_path(self.cur_sheet, &[[at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]]]);
             for id in ids {
                 if let Some(w) = self.project.wires.get_mut(&id) {
@@ -599,7 +618,7 @@ impl App {
         }
         self.sel = first.map(Sel::Gate);
         self.extra_sel = placed.iter().copied().filter(|g| Some(*g) != first).collect();
-        self.log(format!("I - Pasted {} with {} connection segment(s)", names.join(", "), self.clip_wires.len()));
+        self.log(format!("I - Pasted {} with {nwires} connection segment(s)", names.join(", ")));
     }
 
     // ───────────── moving ─────────────
@@ -652,6 +671,14 @@ impl App {
             if d.moved && commit {
                 self.undo.push(d.before);
                 self.redo.clear();
+                let h = self.project.frame.size()[1];
+                self.log(format!(
+                    "I - Move completed at position ({:.0},{:.0}) Shift ({:.0},{:.0})",
+                    d.last[0],
+                    h - d.last[1],
+                    d.last[0] - d.orig[0],
+                    d.orig[1] - d.last[1]
+                ));
                 // dropped onto a wire: the symbol is inserted into it
                 self.settle_symbols(&[d.gate], "Moving");
             } else if !commit {
@@ -675,6 +702,10 @@ impl App {
 
     pub(crate) fn canvas_input(&mut self, resp: &egui::Response, rect: Rect) {
         let mut synth = self.pending_click.take();
+        // the dotted boxes of the last wired net go with the next click (G8)
+        if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
+            self.net_boxes.clear();
+        }
         // drag-and-drop from the Devices / Component tree: releasing over the sheet places
         if self.dnd {
             let (released, pos) = resp.ctx.input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
@@ -875,6 +906,18 @@ impl App {
                     self.project.touch();
                     let sheet = self.cur_sheet;
                     self.settle_wires(sheet, "The connection");
+                    // show the whole net just connected: dotted boxes round its symbols (G8)
+                    self.refresh();
+                    let net = pts.first().and_then(|p0| self.net_at(*p0));
+                    self.net_boxes = match net {
+                        Some(k) => {
+                            let mut v: Vec<Id> = self.derived.pins.iter().enumerate().filter(|(i, _)| self.derived.pot_of_pin.get(*i) == Some(&k)).map(|(_, pp)| pp.gate).collect();
+                            v.sort();
+                            v.dedup();
+                            v
+                        }
+                        None => vec![],
+                    };
                     // one connection per command, as in the reference: back to Ready (G4)
                     self.tool = Tool::Select;
                     return;
@@ -1226,6 +1269,8 @@ impl App {
             self.sel = None;
             self.extra_sel.clear();
         }
+        // remembered so Copy takes the connection lines inside this frame too (G30)
+        self.sel_frame = Some((lo, hi, ids.clone()));
         for id in ids {
             match self.sel {
                 Some(Sel::Gate(_)) => {
@@ -1297,7 +1342,7 @@ impl App {
                 }
             }
             Tool::Paste { items } => {
-                for cw in &self.clip_wires {
+                for cw in &self.paste_wires {
                     pen.line([at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]], 0.25, BLUE);
                 }
                 for it in items {
@@ -1357,6 +1402,21 @@ impl App {
                     let m = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0];
                     let vertical = (a.x - b.x).abs() < 0.01;
                     pen.text(if vertical { [m[0] + 1.6, m[1]] } else { [m[0], m[1] + 1.8] }, 2.0, sig, Align::Center, vertical, col, false);
+                }
+            }
+        }
+        // the net just wired: a dotted box round each of its symbols (G8)
+        for gid in &self.net_boxes {
+            if let Some(gi) = self.project.gates.get(gid) {
+                if gi.sheet == Some(self.cur_sheet) {
+                    if let Some((lo, hi)) = self.gate_bbox(gi) {
+                        let (a, b) = ([lo[0] - 1.0, lo[1] - 1.0], [hi[0] + 1.0, hi[1] + 1.0]);
+                        let c = egui::Color32::from_rgb(60, 60, 60);
+                        let pts = [a, [b[0], a[1]], b, [a[0], b[1]], a].map(|q| self.to_screen(rect, q));
+                        for w in pts.windows(2) {
+                            clip.extend(egui::Shape::dashed_line(&[w[0], w[1]], Stroke::new(1.0, c), 2.0, 2.0));
+                        }
+                    }
                 }
             }
         }

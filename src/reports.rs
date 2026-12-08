@@ -240,6 +240,36 @@ pub fn connections(p: &Project, d: &Derived, wn: &crate::engine::WireNet, ends: 
                 continue;
             }
             let (mut anc, mut wire) = (anc, wire);
+            // a device pin sitting on this node is on the path: take it before going on, so
+            // a chain P1–P2–P3 gives P1–P2 and P2–P3, not P1–P3 (G24)
+            if let V::Node(_) = v {
+                let here: Vec<usize> = adj
+                    .get(&v)
+                    .map(|l| l.iter().filter_map(|(n, w)| match n {
+                        V::Pin(i) if w.is_none() && is_end(*n) && !seen.contains(n) => Some(*i),
+                        _ => None,
+                    }).collect())
+                    .unwrap_or_default();
+                for i in here {
+                    seen.insert(V::Pin(i));
+                    if let Some(a) = anc {
+                        let (pa, pb) = (&d.pins[a], &d.pins[i]);
+                        if !(pa.device == pb.device && pa.pin_no == pb.pin_no) {
+                            out.push((a, i, wire));
+                        }
+                    }
+                    anc = Some(i);
+                    wire = None;
+                    // the pin's own links (the same pin drawn twice, a touching pin)
+                    if let Some(list) = adj.get(&V::Pin(i)) {
+                        for &(n, w) in list.iter().rev() {
+                            if !seen.contains(&n) && n != v {
+                                stack.push((n, anc, w));
+                            }
+                        }
+                    }
+                }
+            }
             if is_end(v) {
                 let V::Pin(i) = v else { unreachable!() };
                 if let Some(a) = anc {
@@ -271,8 +301,9 @@ pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Ve
     let mut dest: Vec<(usize, Option<bool>, String)> = vec![];
     for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
         let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
-        let Some(wn) = d.wirenets.iter().find(|w| w.pins.contains(&pi)) else { continue };
-        for &o in &wn.pins {
+        // follow the drawn conductors from this connection point only, never through the
+        // terminal itself, so the numbering setting cannot move destinations between sides
+        for o in reached_from(p, d, pi, t.id) {
             if d.pins[o].device == t.id {
                 continue;
             }
@@ -462,4 +493,52 @@ pub fn changes(p: &Project) -> Table {
         }
     }
     Table { title: "Modification list", header: vec!["Index", "Date", "Name", "Sheet", "Object", "Change"], rows }
+}
+
+/// Device pins reached from pin `start` along drawn connection lines on its sheet, not passing
+/// through any connection point of device `stop` (the terminal whose sides are asked for).
+/// Pins touching each other directly count as reached.
+pub fn reached_from(p: &Project, d: &Derived, start: usize, stop: Id) -> Vec<usize> {
+    let sp = &d.pins[start];
+    let sheet = sp.sheet;
+    let key = |q: [f32; 2]| ((q[0] * 20.0).round() as i64, (q[1] * 20.0).round() as i64);
+    // pins by position on this sheet
+    let mut at: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
+    for (i, pp) in d.pins.iter().enumerate() {
+        if pp.sheet == sheet {
+            at.entry(key(pp.pos)).or_default().push(i);
+        }
+    }
+    // wire adjacency by node position
+    let mut adj: std::collections::HashMap<(i64, i64), Vec<(i64, i64)>> = Default::default();
+    for w in p.wires.values().filter(|w| w.sheet == sheet) {
+        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
+        let (ka, kb) = (key([a.x, a.y]), key([b.x, b.y]));
+        adj.entry(ka).or_default().push(kb);
+        adj.entry(kb).or_default().push(ka);
+    }
+    let mut out: Vec<usize> = vec![];
+    let mut seen: std::collections::HashSet<(i64, i64)> = Default::default();
+    let mut queue = std::collections::VecDeque::from([key(sp.pos)]);
+    while let Some(k) = queue.pop_front() {
+        if !seen.insert(k) {
+            continue;
+        }
+        let here = at.get(&k).cloned().unwrap_or_default();
+        // another connection point of the terminal ends the walk (except where we started)
+        if k != key(sp.pos) && here.iter().any(|&i| d.pins[i].device == stop) {
+            continue;
+        }
+        for i in here {
+            if d.pins[i].device != stop && !out.contains(&i) {
+                out.push(i);
+            }
+        }
+        for &n in adj.get(&k).map(|v| v.as_slice()).unwrap_or(&[]) {
+            if !seen.contains(&n) {
+                queue.push_back(n);
+            }
+        }
+    }
+    out
 }

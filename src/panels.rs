@@ -230,7 +230,21 @@ impl App {
             icons::sep(ui);
             let moving = self.drag.as_ref().map(|d| d.follow).unwrap_or(false);
             let status = match &self.tool {
-                _ if moving => "Move: the symbol follows the cursor · click drops it · Esc aborts · W snap on/off".to_string(),
+                // as the original reports a move: position and shift, sheet coordinates in mm with
+                // the origin at the bottom left (G6)
+                _ if moving => match &self.drag {
+                    Some(d) => {
+                        let h = self.project.frame.size()[1];
+                        format!(
+                            "Move to position ({:.0},{:.0}) Shift ({:.0},{:.0}) · click drops it · Esc aborts",
+                            d.last[0],
+                            h - d.last[1],
+                            d.last[0] - d.orig[0],
+                            d.orig[1] - d.last[1]
+                        )
+                    }
+                    None => String::new(),
+                },
                 Tool::Select => "Select: click or drag a frame · drag a symbol, a wire segment or a junction dot to move it · F1 keys".to_string(),
                 Tool::Wire(p) if p.is_empty() => "Connection: click a start point (Esc aborts)".into(),
                 Tool::Wire(_) => format!(
@@ -561,10 +575,11 @@ impl App {
             if c.kind == CompKind::SignalRef {
                 continue;
             }
-            if !fa.is_empty() && !c.part_number.to_lowercase().contains(&fa) && !c.name.to_lowercase().contains(&fa) {
+            // `*` and `?` are wildcards as in the original (G21); plain text still finds a part
+            if !fa.is_empty() && !crate::model::text_matches(&c.part_number, &fa) && !crate::model::text_matches(&c.name, &fa) {
                 continue;
             }
-            if !fd.is_empty() && !c.description.to_lowercase().contains(&fd) {
+            if !fd.is_empty() && !crate::model::text_matches(&c.description, &fd) {
                 continue;
             }
             let folder = c.class_path.first().cloned().unwrap_or_else(|| "Unclassified".into());

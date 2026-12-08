@@ -847,6 +847,85 @@ mod tests {
     }
 
     #[test]
+    fn g24_daisy_chain_reports_each_link() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s = p.add_sheet("50", "Chain", DocType::Schematic);
+        let mut lamps = vec![];
+        for (i, x) in [100.0, 140.0, 180.0].iter().enumerate() {
+            let d = p.create_device("LMP-24V-GN", 1).unwrap();
+            p.devices.get_mut(&d).unwrap().name = format!("P{}", 10 + i);
+            let g = p.device_gates(d)[0].id;
+            let gm = p.gates.get_mut(&g).unwrap();
+            gm.sheet = Some(s);
+            gm.x = *x;
+            gm.y = 100.0;
+            lamps.push(g);
+        }
+        let pins = pin_points(&p);
+        let x1 = |g: Id| pins.iter().find(|pp| pp.gate == g && pp.node_no == 1).unwrap().pos;
+        let (a, b, c) = (x1(lamps[0]), x1(lamps[1]), x1(lamps[2]));
+        // P10:X1 → P11:X1 (BK), then P11:X1 → P12:X1 (RD): the two wires meet only at P11's pin
+        for (from, to, col) in [(a, b, "BK"), (b, c, "RD")] {
+            let ids = p.add_wire_path(s, &[from, to]);
+            for id in ids {
+                p.wires.get_mut(&id).unwrap().color = col.into();
+            }
+        }
+        let d = compute(&p);
+        let t = crate::reports::wires(&p, &d);
+        let rows: Vec<(String, String, String)> = t.rows.iter().filter(|r| r[6] == "50").map(|r| (r[2].clone(), r[3].clone(), r[4].clone())).collect();
+        let x = |n: u32| format!("-P{n}:X1");
+        assert!(rows.contains(&(x(10), x(11), "BK".into())), "{rows:?}");
+        assert!(rows.contains(&(x(11), x(12), "RD".into())), "{rows:?}");
+        assert!(!rows.iter().any(|r| r.0 == x(10) && r.1 == x(12)), "no P10–P12 row: {rows:?}");
+    }
+
+    #[test]
+    fn g21_wildcard_search() {
+        use crate::model::text_matches as m;
+        assert!(m("Contactor 3-pole 9 A", "*contactor*"));
+        assert!(m("Contactor 3-pole 9 A", "contactor"));
+        assert!(!m("Contactor 3-pole 9 A", "contactor*pole"), "a pattern must match the whole text");
+        assert!(m("OL-CT09-24D", "ol-ct??-24d"));
+        assert!(!m("OL-CT09-24D", "*lamp*"));
+    }
+
+    #[test]
+    fn g34_pdf_has_bookmarks_and_cross_reference_links() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        // "/2.D2" points at sheet 2, row D, column 2
+        let (i, at) = crate::render::reference_target(&p, "/2.D2").expect("resolves");
+        assert_eq!(p.sheets[i].name, "2");
+        assert!(at[0] > 50.0 && at[1] > 140.0, "{at:?}");
+        assert!(crate::render::reference_target(&p, "/99.A1").is_none());
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
+        assert!(pdf.contains("/Type /Outlines"));
+        assert_eq!(pdf.matches("/Parent").count() - pdf.matches("/Type /Page ").count(), p.sheets.len(), "one bookmark per sheet");
+        let links = pdf.matches("/Subtype /Link").count();
+        assert!(links >= 4, "the contactor's references are links: {links}");
+    }
+
+    #[test]
+    fn g25_numbering_setting_does_not_move_terminal_sides() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let sides = |p: &Project| {
+            let d = compute(p);
+            let t = crate::reports::terminals(p, &d);
+            let r = t.rows.iter().find(|r| r[0] == "-X1" && r[1] == "1").unwrap().clone();
+            (r[3].clone(), r[4].clone())
+        };
+        let on = sides(&p);
+        p.settings.terminals_interrupt = false;
+        let off = sides(&p);
+        assert_eq!(on, off);
+        assert!(!on.0.is_empty() && !on.1.is_empty(), "both sides used: {on:?}");
+    }
+
+    #[test]
     fn g25_terminal_sides_follow_location() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
@@ -945,6 +1024,52 @@ mod tests {
         assert!(segs.iter().any(|s| s.0 .0 == 60.0 && s.1 .0 == 60.0 && s.0 .1.min(s.1 .1) >= 72.0 && s.0 .1.max(s.1 .1) <= 88.0), "{segs:?}");
         // the 24 V rail above and the line down to K1 stay behind
         assert!(segs.iter().all(|s| s.0 .1.min(s.1 .1) >= 60.0 && s.0 .1.max(s.1 .1) <= 100.0), "{segs:?}");
+    }
+
+    #[test]
+    fn g32_deleting_the_only_symbol_keeps_the_device_unplaced() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let p1 = p.devices.values().find(|d| d.name == "P1").unwrap().id;
+        let gid = p.device_gates(p1)[0].id;
+        let wires = p.wires.len();
+        let (_, removed) = p.delete_symbol(gid, false);
+        assert!(!removed, "a real device stays in the project");
+        assert!(p.devices.contains_key(&p1));
+        assert!(p.device_gates(p1).iter().all(|g| g.sheet.is_none()), "now not placed");
+        assert_eq!(p.wires.len(), wires, "its connection lines stay");
+        // a signal reference is only its symbol: it goes
+        let r = p.devices.values().find(|d| p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)).unwrap().id;
+        let rg = p.device_gates(r)[0].id;
+        assert!(p.delete_symbol(rg, false).1);
+        assert!(!p.devices.contains_key(&r));
+    }
+
+    #[test]
+    fn delete_forced_removes_device_and_all_symbols_purge_only_unused() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        // -K1 has symbols on two sheets
+        let k1 = p.devices.values().find(|d| d.name == "K1").unwrap().id;
+        assert!(p.device_gates(k1).iter().filter(|g| g.sheet.is_some()).count() > 1);
+        let wires = p.wires.len();
+        p.delete_device_forced(k1, false);
+        assert!(!p.devices.contains_key(&k1));
+        assert!(p.gates.values().all(|g| g.device != k1));
+        assert_eq!(p.wires.len(), wires, "wires stay with open ends");
+        // purge: placed devices stay, unplaced go unless marked "Don't purge"
+        assert!(p.unused_devices().is_empty(), "every demo device is placed");
+        let s1 = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let s2 = p.devices.values().find(|d| d.name == "S2").unwrap().id;
+        for d in [s1, s2] {
+            let g = p.device_gates(d)[0].id;
+            p.delete_symbol(g, false);
+        }
+        p.devices.get_mut(&s2).unwrap().attributes.insert("Don't purge".into(), "1".into());
+        let purged = p.purge_unused();
+        assert_eq!(purged, vec!["-S1".to_string()]);
+        assert!(!p.devices.contains_key(&s1));
+        assert!(p.devices.contains_key(&s2));
     }
 
     #[test]

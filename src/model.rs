@@ -1203,6 +1203,67 @@ impl Project {
         self.touch();
     }
 
+    /// Delete on a sheet (QT p. 19): the symbol leaves the sheet, the device stays in the
+    /// project as "not placed" (yellow in the Devices tree) with its designation, component and
+    /// attributes. Only a signal reference, which is nothing but its symbol, goes with it.
+    /// The symbol's wires stay, with open ends or the gap closed by `reconnect` (G32).
+    /// Returns the number of closed gaps and whether the device itself was removed.
+    pub fn delete_symbol(&mut self, gid: Id, reconnect: bool) -> (usize, bool) {
+        let Some(dev) = self.gates.get(&gid).map(|g| g.device) else { return (0, false) };
+        let closed = self.unplace_gate(gid, reconnect);
+        let is_ref = self.devices.get(&dev).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+        if is_ref && self.gates.values().filter(|g| g.device == dev).all(|g| g.sheet.is_none()) {
+            self.delete_device(dev);
+            return (closed, true);
+        }
+        (closed, false)
+    }
+
+    /// Delete Forced (Devices tree): the device and every one of its symbols on every sheet.
+    /// Its connection lines stay (open ends, or closed gaps with `reconnect`).
+    pub fn delete_device_forced(&mut self, dev: Id, reconnect: bool) -> usize {
+        let placed: Vec<Id> = self.gates.values().filter(|g| g.device == dev && g.sheet.is_some()).map(|g| g.id).collect();
+        let mut closed = 0;
+        for g in placed {
+            closed += self.unplace_gate(g, reconnect);
+        }
+        self.delete_device(dev);
+        closed
+    }
+
+    /// Devices Purge Unused Objects removes: none of their symbols is on a sheet and they are
+    /// not marked "Don't purge if device is unused".
+    pub fn unused_devices(&self) -> Vec<Id> {
+        self.devices
+            .values()
+            .filter(|d| self.gates.values().filter(|g| g.device == d.id).all(|g| g.sheet.is_none()))
+            .filter(|d| d.attributes.get("Don't purge").map(|v| v != "1").unwrap_or(true))
+            .map(|d| d.id)
+            .collect()
+    }
+
+    /// Purge Unused Objects: delete the unused devices; returns their designations.
+    pub fn purge_unused(&mut self) -> Vec<String> {
+        let ids = self.unused_devices();
+        let mut names: Vec<String> = ids
+            .iter()
+            .filter_map(|i| self.devices.get(i))
+            .map(|d| {
+                let is_term = self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
+                match (is_term, d.pin_names.values().next()) {
+                    (true, Some(no)) => format!("{}{}{}", self.designation(d), self.settings.sep_pin, no),
+                    _ => self.designation(d),
+                }
+            })
+            .collect();
+        for d in ids {
+            self.delete_device(d);
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
     // ── wires and nodes ──
 
     pub fn node_at(&self, sheet: Id, p: [f32; 2]) -> Option<Id> {
@@ -1816,4 +1877,39 @@ pub fn today() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Search filter (G21): with `*` (any text) or `?` (one character) the pattern must match the
+/// whole text, as in the original's database search ("*contactor*"); without them it is a
+/// plain "contains". Case is ignored.
+pub fn text_matches(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let p: Vec<char> = pattern.trim().to_lowercase().chars().collect();
+    if !p.iter().any(|c| *c == '*' || *c == '?') {
+        let ps: String = p.iter().collect();
+        return text.to_lowercase().contains(&ps);
+    }
+    // classic wildcard match with backtracking on the last '*'
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star, mut mark) = (None::<usize>, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }

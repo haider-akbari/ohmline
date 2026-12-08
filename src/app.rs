@@ -180,6 +180,11 @@ pub struct App {
     pub(crate) saved_rev: u64,
     /// A file command waiting for the "save changes?" answer (G27).
     pub(crate) pending_file: Option<FileAct>,
+    /// PDF export options while the dialog is open: range 0 all, 1 current, 2 selected sheets;
+    /// and whether to open the file afterwards (G19)
+    pub(crate) pdf_dialog: Option<(u8, bool)>,
+    /// a PDF just written, waiting for "Show the exported PDF file?"
+    pub(crate) pdf_written: Option<std::path::PathBuf>,
     /// The window may close: nothing unsaved, or the user answered.
     pub(crate) close_ok: bool,
     pub(crate) cur_sheet: Id,
@@ -230,6 +235,10 @@ pub struct App {
     pub(crate) clipboard: Vec<ClipItem>,
     /// Wires copied with the symbols: the lines joining them and those inside the selection.
     pub(crate) clip_wires: Vec<ClipWire>,
+    /// the wires of the paste in progress (turned with R / X / Y like its symbols, G30)
+    pub(crate) paste_wires: Vec<ClipWire>,
+    /// the frame of the last area selection and the symbols it selected (G30)
+    pub(crate) sel_frame: Option<([f32; 2], [f32; 2], Vec<Id>)>,
     /// The source wires of the last copy (a cut removes them).
     pub(crate) clip_wire_ids: Vec<Id>,
     /// A symbol text being dragged: symbol, slot, grab point, shift at the start, project before.
@@ -256,6 +265,8 @@ pub struct App {
     pub(crate) dnd: bool,
     /// symbols highlighted with "Highlight all symbols"
     pub(crate) hi_gates: Vec<Id>,
+    /// symbols of the net just wired, shown with dotted boxes until the next click (G8)
+    pub(crate) net_boxes: Vec<Id>,
     pub(crate) crosshair: bool,
     /// View → Connection Types: wires drawn in a colour per signal, with the signal name
     pub(crate) connection_types: bool,
@@ -356,6 +367,8 @@ impl App {
             redo: vec![],
             saved_rev: 1,
             pending_file: None,
+            pdf_dialog: None,
+            pdf_written: None,
             close_ok: false,
             cur_sheet,
             zoom: 2.0,
@@ -398,6 +411,8 @@ impl App {
             extra_sel: vec![],
             clipboard: vec![],
             clip_wires: vec![],
+            paste_wires: vec![],
+            sel_frame: None,
             clip_wire_ids: vec![],
             label_drag: None,
             status_note: None,
@@ -419,6 +434,7 @@ impl App {
             wdrag: None,
             dnd: false,
             hi_gates: vec![],
+            net_boxes: vec![],
             crosshair: false,
             connection_types: false,
             mark_open_ends: true,
@@ -572,8 +588,10 @@ impl App {
                 }
             }
             (Some(1), _) => {
+                // "No" discards only if the command goes through: the project is not marked
+                // saved here, so a cancelled or failed Open keeps the edits dirty (G27); New,
+                // Close and a successful Open replace the project anyway, Exit closes.
                 self.pending_file = None;
-                self.saved_rev = self.project.rev;
                 self.run_file_cmd(act, ctx);
             }
             (Some(_), _) | (None, false) => self.pending_file = None,
@@ -617,13 +635,82 @@ impl App {
         self.log("I - New project created from the IEC A3 template");
     }
 
+    /// File ▸ Export ▸ PDF: first the options (G19), then the file.
     pub(crate) fn export_pdf(&mut self) {
+        let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
+        self.pdf_dialog = Some((range, false));
+    }
+
+    /// Write the PDF with the chosen range; offers to show it afterwards.
+    pub(crate) fn export_pdf_now(&mut self, range: u8, show: bool) {
         self.refresh();
+        let which: Vec<Id> = match range {
+            1 => vec![self.cur_sheet],
+            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
+            _ => self.project.sheets.iter().map(|s| s.id).collect(),
+        };
         let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
-        let bytes = render::export_pdf(&self.project, &self.derived);
-        match std::fs::write(&path, bytes) {
-            Ok(()) => self.log(format!("I - {} sheets exported to {}", self.project.sheets.len(), path.display())),
+        let bytes = render::export_pdf_sheets(&self.project, &self.derived, &which);
+        match write_safely(&path, &bytes) {
+            Ok(()) => {
+                self.log(format!("I - {} sheet(s) exported to {}", which.len(), path.display()));
+                if show {
+                    open_with_system(&path);
+                } else {
+                    self.pdf_written = Some(path);
+                }
+            }
             Err(e) => self.log(format!("E - PDF export failed: {e}")),
+        }
+    }
+
+    /// The PDF export options and the "Show the exported PDF file?" question (G19).
+    pub(crate) fn pdf_windows(&mut self, ctx: &egui::Context) {
+        if let Some((mut range, mut show)) = self.pdf_dialog {
+            let mut open = true;
+            let mut answer = None;
+            let n_sel = self.sheet_sel.len();
+            let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_default();
+            let total = self.project.sheets.len();
+            crate::dialog::Dialog::new("Export PDF").open(&mut open).show(ctx, |ui| {
+                ui.strong("Range");
+                ui.radio_value(&mut range, 0, format!("All sheets ({total})"));
+                ui.radio_value(&mut range, 1, format!("Current sheet ({cur})"));
+                ui.add_enabled_ui(n_sel > 0, |ui| {
+                    ui.radio_value(&mut range, 2, format!("Selected sheets ({n_sel})"));
+                });
+                ui.add_space(6.0);
+                ui.checkbox(&mut show, "Open the PDF file after exporting");
+                ui.label(egui::RichText::new("The file has a bookmark per sheet; cross-references are links.").small());
+                ui.add_space(8.0);
+                answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+            });
+            match (answer, open) {
+                (Some(0), _) => {
+                    self.pdf_dialog = None;
+                    self.export_pdf_now(range, show);
+                }
+                (Some(_), _) | (None, false) => self.pdf_dialog = None,
+                _ => self.pdf_dialog = Some((range, show)),
+            }
+        }
+        if let Some(path) = self.pdf_written.clone() {
+            let mut open = true;
+            let mut answer = None;
+            crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
+                ui.add_space(6.0);
+                ui.label("Show the exported PDF file?");
+                ui.add_space(10.0);
+                answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true)]);
+            });
+            match (answer, open) {
+                (Some(0), _) => {
+                    open_with_system(&path);
+                    self.pdf_written = None;
+                }
+                (Some(_), _) | (None, false) => self.pdf_written = None,
+                _ => {}
+            }
         }
     }
 
@@ -934,13 +1021,17 @@ impl App {
         let extra = std::mem::take(&mut self.extra_sel);
         if !extra.is_empty() {
             self.checkpoint();
+            // symbols leave the sheet; their devices stay in the project, not placed (QT p. 19)
+            let mut kept = 0;
             for gid in extra {
-                if let Some(dev) = self.project.gates.get(&gid).map(|g| g.device) {
-                    closed += self.project.unplace_gate(gid, reconnect);
-                    if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
-                        self.project.delete_device(dev);
-                    }
+                if self.project.gates.contains_key(&gid) {
+                    let (c, removed) = self.project.delete_symbol(gid, reconnect);
+                    closed += c;
+                    kept += usize::from(!removed);
                 }
+            }
+            if kept > 0 {
+                self.log(format!("I - {kept} symbol(s) removed from the sheet; their devices stay in the project as not placed (Delete Forced or Purge Unused Objects removes devices)"));
             }
             self.project.touch();
             if let Some(Sel::Gate(g)) = self.sel {
@@ -963,15 +1054,19 @@ impl App {
         self.checkpoint();
         match sel {
             Sel::Gate(gid) => {
+                // the symbol leaves the sheet; the device stays in the project, not placed
+                // (QT p. 19). Delete Forced in the Devices tree removes the device itself.
                 let dev = self.project.gates[&gid].device;
-                let total = self.project.device_gates(dev).len();
-                closed += self.project.unplace_gate(gid, reconnect);
-                if total <= 1 {
-                    let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
-                    self.project.delete_device(dev);
-                    self.log(format!("I - Device {name} deleted"));
-                } else if self.project.device_gates(dev).iter().all(|g| g.sheet.is_none()) {
-                    self.project.delete_device(dev);
+                let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
+                let (c, removed) = self.project.delete_symbol(gid, reconnect);
+                closed += c;
+                if !removed {
+                    let left = self.project.device_gates(dev).iter().filter(|g| g.sheet.is_some()).count();
+                    if left == 0 {
+                        self.log(format!("I - {name}: symbol removed from the sheet; the device stays in the project, not placed (Delete Forced or Purge Unused Objects removes it)"));
+                    } else {
+                        self.log(format!("I - {name}: symbol removed from the sheet ({left} still placed)"));
+                    }
                 }
             }
             Sel::Wire(wid) => self.project.delete_wire(wid),
@@ -990,7 +1085,7 @@ impl App {
         self.log_reconnect(closed);
     }
 
-    fn log_reconnect(&mut self, closed: usize) {
+    pub(crate) fn log_reconnect(&mut self, closed: usize) {
         if closed > 0 {
             self.log(format!("I - {closed} connection(s) closed where the symbol was (Reconnect after deleting symbols)"));
         }
@@ -1585,4 +1680,15 @@ mod tests {
         assert!(blocked.join("x.ohm").is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// Open a file with the program Windows (or the desktop) associates with it.
+pub(crate) fn open_with_system(path: &std::path::Path) {
+    #[cfg(windows)]
+    let r = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(path).spawn();
+    let _ = r;
 }

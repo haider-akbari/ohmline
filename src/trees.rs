@@ -889,13 +889,18 @@ impl App {
                 self.props = Some(Props::Project);
             }
             Some(SheetCmd::Purge) => {
+                // devices with no symbol on any sheet, unless marked "Don't purge if device is unused"
                 self.checkpoint();
-                let unused: Vec<Id> = self.project.devices.keys().copied().filter(|d| self.project.device_gates(*d).iter().all(|g| g.sheet.is_none())).filter(|d| self.project.devices[d].attributes.get("Don't purge").map(|v| v != "1").unwrap_or(true)).collect();
-                let n = unused.len();
-                for d in unused {
-                    self.project.delete_device(d);
+                let names = self.project.purge_unused();
+                if names.is_empty() {
+                    self.log("I - Purge Unused Objects: nothing to purge");
+                } else {
+                    for n in &names {
+                        self.log(format!("I - {n} purged (not placed)"));
+                    }
+                    self.log(format!("I - Purge Unused Objects: {} device(s) removed", names.len()));
                 }
-                self.log(format!("I - {n} unused devices purged"));
+                self.sel = None;
             }
             Some(SheetCmd::ResetHighlight) => {
                 self.hi_net = None;
@@ -1630,11 +1635,16 @@ impl App {
             }
             DevCmd::Table => self.show_device_table = true,
             DevCmd::Delete(d) => {
+                // Delete Forced: the device and all its symbols on every sheet; their wires stay
                 self.checkpoint();
                 let name = self.project.devices.get(&d).map(|x| self.project.designation(x)).unwrap_or_default();
-                self.project.delete_device(d);
+                let placed = self.project.device_gates(d).iter().filter(|g| g.sheet.is_some()).count();
+                let reconnect = self.project.settings.reconnect_after_delete;
+                let closed = self.project.delete_device_forced(d, reconnect);
                 self.sel = None;
-                self.log(format!("I - Device {name} deleted"));
+                self.extra_sel.clear();
+                self.log(format!("I - Device {name} deleted with {placed} placed symbol(s)"));
+                self.log_reconnect(closed);
             }
             DevCmd::Copy(d) => {
                 let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
@@ -1689,9 +1699,12 @@ impl App {
             }
             DevCmd::DeleteStrip(s, h, l) => {
                 self.checkpoint();
+                let reconnect = self.project.settings.reconnect_after_delete;
+                let mut closed = 0;
                 for d in self.strip_devices(&s, &h, &l) {
-                    self.project.delete_device(d);
+                    closed += self.project.delete_device_forced(d, reconnect);
                 }
+                self.log_reconnect(closed);
                 self.sel = None;
                 self.log(format!("I - Terminal strip -{s} deleted"));
             }

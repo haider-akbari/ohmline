@@ -737,6 +737,8 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
 pub struct PdfPen {
     pub ops: String,
     pub page_h: f32,
+    /// cross-reference texts drawn on this page: PDF rectangle and the reference (G34)
+    pub links: Vec<([f32; 4], String)>,
 }
 
 const K: f32 = 72.0 / 25.4;
@@ -946,6 +948,11 @@ impl Pen for PdfPen {
         };
         let (x, y) = self.pt(p);
         let font = if mono { "F2" } else { "F1" };
+        // a cross-reference ("/2.D2") becomes a link to that place (G34)
+        if c == REF_INK && s.contains('/') {
+            let r = if vertical { [x - size * 0.15, y + shift, x + size * 0.85, y + shift + width] } else { [x + shift, y - size * 0.6, x + shift + width, y + size * 0.6] };
+            self.links.push((r, s.to_string()));
+        }
         self.fill_cfg(c);
         if vertical {
             self.ops += &format!(
@@ -960,30 +967,98 @@ impl Pen for PdfPen {
     }
 }
 
-/// Write every sheet as one vector PDF page (A3 landscape).
+/// Where a cross-reference text ("/2.D2", "=A+B/12.C4") points: the sheet index and the
+/// top-left corner of its grid cell in sheet millimetres.
+pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
+    let rest = &s[s.rfind('/')? + 1..];
+    // the sheet name may itself contain dots: try the longest matching name
+    let mut best: Option<(usize, usize)> = None;
+    for (i, sh) in p.sheets.iter().enumerate() {
+        if let Some(cell) = rest.strip_prefix(sh.name.as_str()).and_then(|r| r.strip_prefix('.')) {
+            let letters = cell.chars().take_while(|c| c.is_ascii_alphabetic()).count();
+            let digits = &cell[letters..];
+            if letters > 0 && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && best.map(|b| sh.name.len() > b.1).unwrap_or(true) {
+                best = Some((i, sh.name.len()));
+            }
+        }
+    }
+    let (i, n) = best?;
+    let cell = &rest[n + 1..];
+    let letters: String = cell.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let col: usize = cell[letters.len()..].parse().ok()?;
+    let rows = p.frame.row_bounds();
+    let cols = p.frame.col_bounds();
+    let row = (0..rows.len().saturating_sub(1)).find(|r| FrameDef::row_name(*r).eq_ignore_ascii_case(&letters))?;
+    let x = *cols.get(col.saturating_sub(1))?;
+    Some((i, [x, rows[row]]))
+}
+
+/// Write every sheet as one vector PDF page, with a bookmark per sheet and every
+/// cross-reference clickable (G34).
+#[allow(dead_code)] // used by the tests and the audit example
 pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
+    let all: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+    export_pdf_sheets(p, d, &all)
+}
+
+/// Only the given sheets, in project order (G19 range). Links to sheets not in the file are left
+/// as plain text.
+pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
+    let sheets: Vec<&Sheet> = p.sheets.iter().filter(|s| which.contains(&s.id)).collect();
+    // project sheet index -> page index in this file
+    let page_of: std::collections::HashMap<usize, usize> = sheets.iter().enumerate().map(|(k, s)| (p.sheet_index(s.id), k)).collect();
     let mut pages = vec![];
-    for s in &p.sheets {
-        let mut pen = PdfPen { ops: String::from("1 J 1 j\n"), page_h: p.frame.size()[1] };
+    let mut page_links: Vec<Vec<([f32; 4], String)>> = vec![];
+    for s in &sheets {
+        let mut pen = PdfPen { ops: String::from("1 J 1 j\n"), page_h: p.frame.size()[1], links: vec![] };
         draw_sheet(p, d, s.id, &mut pen);
         pages.push(pen.ops);
+        page_links.push(pen.links);
     }
     let n = pages.len();
+    let page_id = |i: usize| 6 + i * 2;
+    // after the fonts and the pages: one annotation per resolvable link, then the outline
+    let mut next = 6 + 2 * n;
+    let mut annots: Vec<Vec<(usize, String)>> = vec![vec![]; n];
+    let ph = p.frame.size()[1];
+    for (pi, links) in page_links.iter().enumerate() {
+        for (r, text) in links {
+            let Some((sheet_ix, at)) = reference_target(p, text) else { continue };
+            let Some(&target) = page_of.get(&sheet_ix) else { continue };
+            let dest = format!("[{} 0 R /XYZ {:.2} {:.2} 0]", page_id(target), at[0] * K, (ph - at[1]) * K);
+            let body = format!(
+                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /Dest {dest} >>",
+                r[0].min(r[2]),
+                r[1].min(r[3]),
+                r[0].max(r[2]),
+                r[1].max(r[3])
+            );
+            annots[pi].push((next, body));
+            next += 1;
+        }
+    }
+    let outline_root = next;
+    let first_item = outline_root + 1;
     // objects: 1 catalog, 2 pages, 3 font F1, 4 font F2, 5 font F3 (Symbol),
-    // then per page: page obj, content obj
+    // then per page: page obj, content obj; then annotations; then the outline
     let mut objs: Vec<Vec<u8>> = vec![];
-    objs.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
-    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 6 + i * 2)).collect();
+    objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>").into_bytes());
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_id(i))).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), n).into_bytes());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_vec());
     let (w, h) = (p.frame.size()[0] * K, p.frame.size()[1] * K);
     for (i, ops) in pages.iter().enumerate() {
+        let annot_ref = if annots[i].is_empty() {
+            String::new()
+        } else {
+            format!(" /Annots [{}]", annots[i].iter().map(|(id, _)| format!("{id} 0 R")).collect::<Vec<_>>().join(" "))
+        };
         objs.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {} 0 R >>",
-                7 + i * 2
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {} 0 R{annot_ref} >>",
+                page_id(i) + 1
             )
             .into_bytes(),
         );
@@ -991,6 +1066,25 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
         c.extend_from_slice(ops.as_bytes());
         c.extend_from_slice(b"\nendstream");
         objs.push(c);
+    }
+    for list in &annots {
+        for (_, body) in list {
+            objs.push(body.clone().into_bytes());
+        }
+    }
+    // outline: one bookmark per sheet, "number – title"
+    objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {n} >>", first_item, first_item + n.saturating_sub(1)).into_bytes());
+    for (i, s) in sheets.iter().enumerate() {
+        let title = if s.title.trim().is_empty() { s.name.clone() } else { format!("{} - {}", s.name, s.title) };
+        let mut item = format!("<< /Title ({}) /Parent {outline_root} 0 R /Dest [{} 0 R /Fit]", outline_text(&title), page_id(i));
+        if i > 0 {
+            item += &format!(" /Prev {} 0 R", first_item + i - 1);
+        }
+        if i + 1 < n {
+            item += &format!(" /Next {} 0 R", first_item + i + 1);
+        }
+        item += " >>";
+        objs.push(item.into_bytes());
     }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = vec![];
@@ -1007,4 +1101,23 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// A bookmark title as a PDF string: brackets and backslashes escaped; characters outside
+/// Latin-1 written as '?' (PDFDocEncoding agrees with Latin-1 for these).
+fn outline_text(s: &str) -> String {
+    let mut o = String::new();
+    for ch in s.chars() {
+        match ch {
+            '(' | ')' | '\\' => {
+                o.push('\\');
+                o.push(ch);
+            }
+            c if (c as u32) < 0x20 => o.push(' '),
+            c if (c as u32) < 0x80 => o.push(c),
+            c if (c as u32) < 0x100 => o += &format!("\\{:03o}", c as u32),
+            _ => o.push('?'),
+        }
+    }
+    o
 }
