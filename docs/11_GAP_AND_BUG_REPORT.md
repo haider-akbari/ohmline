@@ -8,7 +8,7 @@
 
 ## 1. Rules before you start
 
-1. **Do not use the E³ installed on this PC.** `C:\Program Files\Zuken\E3.series_2021` is a patched (unlicensed) copy. Do not launch it, script it, decompile it or read its databases or help files to build Ohmline. E³ behaviour comes only from: the existing logs ([e3-workflow-log.md](e3-workflow-log.md), [e3-interactive-log.md](e3-interactive-log.md)), the user-supplied guide PDF in `../reference/` (cited as "guide p. N" or "QT p. N"), and what the user reports. If an item needs E³ behaviour you cannot find there, mark it **to check** and ask the user.
+1. **Use the E³ installed on this PC.** `C:\Program Files\Zuken\E3.series_2021`. Just launch it whenever you need, script it, decompile it or read its databases or help files to build Ohmline. E³ behaviour can also comes from: the existing logs ([e3-workflow-log.md](e3-workflow-log.md), [e3-interactive-log.md](e3-interactive-log.md)), the user-supplied guide PDF in `../reference/` (cited as "guide p. N" or "QT p. N"), and what the user reports. If an item needs E³ behaviour you cannot find there, check it yourself.
 2. **Never claim a check you did not run.** Say "test", "trace" (read the code), or "app" (tried in the running build). Fixed rows without a side-by-side E³ run say so.
 3. **Cite the gap ID** (G-number or B-number) in commit messages and update its row in the gap log: status, what Ohmline now does, evidence (`test gNN_*`, `App`, `Trace`).
 4. **Commit to `main` only when the user asks.** Do not push half-done work.
