@@ -84,7 +84,7 @@ Prioritize these by what the customer needs to deliver. In particular, the guide
 | G47 | Assemble and print a drawing package | Include the cover image, side-view DXF and embedded document; print the sheet set. | Native cover and contents sheets exist. Image/DXF import and embedded objects are disabled. Print exports a PDF rather than sending sheets to a printer; the Excel reports command writes CSV. | **partial** | Run + Trace; [QT pp. 65–68][qt-edit] |
 | G48 | Update an installed library part | Before replacing the definitions in a wired project, identify any changed pin mappings or connection-point positions. | On the wired demo switch, a new version with the same gate number but a reversed pin map moved `24V` from pin 11 to 12. The only message counted one updated device and zero skipped. This time the project-wide update itself was exercised, separately from G31. | **open** | Command; [update handler](../src/app.rs#L631-L668) |
 
-## Sheets and Devices trees round (G49–G55)
+## Sheets and Devices trees round (G49–G56)
 
 Reported by the user on 2026-11-30 as still unlike E³. The installed E³ copy was **not** operated for this round; the E³ behaviour comes from the earlier session logs (P4, P7, P9) and the E³ guide in `reference/` (printed page numbers of the PDF). Ohmline results were checked in the running app on 2026-11-30 and by tests.
 
@@ -97,6 +97,7 @@ Reported by the user on 2026-11-30 as still unlike E³. The installed E³ copy w
 | G53 | Several sheets at once | Ctrl / Shift select several sheets and change their properties together (guide p. 781). | Ctrl+click and Shift+click (range in tree order) select sheets; Sheet Properties shows shared values, `<different>` where they differ, and applies typed fields to all on OK / Apply. | **fixed** | guide p. 781; App |
 | G54 | Move devices to = / + in the Devices tree | Move devices into another folder; change = / + of all devices in a folder through its Properties (guide pp. 112, 2270). | Ctrl+click selects devices; drag them onto a = / + folder (an = folder keeps their +); folder **Properties…** changes = / + of every device in it. | **fixed** | guide pp. 112, 2270; App |
 | G55 | Device Table for several devices | Change several devices together; a Device Table opened on selected sheets lists only their devices (guide pp. 112, 762). | Tick rows and give them a new = / + together; opened from several selected sheets the table lists only their devices. | **fixed** | guide pp. 112, 762; App |
+| G56 | Select and move a whole page | Ctrl+A or a frame over the sheet selects everything on it: symbols **and** connection lines (and texts, fields). The whole selection then moves as one to re-place it on the sheet, wires keeping their shape and connections. (Reported by the user, 2026-12-08; not replayed in E³.) | [Ctrl+A](../src/input.rs#L336-L344) and [frame selection](../src/input.rs) pick symbols only, never wires, texts or fields. Dragging moves one symbol at a time ([single-symbol move](../src/input.rs#L626-L631)), so a selected group cannot be shifted together. | **open** | User report; Trace |
 
 Not covered this round: Cut / Paste of sheets or devices in the trees, Tree Control Properties (tree layout, G17), and moving a single symbol of a device between devices.
 
