@@ -11,6 +11,7 @@
 9. [Can Ohmline finish the E³ Quick Tour?](09_E3_QUICK_TOUR.md) — page-cited checkpoints for the pump, panel, cable and database exercises, with tested native equivalents.
 10. [E3 workflow investigation log (operated original, session 3)](e3-workflow-log.md) — the W/O/P evidence behind gap-log entries G1–G23.
 11. [Gap closure audit at `899cd61`](10_GAP_CLOSURE_AUDIT.md) — which fixes held, which cases still fail, and how to repeat them.
+12. [Open gaps and bugs: work orders for AI agents](11_GAP_AND_BUG_REPORT.md) — rules (no use of the local E³ install), build/test, code map, prioritised open items with acceptance checks, and bugs not yet in the gap log.
 
 [Ohmline vs E3.series – gap log (fix later)](ohmline-gap-log.md) — the issue tracker for the original desktop observations and subsequent audit findings, with stable IDs, statuses and evidence.
 
