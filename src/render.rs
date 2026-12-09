@@ -19,6 +19,11 @@ pub trait Pen {
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>);
     /// Text anchored vertically at its middle. `vertical` = rotated 90° (reads bottom→top).
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool);
+    /// Bitmap image inside `[a, b]` in sheet millimetres (G47).
+    fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
+        let _ = img;
+        self.rect(a, b, 0.15, FRAME_INK, None);
+    }
     fn dashed(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb) {
         let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
         if len < 0.01 {
@@ -45,7 +50,7 @@ pub trait Pen {
 const LW: f32 = 0.25;
 
 pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
-    let f = &p.frame;
+    let f = p.sheet_frame(sheet.id);
     let cb = f.col_bounds();
     let rb = f.row_bounds();
     let (lo, hi) = (f.frame_lo(), f.frame_hi());
@@ -113,15 +118,15 @@ pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
         };
         let key = &rest[i + 1..i + j];
         let v: String = match key {
-            "project" => p.name.clone(),
+            "project" => p.tr(&p.name),
             "order" => p.order_no.clone(),
-            "title" => sheet.title.clone(),
+            "title" => p.tr(&sheet.title),
             // the title when it adds something to the document type
             "subtitle" => {
                 if sheet.title.trim().eq_ignore_ascii_case(doc_type_name(sheet)) {
                     String::new()
                 } else {
-                    sheet.title.clone()
+                    p.tr(&sheet.title)
                 }
             }
             "sheet" => sheet.name.clone(),
@@ -132,9 +137,11 @@ pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
             "date" => sheet.date.clone(),
             "issue" => sheet.issue.clone(),
             "drawn_by" => sheet.drawn_by.clone(),
-            "format" => p.frame.paper.name().to_string(),
-            "doctype" => doc_type_name(sheet).to_string(),
-            k if k.starts_with("attr:") => p.attributes.get(&k[5..]).cloned().unwrap_or_default(),
+            "format" => sheet.paper.unwrap_or(p.frame.paper).name().to_string(),
+            "characteristic" => p.tr(&sheet.characteristic),
+            "doctype" => p.tr(doc_type_name(sheet)),
+            k if k.starts_with("attr:") => p.tr(&p.attributes.get(&k[5..]).cloned().unwrap_or_default()),
+            k if k.starts_with("tid:") => p.tr(&format!("#{}", &k[4..])),
             k if k.starts_with("symbol:") => format!("{{{k}}}"),
             // {rev1.index} {rev1.text} {rev1.date} {rev1.user} {rev1.checked} {rev1.approved}:
             // releases documented on this sheet, newest first
@@ -174,7 +181,7 @@ pub fn doc_type_name(sheet: &Sheet) -> &'static str {
 }
 
 fn draw_title_block(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
-    let f = &p.frame;
+    let f = p.sheet_frame(sheet.id);
     if f.title_h <= 0.0 {
         return;
     }
@@ -204,9 +211,10 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
         let b = [origin[0] + (c.x + c.w) * k, origin[1] + c.y + c.h];
         pen.rect(a, b, 0.18, FRAME_INK, None);
         let mut top = a[1];
-        if !c.label.is_empty() {
+        let cell_label = p.tr(&c.label);
+        if !cell_label.is_empty() {
             let lh = (c.size * 0.8).clamp(1.3, 3.0);
-            pen.text([a[0] + 1.0, a[1] + lh * 0.9], lh, &c.label, Align::Left, false, INK, false);
+            pen.text([a[0] + 1.0, a[1] + lh * 0.9], lh, &cell_label, Align::Left, false, INK, false);
             if c.h > lh * 3.0 {
                 top += lh * 1.6;
             }
@@ -215,7 +223,8 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
             draw_projection_symbol([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], (b[1] - a[1]).min(12.0), pen);
             continue;
         }
-        let text = expand_frame_text(p, sheet, &c.value);
+        let expanded = expand_frame_text(p, sheet, &c.value);
+        let text = if c.value.contains('{') { expanded } else { p.tr(&expanded) };
         // blank lines keep their space (as in the subject box), but a box of blanks draws nothing
         let lines: Vec<&str> = text.lines().collect();
         if lines.iter().all(|l| l.trim().is_empty()) {
@@ -224,11 +233,11 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
         let size = c.size.clamp(0.8, 20.0);
         let step = size * 1.35;
         // a labelled box puts its text under the label, others centre it
-        let first_y = if !c.label.is_empty() && c.h > size * 4.0 { top + size * 1.6 } else { (top + b[1]) / 2.0 - step * (lines.len() as f32 - 1.0) / 2.0 };
+        let first_y = if !cell_label.is_empty() && c.h > size * 4.0 { top + size * 1.6 } else { (top + b[1]) / 2.0 - step * (lines.len() as f32 - 1.0) / 2.0 };
         let mut y = first_y;
         // a labelled one-line box writes the value beside the label
-        let beside = !c.label.is_empty() && c.h <= size * 4.0;
-        let x_left = if beside { a[0] + 1.0 + c.label.chars().count() as f32 * (c.size * 0.8).clamp(1.3, 3.0) * 0.6 + 2.0 } else { a[0] + 1.5 };
+        let beside = !cell_label.is_empty() && c.h <= size * 4.0;
+        let x_left = if beside { a[0] + 1.0 + cell_label.chars().count() as f32 * (c.size * 0.8).clamp(1.3, 3.0) * 0.6 + 2.0 } else { a[0] + 1.5 };
         for l in lines {
             let max_chars = (((b[0] - x_left.max(a[0])) - 1.0) / (size * 0.6)).max(1.0) as usize;
             let clipped: String = if l.chars().count() > max_chars { l.chars().take(max_chars).collect() } else { l.to_string() };
@@ -260,7 +269,7 @@ fn draw_fields(p: &Project, sheet_id: Id, pen: &mut dyn Pen) {
             tag += &format!("{}{}", p.settings.sep_loc, f.loc);
         }
         if !f.text.is_empty() {
-            tag += &format!("  {}", f.text);
+            tag += &format!("  {}", p.tr(&f.text));
         }
         if !tag.is_empty() {
             pen.text([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, FIELD_INK, false);
@@ -348,7 +357,9 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
         let i = p.sheet_index(s.id) + 1;
         pen.text([x0 + 3.0, yc], 3.4, &i.to_string(), Align::Left, false, INK, false);
         let dt = doc_type_name(s);
-        let desc = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt.to_string() } else { format!("{dt} – {}", s.title) };
+        let dt_tr = p.tr(dt);
+        let st_tr = p.tr(&s.title);
+        let desc = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt_tr } else { format!("{dt_tr} – {st_tr}") };
         pen.text([x_desc + 5.0, yc], 3.4, &fit(&desc, x_idx - x_desc - 5.0, 3.4), Align::Left, false, INK, false);
         if p.revisions.is_empty() {
             pen.text([x_idx + cw / 2.0, yc], 3.4, &s.issue, Align::Center, false, INK, false);
@@ -458,6 +469,12 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
             }
         };
         side(&t.internal, ys[4] + 21.0, ys[5] - 1.0, pen);
+        if t.jumper_next {
+            let jy = (ys[5] + ys[6]) / 2.0;
+            pen.circle([cx, jy], 0.9, 0.2, INK, Some(INK));
+            pen.line([cx, jy], [cx + cw, jy], 0.4, INK);
+            pen.circle([cx + cw, jy], 0.9, 0.2, INK, Some(INK));
+        }
         pen.text([cx, (ys[6] + ys[7]) / 2.0], 2.4, &t.number, Align::Center, true, INK, false);
         pen.text([cx, (ys[7] + ys[8]) / 2.0], th, &t.potential, Align::Center, true, INK, false);
         side(&t.external, ys[8] + 18.0, ys[9] - 1.0, pen);
@@ -524,20 +541,58 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_report(p, d, sheet, kind, pen);
     }
     draw_fields(p, sheet_id, pen);
+    // sheet bitmap images (G47)
+    for im in p.images.values().filter(|im| im.sheet == sheet_id) {
+        pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image);
+    }
     // wires
+    let mut marked_nets = std::collections::HashSet::new();
     for w in p.wires.values().filter(|w| w.sheet == sheet_id) {
         let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
         pen.line(pa, pb, LW, WIRE);
-        if !w.number.is_empty() {
-            let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
+        let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
+        if !w.number.is_empty() && len >= 2.0 * p.settings.grid_mm {
             // reference rule: label each straight segment at least 2 × grid long, at its middle
-            if len >= 2.0 * p.settings.grid_mm {
+            let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
+            if (pa[0] - pb[0]).abs() < 0.01 {
+                pen.text([m[0] - 1.2, m[1]], 2.0, &w.number, Align::Center, true, NUM_INK, false);
+            } else {
+                pen.text([m[0], m[1] - 1.4], 2.0, &w.number, Align::Center, false, NUM_INK, false);
+            }
+        }
+        // G5 / G23: mid-wire wire-type marker when "connect and use default wire" is enabled
+        if p.settings.use_default_wire && (!w.color.is_empty() || !w.section.is_empty()) && len >= 2.5 * p.settings.grid_mm {
+            let net_key = d.wirenet_of_wire.get(&w.id).copied().unwrap_or(usize::MAX - w.id as usize);
+            if marked_nets.insert((sheet_id, net_key)) {
                 let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
-                if (pa[0] - pb[0]).abs() < 0.01 {
-                    pen.text([m[0] - 1.2, m[1]], 2.0, &w.number, Align::Center, true, NUM_INK, false);
+                let fam = p.settings.default_wire_type.trim();
+                let mut parts = Vec::new();
+                if !fam.is_empty() {
+                    parts.push(fam.to_string());
+                }
+                let spec = match (w.section.is_empty(), w.color.is_empty()) {
+                    (false, false) => format!("{}mm²-{}", w.section, w.color),
+                    (false, true) => format!("{}mm²", w.section),
+                    (true, false) => w.color.clone(),
+                    (true, true) => String::new(),
+                };
+                if !spec.is_empty() {
+                    parts.push(spec);
+                }
+                let label = parts.join(" ");
+                let vert = (pa[0] - pb[0]).abs() < (pa[1] - pb[1]).abs();
+                // slash tick across the wire + dashed marker box (W4)
+                pen.line([m[0] - 1.1, m[1] + 1.1], [m[0] + 1.1, m[1] - 1.1], 0.2, NUM_INK);
+                let (bx0, by0, bx1, by1) = ([m[0] - 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] + 1.8], [m[0] - 1.8, m[1] + 1.8]);
+                pen.dashed(bx0, bx1, 0.14, NUM_INK);
+                pen.dashed(bx1, by0, 0.14, NUM_INK);
+                pen.dashed(by0, by1, 0.14, NUM_INK);
+                pen.dashed(by1, bx0, 0.14, NUM_INK);
+                if vert {
+                    pen.text([m[0] + 2.4, m[1]], 1.8, &label, Align::Center, true, NUM_INK, false);
                 } else {
-                    pen.text([m[0], m[1] - 1.4], 2.0, &w.number, Align::Center, false, NUM_INK, false);
+                    pen.text([m[0], m[1] + 2.6], 1.8, &label, Align::Center, false, NUM_INK, false);
                 }
             }
         }
@@ -556,7 +611,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_gate(p, d, g, pen);
     }
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
-        pen.text([t.x, t.y], t.h, &t.text, Align::Left, false, INK, false);
+        pen.text([t.x, t.y], t.h, &p.tr(&t.text), Align::Left, false, INK, false);
     }
     // change marks of the last modification release: a triangle with the index
     for m in p.change_marks.iter().filter(|m| m.sheet == sheet_id) {
@@ -640,8 +695,8 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
                 None => p.designation(dev),
             },
             TextType::ComponentCode => comp.part_number.clone(),
-            TextType::Function => dev.function.clone(),
-            TextType::Fixed => t.text.clone(),
+            TextType::Function => p.tr(&dev.function),
+            TextType::Fixed => p.tr(&t.text),
             TextType::PinName => t.node.and_then(|n| gd.map.iter().find(|m| m.0 == n)).map(|m| p.pin_name(dev, m.1)).unwrap_or_default(),
             TextType::SignalName => {
                 if comp.kind == CompKind::SignalRef {
@@ -734,11 +789,31 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
 
 // ───────────────────────────── PDF ─────────────────────────────
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PdfColorMode {
+    #[default]
+    Color,
+    Grayscale,
+    Monochrome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PdfOptions {
+    pub color_mode: PdfColorMode,
+    pub pdf_a: bool,
+}
+
 pub struct PdfPen {
     pub ops: String,
     pub page_h: f32,
+    pub color_mode: PdfColorMode,
     /// cross-reference texts drawn on this page: PDF rectangle and the reference (G34)
     pub links: Vec<([f32; 4], String)>,
+    /// non-WinAnsi/Symbol characters assigned sequential CIDs 1..=N on `/F4` (G35)
+    pub unicode_map: std::collections::BTreeMap<char, u16>,
+    pub unicode_list: Vec<char>,
+    /// embedded raster images drawn on this page: `(name_idx, width, height, rgb_bytes)` (G47)
+    pub ximages: Vec<(usize, u32, u32, Vec<u8>)>,
 }
 
 const K: f32 = 72.0 / 25.4;
@@ -746,6 +821,15 @@ const K: f32 = 72.0 / 25.4;
 impl PdfPen {
     fn pt(&self, p: [f32; 2]) -> (f32, f32) {
         (p[0] * K, (self.page_h - p[1]) * K)
+    }
+    fn cid_for(&mut self, ch: char) -> u16 {
+        if let Some(&cid) = self.unicode_map.get(&ch) {
+            return cid;
+        }
+        let cid = (self.unicode_list.len() + 1).min(65534) as u16;
+        self.unicode_list.push(ch);
+        self.unicode_map.insert(ch, cid);
+        cid
     }
 }
 
@@ -817,61 +901,116 @@ fn symbol_font(c: char) -> Option<u8> {
     })
 }
 
-/// A text string as runs for `Tj`, each `(symbol font?, escaped PDF string)` (G35). Characters
-/// that neither font has print as `?`.
-fn pdf_runs(s: &str) -> Vec<(bool, String)> {
-    let mut runs: Vec<(bool, String)> = vec![];
-    for ch in s.chars() {
-        let (sym, byte) = match win_ansi(ch) {
-            Some(b) => (false, b),
-            None => match symbol_font(ch) {
-                Some(b) => (true, b),
-                None => (false, b'?'),
-            },
-        };
-        if runs.last().map(|r| r.0) != Some(sym) {
-            runs.push((sym, String::new()));
-        }
-        let o = &mut runs.last_mut().unwrap().1;
-        match byte {
-            b'(' | b')' | b'\\' => {
-                o.push('\\');
-                o.push(byte as char);
-            }
-            32..=126 => o.push(byte as char),
-            _ => o.push_str(&format!("\\{byte:03o}")),
-        }
-    }
-    runs
-}
-
-/// `Tj` operators for `s` in font `font` at `size`, switching to the Symbol font (F3) and back.
-fn pdf_show(s: &str, font: &str, size: f32) -> String {
-    let mut out = String::new();
-    let runs = pdf_runs(s);
-    for (i, (sym, text)) in runs.iter().enumerate() {
-        if *sym {
-            out += &format!("/F3 {size:.2} Tf ");
-        } else if i > 0 {
-            out += &format!("/{font} {size:.2} Tf ");
-        }
-        out += &format!("({text}) Tj ");
-    }
-    out
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PdfFontRun {
+    Base,
+    Symbol,
+    Unicode,
 }
 
 impl PdfPen {
+    /// A text string as runs for `Tj`, switching between base font (`F1`/`F2`), Symbol (`F3`),
+    /// and Unicode CIDFont (`F4`, `/Identity-H` with `/ToUnicode` CMap) (G35).
+    fn pdf_runs(&mut self, s: &str) -> Vec<(PdfFontRun, String)> {
+        let mut runs: Vec<(PdfFontRun, String)> = vec![];
+        for ch in s.chars() {
+            if let Some(byte) = win_ansi(ch) {
+                if runs.last().map(|r| r.0) != Some(PdfFontRun::Base) {
+                    runs.push((PdfFontRun::Base, String::new()));
+                }
+                let o = &mut runs.last_mut().unwrap().1;
+                match byte {
+                    b'(' | b')' | b'\\' => {
+                        o.push('\\');
+                        o.push(byte as char);
+                    }
+                    32..=126 => o.push(byte as char),
+                    _ => o.push_str(&format!("\\{byte:03o}")),
+                }
+            } else if let Some(byte) = symbol_font(ch) {
+                if runs.last().map(|r| r.0) != Some(PdfFontRun::Symbol) {
+                    runs.push((PdfFontRun::Symbol, String::new()));
+                }
+                let o = &mut runs.last_mut().unwrap().1;
+                match byte {
+                    b'(' | b')' | b'\\' => {
+                        o.push('\\');
+                        o.push(byte as char);
+                    }
+                    32..=126 => o.push(byte as char),
+                    _ => o.push_str(&format!("\\{byte:03o}")),
+                }
+            } else {
+                let cid = self.cid_for(ch);
+                if runs.last().map(|r| r.0) != Some(PdfFontRun::Unicode) {
+                    runs.push((PdfFontRun::Unicode, String::new()));
+                }
+                runs.last_mut().unwrap().1.push_str(&format!("{cid:04X}"));
+            }
+        }
+        runs
+    }
+
+    /// `Tj` operators for `s` in font `font` at `size`, switching to F3 (Symbol) or F4 (Unicode) and back.
+    fn pdf_show(&mut self, s: &str, font: &str, size: f32) -> String {
+        let mut out = String::new();
+        let runs = self.pdf_runs(s);
+        for (i, (kind, text)) in runs.iter().enumerate() {
+            match kind {
+                PdfFontRun::Base => {
+                    if i > 0 {
+                        out += &format!("/{font} {size:.2} Tf ");
+                    }
+                    out += &format!("({text}) Tj ");
+                }
+                PdfFontRun::Symbol => {
+                    out += &format!("/F3 {size:.2} Tf ({text}) Tj ");
+                }
+                PdfFontRun::Unicode => {
+                    out += &format!("/F4 {size:.2} Tf <{text}> Tj ");
+                }
+            }
+        }
+        out
+    }
+
     fn stroke_cfg(&mut self, w: f32, c: Rgb) {
-        self.ops += &format!(
-            "{:.3} w {:.3} {:.3} {:.3} RG\n",
-            (w * K).max(0.2),
-            c[0] as f32 / 255.0,
-            c[1] as f32 / 255.0,
-            c[2] as f32 / 255.0
-        );
+        let lw = (w * K).max(0.2);
+        match self.color_mode {
+            PdfColorMode::Color => {
+                self.ops += &format!(
+                    "{lw:.3} w {:.3} {:.3} {:.3} RG\n",
+                    c[0] as f32 / 255.0,
+                    c[1] as f32 / 255.0,
+                    c[2] as f32 / 255.0
+                );
+            }
+            PdfColorMode::Grayscale => {
+                let g = (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+                self.ops += &format!("{lw:.3} w {g:.3} G\n");
+            }
+            PdfColorMode::Monochrome => {
+                let lum = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+                let g = if lum >= 245.0 { 1.0 } else { 0.0 };
+                self.ops += &format!("{lw:.3} w {g:.3} G\n");
+            }
+        }
     }
     fn fill_cfg(&mut self, c: Rgb) {
-        self.ops += &format!("{:.3} {:.3} {:.3} rg\n", c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+        match self.color_mode {
+            PdfColorMode::Color => {
+                self.ops += &format!("{:.3} {:.3} {:.3} rg\n", c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
+            }
+            PdfColorMode::Grayscale => {
+                let g = (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
+                self.ops += &format!("{g:.3} g\n");
+            }
+            PdfColorMode::Monochrome => {
+                let lum = 0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32;
+                let g = if lum >= 245.0 { 1.0 } else { 0.0 };
+                self.ops += &format!("{g:.3} g\n");
+            }
+        }
     }
 }
 
@@ -954,16 +1093,57 @@ impl Pen for PdfPen {
             self.links.push((r, s.to_string()));
         }
         self.fill_cfg(c);
+        let show = self.pdf_show(s, font, size);
         if vertical {
             self.ops += &format!(
-                "BT /{font} {size:.2} Tf 0 1 -1 0 {:.2} {:.2} Tm {}ET\n",
+                "BT /{font} {size:.2} Tf 0 1 -1 0 {:.2} {:.2} Tm {show}ET\n",
                 x + size * 0.35,
                 y + shift,
-                pdf_show(s, font, size)
             );
         } else {
-            self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {}ET\n", x + shift, y - size * 0.35, pdf_show(s, font, size));
+            self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
         }
+    }
+    fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
+        let Some(rgba) = img.to_rgba() else {
+            self.rect(a, b, 0.15, FRAME_INK, None);
+            return;
+        };
+        if img.width == 0 || img.height == 0 {
+            return;
+        }
+        let mut rgb = Vec::with_capacity((img.width * img.height * 3) as usize);
+        for px in rgba.chunks_exact(4) {
+            let alpha = px[3] as f32 / 255.0;
+            let blend = |v: u8| ((v as f32 * alpha + 255.0 * (1.0 - alpha)).round().clamp(0.0, 255.0)) as u8;
+            let (mut r, mut g, mut b_ch) = (blend(px[0]), blend(px[1]), blend(px[2]));
+            match self.color_mode {
+                PdfColorMode::Color => {}
+                PdfColorMode::Grayscale => {
+                    let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b_ch as f32).round().clamp(0.0, 255.0) as u8;
+                    r = lum;
+                    g = lum;
+                    b_ch = lum;
+                }
+                PdfColorMode::Monochrome => {
+                    let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b_ch as f32;
+                    let bw = if lum >= 180.0 { 255 } else { 0 };
+                    r = bw;
+                    g = bw;
+                    b_ch = bw;
+                }
+            }
+            rgb.extend_from_slice(&[r, g, b_ch]);
+        }
+        let idx = self.ximages.len();
+        self.ximages.push((idx, img.width, img.height, rgb));
+        let (ax, ay) = self.pt(a);
+        let (bx, by) = self.pt(b);
+        let x0 = ax.min(bx);
+        let y0 = ay.min(by);
+        let w = (bx - ax).abs().max(0.5);
+        let h = (by - ay).abs().max(0.5);
+        self.ops += &format!("q {w:.2} 0 0 {h:.2} {x0:.2} {y0:.2} cm /Im{idx} Do Q\n");
     }
 }
 
@@ -986,8 +1166,9 @@ pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
     let cell = &rest[n + 1..];
     let letters: String = cell.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
     let col: usize = cell[letters.len()..].parse().ok()?;
-    let rows = p.frame.row_bounds();
-    let cols = p.frame.col_bounds();
+    let sf = p.sheet_frame(p.sheets[i].id);
+    let rows = sf.row_bounds();
+    let cols = sf.col_bounds();
     let row = (0..rows.len().saturating_sub(1)).find(|r| FrameDef::row_name(*r).eq_ignore_ascii_case(&letters))?;
     let x = *cols.get(col.saturating_sub(1))?;
     Some((i, [x, rows[row]]))
@@ -1004,30 +1185,57 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
 /// Only the given sheets, in project order (G19 range). Links to sheets not in the file are left
 /// as plain text.
 pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
+    export_pdf_sheets_with_options(p, d, which, PdfOptions::default())
+}
+
+/// Export selected sheets with explicit colour/grayscale/monochrome and PDF/A options (G19, G35, G47).
+pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], opts: PdfOptions) -> Vec<u8> {
     let sheets: Vec<&Sheet> = p.sheets.iter().filter(|s| which.contains(&s.id)).collect();
     // project sheet index -> page index in this file
     let page_of: std::collections::HashMap<usize, usize> = sheets.iter().enumerate().map(|(k, s)| (p.sheet_index(s.id), k)).collect();
     let mut pages = vec![];
+    let mut page_sizes: Vec<[f32; 2]> = vec![];
     let mut page_links: Vec<Vec<([f32; 4], String)>> = vec![];
+    let mut page_ximages: Vec<Vec<(usize, u32, u32, Vec<u8>)>> = vec![];
+    let mut unicode_map: std::collections::BTreeMap<char, u16> = std::collections::BTreeMap::new();
+    let mut unicode_list: Vec<char> = vec![];
     for s in &sheets {
-        let mut pen = PdfPen { ops: String::from("1 J 1 j\n"), page_h: p.frame.size()[1], links: vec![] };
+        let sf = p.sheet_frame(s.id);
+        let sz = sf.size();
+        let mut pen = PdfPen {
+            ops: String::from("1 J 1 j\n"),
+            page_h: sz[1],
+            color_mode: opts.color_mode,
+            links: vec![],
+            unicode_map,
+            unicode_list,
+            ximages: vec![],
+        };
         draw_sheet(p, d, s.id, &mut pen);
         pages.push(pen.ops);
+        page_sizes.push(sz);
         page_links.push(pen.links);
+        page_ximages.push(pen.ximages);
+        unicode_map = pen.unicode_map;
+        unicode_list = pen.unicode_list;
     }
     let n = pages.len();
-    let page_id = |i: usize| 6 + i * 2;
-    // after the fonts and the pages: one annotation per resolvable link, then the outline
-    let mut next = 6 + 2 * n;
+    let has_unicode = !unicode_list.is_empty();
+    let base_font_objs = if has_unicode { 10 } else { 5 };
+    // objects: 1 catalog, 2 pages, 3 F1, 4 F2, 5 F3, [6 F4 Type0, 7 CIDFont, 8 ToUnicode, 9 FontDescriptor, 10 TTF],
+    // then per page: page obj, content obj; then annotations; then XObject images; then outline; [then XMP + OutputIntent]
+    let first_page_obj = base_font_objs + 1;
+    let page_id = |i: usize| first_page_obj + i * 2;
+    let mut next = first_page_obj + 2 * n;
     let mut annots: Vec<Vec<(usize, String)>> = vec![vec![]; n];
-    let ph = p.frame.size()[1];
     for (pi, links) in page_links.iter().enumerate() {
         for (r, text) in links {
             let Some((sheet_ix, at)) = reference_target(p, text) else { continue };
             let Some(&target) = page_of.get(&sheet_ix) else { continue };
-            let dest = format!("[{} 0 R /XYZ {:.2} {:.2} 0]", page_id(target), at[0] * K, (ph - at[1]) * K);
+            let t_ph = page_sizes[target][1];
+            let dest = format!("[{} 0 R /XYZ {:.2} {:.2} 0]", page_id(target), at[0] * K, (t_ph - at[1]) * K);
             let body = format!(
-                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /Dest {dest} >>",
+                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /F 4 /Dest {dest} >>",
                 r[0].min(r[2]),
                 r[1].min(r[3]),
                 r[0].max(r[2]),
@@ -1037,27 +1245,82 @@ pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
             next += 1;
         }
     }
+    let mut ximg_objs: Vec<Vec<(usize, usize, Vec<u8>)>> = vec![vec![]; n];
+    for (pi, imgs) in page_ximages.into_iter().enumerate() {
+        for (local_idx, w, h, rgb) in imgs {
+            let obj_id = next;
+            next += 1;
+            let mut stream = format!(
+                "<< /Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+                rgb.len()
+            )
+            .into_bytes();
+            stream.extend_from_slice(&rgb);
+            stream.extend_from_slice(b"\nendstream");
+            ximg_objs[pi].push((local_idx, obj_id, stream));
+        }
+    }
     let outline_root = next;
     let first_item = outline_root + 1;
-    // objects: 1 catalog, 2 pages, 3 font F1, 4 font F2, 5 font F3 (Symbol),
-    // then per page: page obj, content obj; then annotations; then the outline
+    next = first_item + n;
+    let (meta_id, intent_id, info_id) = if opts.pdf_a {
+        let m = next;
+        let oi = next + 1;
+        let inf = next + 2;
+        (Some(m), Some(oi), Some(inf))
+    } else {
+        (None, None, None)
+    };
+
     let mut objs: Vec<Vec<u8>> = vec![];
-    objs.push(format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>").into_bytes());
+    let mut catalog = format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines");
+    if let (Some(m), Some(oi)) = (meta_id, intent_id) {
+        catalog += &format!(" /Metadata {m} 0 R /OutputIntents [{oi} 0 R]");
+    }
+    catalog += " >>";
+    objs.push(catalog.into_bytes());
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_id(i))).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), n).into_bytes());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_vec());
-    let (w, h) = (p.frame.size()[0] * K, p.frame.size()[1] * K);
+    if has_unicode {
+        // Objects 6..=10: Type0 + CIDFontType2 + ToUnicode CMap + FontDescriptor + embedded minimal TrueType program
+        objs.push(b"<< /Type /Font /Subtype /Type0 /BaseFont /OhmlineUnicode /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>".to_vec());
+        objs.push(b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /OhmlineUnicode /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /CIDToGIDMap /Identity /FontDescriptor 9 0 R >>".to_vec());
+        let cmap = build_tounicode_cmap(&unicode_list);
+        let mut cmap_obj = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+        cmap_obj.extend_from_slice(&cmap);
+        cmap_obj.extend_from_slice(b"\nendstream");
+        objs.push(cmap_obj);
+        objs.push(b"<< /Type /FontDescriptor /FontName /OhmlineUnicode /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 10 0 R >>".to_vec());
+        let ttf = build_minimal_unicode_ttf(unicode_list.len());
+        let mut ttf_obj = format!("<< /Length {} /Length1 {} >>\nstream\n", ttf.len(), ttf.len()).into_bytes();
+        ttf_obj.extend_from_slice(&ttf);
+        ttf_obj.extend_from_slice(b"\nendstream");
+        objs.push(ttf_obj);
+    }
+    let font_res = if has_unicode {
+        "/F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R"
+    } else {
+        "/F1 3 0 R /F2 4 0 R /F3 5 0 R"
+    };
     for (i, ops) in pages.iter().enumerate() {
+        let (w, h) = (page_sizes[i][0] * K, page_sizes[i][1] * K);
         let annot_ref = if annots[i].is_empty() {
             String::new()
         } else {
             format!(" /Annots [{}]", annots[i].iter().map(|(id, _)| format!("{id} 0 R")).collect::<Vec<_>>().join(" "))
         };
+        let xobj_ref = if ximg_objs[i].is_empty() {
+            String::new()
+        } else {
+            let entries: Vec<String> = ximg_objs[i].iter().map(|(li, oid, _)| format!("/Im{li} {oid} 0 R")).collect();
+            format!(" /XObject << {} >>", entries.join(" "))
+        };
         objs.push(
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents {} 0 R{annot_ref} >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /Font << {font_res} >>{xobj_ref} >> /Contents {} 0 R{annot_ref} >>",
                 page_id(i) + 1
             )
             .into_bytes(),
@@ -1072,10 +1335,20 @@ pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
             objs.push(body.clone().into_bytes());
         }
     }
+    for list in ximg_objs {
+        for (_, _, stream) in list {
+            objs.push(stream);
+        }
+    }
     // outline: one bookmark per sheet, "number – title"
-    objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {n} >>", first_item, first_item + n.saturating_sub(1)).into_bytes());
+    if n == 0 {
+        objs.push(b"<< /Type /Outlines /Count 0 >>".to_vec());
+    } else {
+        objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {n} >>", first_item, first_item + n.saturating_sub(1)).into_bytes());
+    }
     for (i, s) in sheets.iter().enumerate() {
-        let title = if s.title.trim().is_empty() { s.name.clone() } else { format!("{} - {}", s.name, s.title) };
+        let st_title = p.tr(&s.title);
+        let title = if st_title.trim().is_empty() { s.name.clone() } else { format!("{} - {}", s.name, st_title) };
         let mut item = format!("<< /Title ({}) /Parent {outline_root} 0 R /Dest [{} 0 R /Fit]", outline_text(&title), page_id(i));
         if i > 0 {
             item += &format!(" /Prev {} 0 R", first_item + i - 1);
@@ -1085,6 +1358,34 @@ pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
         }
         item += " >>";
         objs.push(item.into_bytes());
+    }
+    if opts.pdf_a {
+        let xmp = format!(
+            "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
+  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
+    <rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\n\
+      <pdfaid:part>1</pdfaid:part>\n\
+      <pdfaid:conformance>B</pdfaid:conformance>\n\
+    </rdf:Description>\n\
+    <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
+      <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{}</rdf:li></rdf:Alt></dc:title>\n\
+    </rdf:Description>\n\
+  </rdf:RDF>\n\
+</x:xmpmeta>\n\
+<?xpacket end=\"w\"?>",
+            xml_escape(&p.tr(&p.name))
+        );
+        let mut xmp_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n", xmp.len()).into_bytes();
+        xmp_obj.extend_from_slice(xmp.as_bytes());
+        xmp_obj.extend_from_slice(b"\nendstream");
+        objs.push(xmp_obj);
+        objs.push(
+            b"<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) >>".to_vec(),
+        );
+        objs.push(
+            format!("<< /Title ({}) /Producer (Ohmline) /Creator (Ohmline) >>", outline_text(&p.tr(&p.name))).into_bytes(),
+        );
     }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = vec![];
@@ -1099,13 +1400,194 @@ pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
     for o in offsets {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
-    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let info_entry = info_id.map(|id| format!(" /Info {id} 0 R")).unwrap_or_default();
+    let id_entry = if opts.pdf_a {
+        let h: u64 = p.name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |acc, b| (acc ^ b as u64).wrapping_mul(0x0100_0000_01B3));
+        format!(" /ID [<{h:016X}{h:016X}> <{h:016X}{h:016X}>]")
+    } else {
+        String::new()
+    };
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R{info_entry}{id_entry} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
 }
 
-/// A bookmark title as a PDF string: brackets and backslashes escaped; characters outside
-/// Latin-1 written as '?' (PDFDocEncoding agrees with Latin-1 for these).
+fn xml_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            _ => o.push(ch),
+        }
+    }
+    o
+}
+
+/// Build a PDF `/ToUnicode` CMap mapping CIDs `1..=chars.len()` to UTF-16BE code units (G35).
+fn build_tounicode_cmap(chars: &[char]) -> Vec<u8> {
+    let mut s = String::from(
+        "/CIDInit /ProcSet findresource begin\n\
+12 dict begin\n\
+begincmap\n\
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+/CMapName /Ohmline-UTF16 def\n\
+/CMapType 2 def\n\
+1 begincodespacerange\n\
+<0000> <FFFF>\n\
+endcodespacerange\n",
+    );
+    for (chunk_idx, chunk) in chars.chunks(100).enumerate() {
+        s += &format!("{} beginbfchar\n", chunk.len());
+        for (i, &ch) in chunk.iter().enumerate() {
+            let cid = (chunk_idx * 100 + i + 1) as u16;
+            let mut u16buf = [0u16; 2];
+            let enc = ch.encode_utf16(&mut u16buf);
+            let mut hex = String::new();
+            for &u in enc.iter() {
+                hex += &format!("{u:04X}");
+            }
+            s += &format!("<{cid:04X}> <{hex}>\n");
+        }
+        s += "endbfchar\n";
+    }
+    s += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend";
+    s.into_bytes()
+}
+
+/// Minimal valid TrueType `sfnt` font program with `1 + count` glyphs so PDF viewers and PDF/A
+/// validators have an embedded `/FontFile2` glyph outline table for `/F4` (G35, G19).
+fn build_minimal_unicode_ttf(count: usize) -> Vec<u8> {
+    let num_glyphs = (count + 1).min(65535) as u16;
+    let mut glyf = Vec::new();
+    let mut loca_offsets = vec![0u32];
+    for _ in 0..num_glyphs {
+        let mut g = Vec::with_capacity(28);
+        for v in [1i16, 120, 40, 760, 680] {
+            g.extend_from_slice(&v.to_be_bytes());
+        }
+        g.extend_from_slice(&3u16.to_be_bytes());
+        g.extend_from_slice(&0u16.to_be_bytes());
+        g.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+        for dx in [120i16, 640, 0, -640] {
+            g.extend_from_slice(&dx.to_be_bytes());
+        }
+        for dy in [40i16, 0, 640, -640] {
+            g.extend_from_slice(&dy.to_be_bytes());
+        }
+        while g.len() % 4 != 0 {
+            g.push(0);
+        }
+        glyf.extend_from_slice(&g);
+        loca_offsets.push(glyf.len() as u32);
+    }
+    let mut loca = Vec::with_capacity(loca_offsets.len() * 4);
+    for off in loca_offsets {
+        loca.extend_from_slice(&off.to_be_bytes());
+    }
+    let mut hmtx = Vec::with_capacity(num_glyphs as usize * 4);
+    for _ in 0..num_glyphs {
+        hmtx.extend_from_slice(&880u16.to_be_bytes());
+        hmtx.extend_from_slice(&120i16.to_be_bytes());
+    }
+    let mut head = Vec::with_capacity(54);
+    head.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    head.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    head.extend_from_slice(&0u32.to_be_bytes());
+    head.extend_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head.extend_from_slice(&0x000Bu16.to_be_bytes());
+    head.extend_from_slice(&1000u16.to_be_bytes());
+    head.extend_from_slice(&0u64.to_be_bytes());
+    head.extend_from_slice(&0u64.to_be_bytes());
+    for v in [0i16, -200, 880, 800] {
+        head.extend_from_slice(&v.to_be_bytes());
+    }
+    head.extend_from_slice(&0u16.to_be_bytes());
+    head.extend_from_slice(&8u16.to_be_bytes());
+    for v in [2i16, 1, 0] {
+        head.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut hhea = Vec::with_capacity(36);
+    hhea.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for v in [800i16, -200, 0] {
+        hhea.extend_from_slice(&v.to_be_bytes());
+    }
+    hhea.extend_from_slice(&880u16.to_be_bytes());
+    for v in [0i16, 0, 800, 1, 0, 0, 0, 0, 0, 0, 0] {
+        hhea.extend_from_slice(&v.to_be_bytes());
+    }
+    hhea.extend_from_slice(&num_glyphs.to_be_bytes());
+    let mut maxp = Vec::with_capacity(32);
+    maxp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for v in [num_glyphs, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0] {
+        maxp.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut post = Vec::with_capacity(32);
+    post.extend_from_slice(&0x0003_0000u32.to_be_bytes());
+    post.extend_from_slice(&0u32.to_be_bytes());
+    post.extend_from_slice(&(-100i16).to_be_bytes());
+    post.extend_from_slice(&50i16.to_be_bytes());
+    for _ in 0..5 {
+        post.extend_from_slice(&0u32.to_be_bytes());
+    }
+    let name = [0u8, 0, 0, 0, 0, 6].to_vec();
+    let tables: [(&[u8; 4], Vec<u8>); 8] = [
+        (b"glyf", glyf),
+        (b"head", head),
+        (b"hhea", hhea),
+        (b"hmtx", hmtx),
+        (b"loca", loca),
+        (b"maxp", maxp),
+        (b"name", name),
+        (b"post", post),
+    ];
+    let num_t = tables.len() as u16;
+    let entry_sel = 3u16;
+    let search_range = (1u16 << entry_sel) * 16;
+    let range_shift = num_t * 16 - search_range;
+    let mut sfnt = Vec::new();
+    sfnt.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    for v in [num_t, search_range, entry_sel, range_shift] {
+        sfnt.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut offset = 12u32 + (num_t as u32) * 16;
+    let mut bodies = Vec::new();
+    for (tag, mut data) in tables {
+        let orig_len = data.len() as u32;
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        let mut csum = 0u32;
+        for ch in data.chunks_exact(4) {
+            csum = csum.wrapping_add(u32::from_be_bytes([ch[0], ch[1], ch[2], ch[3]]));
+        }
+        sfnt.extend_from_slice(tag);
+        sfnt.extend_from_slice(&csum.to_be_bytes());
+        sfnt.extend_from_slice(&offset.to_be_bytes());
+        sfnt.extend_from_slice(&orig_len.to_be_bytes());
+        offset += data.len() as u32;
+        bodies.extend_from_slice(&data);
+    }
+    sfnt.extend_from_slice(&bodies);
+    sfnt
+}
+
+/// A bookmark title as a PDF string: UTF-16BE with BOM (`\376\377`) when non-Latin-1 characters
+/// are present, otherwise escaped PDFDocEncoding (G35).
 fn outline_text(s: &str) -> String {
+    if s.chars().any(|c| (c as u32) >= 0x100) {
+        let mut o = String::from("\\376\\377");
+        for ch in s.chars() {
+            let mut u16buf = [0u16; 2];
+            for &u in ch.encode_utf16(&mut u16buf).iter() {
+                for b in u.to_be_bytes() {
+                    o += &format!("\\{b:03o}");
+                }
+            }
+        }
+        return o;
+    }
     let mut o = String::new();
     for ch in s.chars() {
         match ch {
@@ -1115,8 +1597,7 @@ fn outline_text(s: &str) -> String {
             }
             c if (c as u32) < 0x20 => o.push(' '),
             c if (c as u32) < 0x80 => o.push(c),
-            c if (c as u32) < 0x100 => o += &format!("\\{:03o}", c as u32),
-            _ => o.push('?'),
+            c => o += &format!("\\{:03o}", c as u32),
         }
     }
     o

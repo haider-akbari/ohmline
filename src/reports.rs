@@ -67,7 +67,7 @@ pub fn bom(p: &Project) -> Table {
             (i + 1).to_string(),
             qty.to_string(),
             c.part_number.clone(),
-            c.description.clone(),
+            p.tr(&c.description),
             c.supplier.clone(),
             format!("{:.2}", c.price),
             format!("{:.2}", sum),
@@ -103,8 +103,8 @@ pub fn devices(p: &Project) -> Table {
             name,
             c.name.clone(),
             c.part_number.clone(),
-            c.description.clone(),
-            d.function.clone(),
+            p.tr(&c.description),
+            p.tr(&d.function),
             format!("{placed}/{}", gates.len()),
             refs.join(" "),
         ]);
@@ -334,17 +334,18 @@ pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Ve
 }
 
 pub fn terminals(p: &Project, d: &Derived) -> Table {
-    // strip -> terminals
-    let mut strips: BTreeMap<String, Vec<&Device>> = BTreeMap::new();
+    let mut strips: BTreeMap<(String, u64, String), String> = BTreeMap::new();
     for dev in p.devices.values() {
         if p.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
-            strips.entry(p.designation(dev)).or_default().push(dev);
+            let des = p.designation(dev);
+            strips.entry(natural_key(&des)).or_insert(des);
         }
     }
     let mut rows = vec![];
-    for (strip, mut terms) in strips {
-        terms.sort_by_key(|t| natural_key(&t.pin_names.values().next().cloned().unwrap_or_default()));
-        for t in terms {
+    for (_, strip) in strips {
+        let term_ids = p.strip_terminals_by_designation(&strip);
+        for id in term_ids {
+            let Some(t) = p.devices.get(&id) else { continue };
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
             let gate = p.device_gates(t.id).into_iter().find(|g| g.sheet.is_some());
             let Some(g) = gate else {
@@ -418,6 +419,20 @@ pub fn pages_needed(p: &Project, d: &Derived, kind: ReportKind) -> usize {
 /// at the end of the project (or where the list already is). Returns the first sheet's id.
 pub use crate::listpages::page_titles;
 
+pub fn report_sheet_name(p: &Project, kind: ReportKind, page: u32) -> String {
+    if kind == ReportKind::Terminals {
+        let pref = p.settings.terminal_plan_prefix.trim();
+        let start = p.settings.terminal_plan_start;
+        if pref.is_empty() {
+            (start + page).to_string()
+        } else {
+            format!("{pref}.{}", start + page)
+        }
+    } else {
+        format!("{}.{}", kind.prefix(), page + 1)
+    }
+}
+
 pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> Option<Id> {
     let titles = page_titles(p, d, kind);
     let need = titles.len();
@@ -445,22 +460,23 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
         p.sheets.insert(at.min(p.sheets.len()), s);
         at += 1;
     }
-    // number pages and names: BOM.1, BOM.2, ...
+    // number pages and names: BOM.1, BOM.2, ... (or custom prefix/start for Terminals, G43)
     let mut page = 0u32;
+    let names: Vec<String> = (0..need as u32).map(|pg| report_sheet_name(p, kind, pg)).collect();
     for s in p.sheets.iter_mut().filter(|s| s.report == Some(kind)) {
         s.report_page = page;
         s.title = titles.get(page as usize).cloned().unwrap_or_else(|| kind.title().to_string());
         s.doc_type = DocType::Report;
-        s.name = format!("{}.{}", kind.prefix(), page + 1);
+        s.name = names.get(page as usize).cloned().unwrap_or_else(|| format!("{}.{}", kind.prefix(), page + 1));
         page += 1;
     }
     p.touch();
     p.sheets.iter().find(|s| s.report == Some(kind)).map(|s| s.id)
 }
 
-/// Bring every list that has report sheets up to date when its page set (count or titles)
+/// Bring every list that has report sheets up to date when its page set (count, titles or names)
 /// differs from what the data needs, so a page title never describes another page's body
-/// (G26). Returns true when sheets were changed.
+/// (G26 / G43). Returns true when sheets were changed.
 pub fn sync_report_sheets(p: &mut Project, d: &Derived) -> bool {
     let mut changed = false;
     // the contents list every sheet, so it goes last
@@ -468,11 +484,13 @@ pub fn sync_report_sheets(p: &mut Project, d: &Derived) -> bool {
     kinds.retain(|k| *k != ReportKind::Contents);
     kinds.push(ReportKind::Contents);
     for kind in kinds {
-        let have: Vec<&str> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| s.title.as_str()).collect();
+        let have: Vec<(String, String)> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| (s.title.clone(), s.name.clone())).collect();
         if have.is_empty() {
             continue;
         }
-        if page_titles(p, d, kind) != have {
+        let want_titles = page_titles(p, d, kind);
+        let want: Vec<(String, String)> = want_titles.into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
+        if want != have {
             update_report_sheets(p, d, kind);
             changed = true;
         }

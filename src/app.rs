@@ -24,6 +24,8 @@ pub(crate) enum Sel {
     Wire(Id),
     Text(Id),
     Field(Id),
+    /// A raster image placed on a sheet (G47).
+    Image(Id),
     /// A symbol text moved on its own (G2): its symbol and text slot.
     Label(Id, u32),
 }
@@ -82,6 +84,7 @@ pub(crate) enum Props {
     Sheets,
     Project,
     Field(Id),
+    Image(Id),
 }
 
 /// Fields for editing several sheets at once; each applies only when its box is ticked.
@@ -135,15 +138,39 @@ pub(crate) enum LibSel {
 }
 
 pub(crate) struct Drag {
-    pub(crate) gate: Id,
+    pub(crate) gates: Vec<Id>,
+    pub(crate) wires: Vec<Id>,
+    pub(crate) texts: Vec<Id>,
+    pub(crate) fields: Vec<Id>,
+    pub(crate) images: Vec<Id>,
     pub(crate) start_mm: [f32; 2],
     pub(crate) orig: [f32; 2],
     pub(crate) last: [f32; 2],
-    pub(crate) nodes: Vec<(Id, [f32; 2])>,
     pub(crate) before: Project,
     pub(crate) moved: bool,
     /// Ctrl+M / arrow keys: the symbol follows the cursor without holding the button
     pub(crate) follow: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PendingPinAction {
+    ChangeComponent { dev_id: Id, name: String, version: u32 },
+    UpdateFromLibrary,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingPinWarning {
+    pub(crate) action: PendingPinAction,
+    pub(crate) impacts: Vec<crate::engine::PinImpact>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct TermPlanDialog {
+    pub(crate) strips: std::collections::BTreeSet<String>,
+    pub(crate) all_strips: bool,
+    pub(crate) prefix: String,
+    pub(crate) start: u32,
+    pub(crate) jumpers: bool,
 }
 
 /// Dragging part of a connection: a straight segment (moves sideways) or a node (junction/bend).
@@ -180,14 +207,15 @@ pub struct App {
     pub(crate) saved_rev: u64,
     /// A file command waiting for the "save changes?" answer (G27).
     pub(crate) pending_file: Option<FileAct>,
-    /// PDF export options while the dialog is open: range 0 all, 1 current, 2 selected sheets;
-    /// and whether to open the file afterwards (G19)
-    pub(crate) pdf_dialog: Option<(u8, bool)>,
+    /// PDF export options while the dialog is open (G19): `(range, show_after, opts)`.
+    pub(crate) pdf_dialog: Option<(u8, bool, render::PdfOptions)>,
     /// a PDF just written, waiting for "Show the exported PDF file?"
     pub(crate) pdf_written: Option<std::path::PathBuf>,
     /// The window may close: nothing unsaved, or the user answered.
     pub(crate) close_ok: bool,
     pub(crate) cur_sheet: Id,
+    /// Open sheets in tab order (G7); empty (`cur_sheet == 0`) when no sheet is open (G15).
+    pub(crate) open_sheets: Vec<Id>,
     pub(crate) zoom: f32,
     pub(crate) pan: Vec2,
     pub(crate) need_fit: bool,
@@ -232,6 +260,11 @@ pub struct App {
     pub(crate) wire_vfirst: bool,
     /// further selected symbols (Ctrl+A, Ctrl+click)
     pub(crate) extra_sel: Vec<Id>,
+    /// further selected wires, texts, fields and images in a multi-object selection (G56, G47)
+    pub(crate) extra_wires: Vec<Id>,
+    pub(crate) extra_texts: Vec<Id>,
+    pub(crate) extra_fields: Vec<Id>,
+    pub(crate) extra_images: Vec<Id>,
     pub(crate) clipboard: Vec<ClipItem>,
     /// Wires copied with the symbols: the lines joining them and those inside the selection.
     pub(crate) clip_wires: Vec<ClipWire>,
@@ -296,6 +329,13 @@ pub struct App {
     pub(crate) devtable_batch: (String, String),
     /// Device Table preselected from sheets chosen in the Sheets tree (None: all devices).
     pub(crate) devtable_sheets: Option<Vec<Id>>,
+    /// Warning confirmation dialog before a part swap or library update changes pin signals (G31/G48).
+    pub(crate) pending_pin_warn: Option<PendingPinWarning>,
+    /// Configure Terminal Plan dialog (G43).
+    pub(crate) term_plan_dialog: Option<TermPlanDialog>,
+    /// Translations dictionary editor window (G45) + draft `(lang, key, val)` inputs.
+    pub(crate) show_translations: bool,
+    pub(crate) tr_draft: (String, String, String),
 }
 
 /// Insert New Sheet dialog fields.
@@ -305,6 +345,8 @@ pub(crate) struct NewSheetDraft {
     pub title: String,
     pub hla: String,
     pub loc: String,
+    pub paper: Option<Paper>,
+    pub characteristic: String,
     pub cover: bool,
     pub at: Option<Id>,
     pub before: bool,
@@ -353,10 +395,15 @@ impl App {
         ));
         let args: Vec<String> = std::env::args().collect();
         let start = args.iter().position(|a| a == "--sheet").and_then(|i| args.get(i + 1)).cloned();
-        let cur_sheet = start
-            .and_then(|n| project.sheets.iter().find(|s| s.name == n).map(|s| s.id))
-            .or_else(|| project.sheets.first().map(|s| s.id))
-            .unwrap_or(0);
+        let cur_sheet = if let Some(n) = start {
+            project.sheets.iter().find(|s| s.name == n).map(|s| s.id).unwrap_or(0)
+        } else if shot.is_some() || path.is_none() {
+            project.sheets.first().map(|s| s.id).unwrap_or(0)
+        } else {
+            // File opened from disk starts with no sheet open (G15 / e3_strict)
+            0
+        };
+        let open_sheets = if cur_sheet != 0 { vec![cur_sheet] } else { vec![] };
         App {
             lib,
             lib_path,
@@ -371,6 +418,7 @@ impl App {
             pdf_written: None,
             close_ok: false,
             cur_sheet,
+            open_sheets,
             zoom: 2.0,
             pan: Vec2::ZERO,
             need_fit: true,
@@ -409,6 +457,10 @@ impl App {
             sheet_draft: SheetDraft::default(),
             wire_vfirst: false,
             extra_sel: vec![],
+            extra_wires: vec![],
+            extra_texts: vec![],
+            extra_fields: vec![],
+            extra_images: vec![],
             clipboard: vec![],
             clip_wires: vec![],
             paste_wires: vec![],
@@ -455,6 +507,10 @@ impl App {
             devtable_sel: Default::default(),
             devtable_batch: Default::default(),
             devtable_sheets: None,
+            pending_pin_warn: None,
+            term_plan_dialog: None,
+            show_translations: false,
+            tr_draft: ("de".into(), String::new(), String::new()),
         }
     }
 
@@ -476,12 +532,21 @@ impl App {
         self.project.rev = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub(crate) fn clear_selection(&mut self) {
+        self.sel = None;
+        self.extra_sel.clear();
+        self.extra_wires.clear();
+        self.extra_texts.clear();
+        self.extra_fields.clear();
+        self.extra_images.clear();
+    }
+
     pub(crate) fn do_undo(&mut self) {
         if let Some(p) = self.undo.pop() {
             let cur = std::mem::replace(&mut self.project, p);
             self.redo.push(cur);
             self.bump_rev();
-            self.sel = None;
+            self.clear_selection();
             self.ensure_sheet();
         }
     }
@@ -490,14 +555,57 @@ impl App {
             let cur = std::mem::replace(&mut self.project, p);
             self.undo.push(cur);
             self.bump_rev();
-            self.sel = None;
+            self.clear_selection();
             self.ensure_sheet();
         }
     }
     pub(crate) fn ensure_sheet(&mut self) {
-        if self.project.sheet(self.cur_sheet).is_none() {
-            self.cur_sheet = self.project.sheets.first().map(|s| s.id).unwrap_or(0);
+        self.open_sheets.retain(|id| self.project.sheet(*id).is_some());
+        if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_none() {
+            self.cur_sheet = self.open_sheets.last().copied().unwrap_or(0);
         }
+        if self.cur_sheet != 0 && !self.open_sheets.contains(&self.cur_sheet) {
+            self.open_sheets.push(self.cur_sheet);
+        }
+    }
+
+    pub(crate) fn close_sheet(&mut self, id: Id) {
+        if let Some(pos) = self.open_sheets.iter().position(|x| *x == id) {
+            self.open_sheets.remove(pos);
+            if self.cur_sheet == id {
+                let next = if pos < self.open_sheets.len() {
+                    Some(self.open_sheets[pos])
+                } else {
+                    self.open_sheets.last().copied()
+                };
+                self.cur_sheet = next.unwrap_or(0);
+                self.clear_selection();
+                if let Tool::Wire(_) = self.tool {
+                    self.tool = Tool::Wire(vec![]);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn close_other_sheets(&mut self, keep: Id) {
+        if self.project.sheet(keep).is_none() {
+            return;
+        }
+        self.open_sheets = vec![keep];
+        if self.cur_sheet != keep {
+            self.cur_sheet = keep;
+            self.clear_selection();
+            if let Tool::Wire(_) = self.tool {
+                self.tool = Tool::Wire(vec![]);
+            }
+        }
+    }
+
+    pub(crate) fn close_all_sheets(&mut self) {
+        self.open_sheets.clear();
+        self.cur_sheet = 0;
+        self.clear_selection();
+        self.tool = Tool::Select;
     }
 
     pub(crate) fn refresh(&mut self) {
@@ -609,8 +717,15 @@ impl App {
                 self.path = Some(path.clone());
                 self.undo.clear();
                 self.redo.clear();
-                self.sel = None;
-                self.ensure_sheet();
+                self.clear_selection();
+                if self.shot.is_some() {
+                    self.cur_sheet = self.project.sheets.first().map(|s| s.id).unwrap_or(0);
+                    self.open_sheets = if self.cur_sheet != 0 { vec![self.cur_sheet] } else { vec![] };
+                } else {
+                    // G15: opening an existing project starts with no sheet open
+                    self.open_sheets.clear();
+                    self.cur_sheet = 0;
+                }
                 self.need_fit = true;
                 self.saved_rev = self.project.rev;
                 self.log(format!("I - Project opened: {}", path.display()));
@@ -630,30 +745,86 @@ impl App {
         self.redo.clear();
         self.path = None;
         self.cur_sheet = self.project.sheets[1].id;
+        self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
-        self.sel = None;
+        self.clear_selection();
         self.log("I - New project created from the IEC A3 template");
     }
 
     /// File ▸ Export ▸ PDF: first the options (G19), then the file.
     pub(crate) fn export_pdf(&mut self) {
         let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
-        self.pdf_dialog = Some((range, false));
+        self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
     }
 
-    /// Write the PDF with the chosen range; offers to show it afterwards.
-    pub(crate) fn export_pdf_now(&mut self, range: u8, show: bool) {
+    /// Insert ▸ Graphic / Image…: pick a PNG file and place it onto the current sheet (G47).
+    pub(crate) fn insert_image_from_file(&mut self) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.log("W - Open a sheet first before inserting an image");
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() else { return };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.log(format!("E - Could not read image {}: {e}", path.display()));
+                return;
+            }
+        };
+        let dyn_im = match image::load_from_memory(&bytes) {
+            Ok(im) => im,
+            Err(e) => {
+                self.log(format!("E - Could not decode PNG {}: {e}", path.display()));
+                return;
+            }
+        };
+        let rgba = dyn_im.to_rgba8();
+        let (pw, ph) = rgba.dimensions();
+        if pw == 0 || ph == 0 {
+            return;
+        }
+        let Some(emb) = EmbeddedImage::from_rgba(pw, ph, rgba.as_raw()) else { return };
+        let aspect = (ph as f32 / pw as f32).clamp(0.05, 20.0);
+        let w_mm = 40.0;
+        let h_mm = (w_mm * aspect).clamp(5.0, 200.0);
+        let sf = self.project.sheet_frame(self.cur_sheet);
+        let at = self.mouse_mm.unwrap_or([sf.area_lo()[0] + 20.0, sf.area_lo()[1] + 20.0]);
+        let g = self.project.settings.grid_mm;
+        let x = snap(at[0], g);
+        let y = snap(at[1], g);
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
+        self.checkpoint();
+        let id = self.project.alloc();
+        self.project.images.insert(
+            id,
+            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb },
+        );
+        self.project.touch();
+        self.clear_selection();
+        self.sel = Some(Sel::Image(id));
+        self.props = Some(Props::Image(id));
+        self.log(format!("I - Image '{name}' ({pw}×{ph} px) placed on sheet"));
+    }
+
+    /// Write the PDF with the chosen range and options; offers to show it afterwards.
+    pub(crate) fn export_pdf_now(&mut self, range: u8, show: bool, opts: render::PdfOptions) {
         self.refresh();
         let which: Vec<Id> = match range {
-            1 => vec![self.cur_sheet],
+            1 if self.cur_sheet != 0 => vec![self.cur_sheet],
             2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
             _ => self.project.sheets.iter().map(|s| s.id).collect(),
         };
         let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
-        let bytes = render::export_pdf_sheets(&self.project, &self.derived, &which);
+        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
         match write_safely(&path, &bytes) {
             Ok(()) => {
-                self.log(format!("I - {} sheet(s) exported to {}", which.len(), path.display()));
+                let mode_lbl = match opts.color_mode {
+                    render::PdfColorMode::Color => "Colour",
+                    render::PdfColorMode::Grayscale => "Grayscale",
+                    render::PdfColorMode::Monochrome => "Black & White",
+                };
+                let pdfa_lbl = if opts.pdf_a { ", PDF/A-1b" } else { "" };
+                self.log(format!("I - {} sheet(s) exported ({mode_lbl}{pdfa_lbl}) to {}", which.len(), path.display()));
                 if show {
                     open_with_system(&path);
                 } else {
@@ -666,32 +837,55 @@ impl App {
 
     /// The PDF export options and the "Show the exported PDF file?" question (G19).
     pub(crate) fn pdf_windows(&mut self, ctx: &egui::Context) {
-        if let Some((mut range, mut show)) = self.pdf_dialog {
+        if let Some((mut range, mut show, mut opts)) = self.pdf_dialog {
             let mut open = true;
             let mut answer = None;
             let n_sel = self.sheet_sel.len();
-            let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_default();
+            let has_cur = self.project.sheet(self.cur_sheet).is_some();
+            if !has_cur && range == 1 {
+                range = 0;
+            }
+            let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
             crate::dialog::Dialog::new("Export PDF").open(&mut open).show(ctx, |ui| {
                 ui.strong("Range");
                 ui.radio_value(&mut range, 0, format!("All sheets ({total})"));
-                ui.radio_value(&mut range, 1, format!("Current sheet ({cur})"));
+                ui.add_enabled_ui(has_cur, |ui| {
+                    ui.radio_value(&mut range, 1, format!("Current sheet ({cur})"));
+                });
                 ui.add_enabled_ui(n_sel > 0, |ui| {
                     ui.radio_value(&mut range, 2, format!("Selected sheets ({n_sel})"));
                 });
                 ui.add_space(6.0);
+                ui.strong("Colour & archival options");
+                ui.horizontal(|ui| {
+                    ui.label("Colour mode:");
+                    egui::ComboBox::from_id_salt("pdf_color_mode")
+                        .selected_text(match opts.color_mode {
+                            render::PdfColorMode::Color => "Colour (RGB)",
+                            render::PdfColorMode::Grayscale => "Grayscale",
+                            render::PdfColorMode::Monochrome => "Black & White (Monochrome)",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut opts.color_mode, render::PdfColorMode::Color, "Colour (RGB)");
+                            ui.selectable_value(&mut opts.color_mode, render::PdfColorMode::Grayscale, "Grayscale");
+                            ui.selectable_value(&mut opts.color_mode, render::PdfColorMode::Monochrome, "Black & White (Monochrome)");
+                        });
+                });
+                ui.checkbox(&mut opts.pdf_a, "PDF/A-1b archival metadata & OutputIntent");
+                ui.add_space(6.0);
                 ui.checkbox(&mut show, "Open the PDF file after exporting");
-                ui.label(egui::RichText::new("The file has a bookmark per sheet; cross-references are links.").small());
+                ui.label(egui::RichText::new("The file has a bookmark per sheet; cross-references are clickable links.").small());
                 ui.add_space(8.0);
                 answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
             });
             match (answer, open) {
                 (Some(0), _) => {
                     self.pdf_dialog = None;
-                    self.export_pdf_now(range, show);
+                    self.export_pdf_now(range, show, opts);
                 }
                 (Some(_), _) | (None, false) => self.pdf_dialog = None,
-                _ => self.pdf_dialog = Some((range, show)),
+                _ => self.pdf_dialog = Some((range, show, opts)),
             }
         }
         if let Some(path) = self.pdf_written.clone() {
@@ -746,7 +940,17 @@ impl App {
     }
 
     /// Bring every device to the library's current version when its gate layout still fits.
+    /// Warns first if any pin signal or connection point would change (G48).
     pub(crate) fn update_from_library(&mut self) {
+        let impacts = engine::preview_library_update(&self.project, &self.lib);
+        if !impacts.is_empty() {
+            self.pending_pin_warn = Some(PendingPinWarning { action: PendingPinAction::UpdateFromLibrary, impacts });
+            return;
+        }
+        self.apply_update_from_library();
+    }
+
+    pub(crate) fn apply_update_from_library(&mut self) {
         self.checkpoint();
         let mut updated = 0;
         let mut skipped = 0;
@@ -757,7 +961,11 @@ impl App {
                 (d.component.clone(), d.comp_version)
             };
             let Some(cur) = self.lib.current_component(&name).cloned() else { continue };
-            if cur.version <= ver {
+            let sym_changed = cur.gates.iter().any(|g| match (self.project.library.symbol(&g.symbol), self.lib.symbol(&g.symbol)) {
+                (Some(ps), Some(ls)) => ps != ls,
+                _ => false,
+            });
+            if cur.version <= ver && !sym_changed {
                 continue;
             }
             let old_gates: Vec<u32> = self.project.device_gates(id).iter().map(|g| g.gate_no).collect();
@@ -766,6 +974,9 @@ impl App {
                 continue;
             }
             self.project.import_component(&self.lib, &name, cur.version);
+            if let Some(pos) = self.project.library.components.iter().position(|c| c.name == name && c.version == cur.version) {
+                self.project.library.components[pos] = cur.clone();
+            }
             for g in &cur.gates {
                 if let Some(s) = self.lib.symbol(&g.symbol) {
                     if let Some(pos) = self.project.library.symbols.iter().position(|x| x.name == g.symbol) {
@@ -831,6 +1042,7 @@ impl App {
             Some(Sel::Wire(w)) => Some(Props::Wire(w)),
             Some(Sel::Text(t)) => Some(Props::Text(t)),
             Some(Sel::Field(f)) => Some(Props::Field(f)),
+            Some(Sel::Image(i)) => Some(Props::Image(i)),
             Some(Sel::Label(g, _)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
             None => None,
         };
@@ -906,12 +1118,18 @@ impl App {
                 return Some(Sel::Field(f.id));
             }
         }
+        for im in self.project.images.values().filter(|im| im.sheet == self.cur_sheet) {
+            if mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h {
+                return Some(Sel::Image(im.id));
+            }
+        }
         None
     }
 
-    /// Snap to a nearby pin or wire node, else to the grid.
+    /// Snap to a nearby pin or wire node within `settings.snap_mm` (scaled to screen), else to the grid (G20).
     pub(crate) fn snap_point(&self, mm: [f32; 2]) -> [f32; 2] {
-        let r = (6.0 / self.zoom).max(1.5);
+        let snap_r = self.project.settings.snap_mm.max(0.25);
+        let r = (6.0 / self.zoom).max(snap_r);
         let mut best: Option<([f32; 2], f32)> = None;
         for pp in self.derived.pins.iter().filter(|p| p.sheet == self.cur_sheet) {
             let d = dist2(pp.pos, mm).sqrt();
@@ -1019,8 +1237,33 @@ impl App {
         let reconnect = self.project.settings.reconnect_after_delete;
         let mut closed = 0;
         let extra = std::mem::take(&mut self.extra_sel);
-        if !extra.is_empty() {
+        let extra_w = std::mem::take(&mut self.extra_wires);
+        let extra_t = std::mem::take(&mut self.extra_texts);
+        let extra_f = std::mem::take(&mut self.extra_fields);
+        let extra_i = std::mem::take(&mut self.extra_images);
+        let has_extra = !extra.is_empty() || !extra_w.is_empty() || !extra_t.is_empty() || !extra_f.is_empty() || !extra_i.is_empty();
+        if has_extra {
             self.checkpoint();
+            for wid in extra_w {
+                if Some(Sel::Wire(wid)) != self.sel {
+                    self.project.delete_wire(wid);
+                }
+            }
+            for tid in extra_t {
+                if Some(Sel::Text(tid)) != self.sel {
+                    self.project.texts.remove(&tid);
+                }
+            }
+            for fid in extra_f {
+                if Some(Sel::Field(fid)) != self.sel {
+                    self.project.fields.remove(&fid);
+                }
+            }
+            for iid in extra_i {
+                if Some(Sel::Image(iid)) != self.sel {
+                    self.project.images.remove(&iid);
+                }
+            }
             // symbols leave the sheet; their devices stay in the project, not placed (QT p. 19)
             let mut kept = 0;
             for gid in extra {
@@ -1051,7 +1294,9 @@ impl App {
                 return;
             }
         }
-        self.checkpoint();
+        if !has_extra {
+            self.checkpoint();
+        }
         match sel {
             Sel::Gate(gid) => {
                 // the symbol leaves the sheet; the device stays in the project, not placed
@@ -1079,6 +1324,9 @@ impl App {
             Sel::Field(fid) => {
                 self.project.fields.remove(&fid);
             }
+            Sel::Image(iid) => {
+                self.project.images.remove(&iid);
+            }
         }
         self.project.touch();
         self.sel = None;
@@ -1092,12 +1340,20 @@ impl App {
     }
 
     pub(crate) fn start_place_comp(&mut self, name: &str, version: u32) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+            self.log("W - Open a schematic sheet first before placing components");
+            return;
+        }
         self.tool = Tool::PlaceComp { name: name.to_string(), version, rot: 0 };
         self.dnd = true;
         self.focus_canvas = true;
     }
 
     pub(crate) fn place_next_unplaced(&mut self) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+            self.log("W - Open a schematic sheet first before placing symbols");
+            return;
+        }
         let dev = match self.sel {
             Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device),
             _ => None,
@@ -1116,8 +1372,11 @@ impl App {
     /// Open the shared properties dialog for the selected sheets (prefilled from the first one).
     pub(crate) fn open_multi_sheet_props(&mut self) {
         self.sheet_sel.retain(|id| self.project.sheet(*id).is_some());
-        if self.sheet_sel.is_empty() {
+        if self.sheet_sel.is_empty() && self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() {
             self.sheet_sel.insert(self.cur_sheet);
+        }
+        if self.sheet_sel.is_empty() {
+            return;
         }
         let sel: Vec<Sheet> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).cloned().collect();
         // a value all selected sheets share is shown; one that differs is left blank
@@ -1197,9 +1456,19 @@ impl App {
     }
 
     pub(crate) fn goto_sheet(&mut self, id: Id) {
+        if id == 0 || self.project.sheet(id).is_none() {
+            return;
+        }
+        if !self.open_sheets.contains(&id) {
+            self.open_sheets.push(id);
+        }
         if self.cur_sheet != id {
+            let was_empty = self.cur_sheet == 0;
             self.cur_sheet = id;
-            self.sel = None;
+            self.clear_selection();
+            if was_empty {
+                self.need_fit = true;
+            }
             if let Tool::Wire(_) = self.tool {
                 self.tool = Tool::Wire(vec![]);
             }
@@ -1207,6 +1476,15 @@ impl App {
     }
 
     pub(crate) fn step_sheet(&mut self, delta: i32) {
+        if self.project.sheets.is_empty() {
+            return;
+        }
+        if self.cur_sheet == 0 {
+            let idx = if delta >= 0 { 0 } else { self.project.sheets.len() - 1 };
+            let id = self.project.sheets[idx].id;
+            self.goto_sheet(id);
+            return;
+        }
         let i = self.project.sheet_index(self.cur_sheet) as i32 + delta;
         if i >= 0 && (i as usize) < self.project.sheets.len() {
             let id = self.project.sheets[i as usize].id;
@@ -1223,7 +1501,7 @@ impl App {
     }
 
     pub(crate) fn delete_sheet(&mut self) {
-        if self.project.sheets.len() <= 1 {
+        if self.project.sheets.len() <= 1 || self.project.sheet(self.cur_sheet).is_none() {
             return;
         }
         self.checkpoint();
@@ -1236,7 +1514,10 @@ impl App {
         self.project.wires.retain(|_, w| w.sheet != id);
         self.project.nodes.retain(|_, n| n.sheet != id);
         self.project.texts.retain(|_, t| t.sheet != id);
+        self.project.fields.retain(|_, f| f.sheet != id);
+        self.project.images.retain(|_, im| im.sheet != id);
         self.project.sheets.retain(|s| s.id != id);
+        self.open_sheets.retain(|x| *x != id);
         self.project.touch();
         self.ensure_sheet();
         self.log("I - Sheet deleted; its symbols are now unplaced");
@@ -1249,7 +1530,65 @@ impl App {
 
     // ───────────── canvas ─────────────
 
+    pub(crate) fn sheet_tab_bar(&mut self, ui: &mut egui::Ui) {
+        if self.open_sheets.is_empty() {
+            return;
+        }
+        let mut goto = None;
+        let mut close = None;
+        let mut close_others = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let tabs: Vec<(Id, String, String)> = self
+                .open_sheets
+                .iter()
+                .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
+                .collect();
+            for (id, name, title) in tabs {
+                let active = id == self.cur_sheet;
+                let bg = if active { Color32::WHITE } else { Color32::from_rgb(224, 224, 224) };
+                let stroke = Stroke::new(1.0, if active { Color32::from_rgb(160, 160, 160) } else { Color32::from_rgb(196, 196, 196) });
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(stroke)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        let r = ui
+                            .add(egui::Label::new(egui::RichText::new(format!("Sheet {name}")).strong().color(if active { Color32::BLACK } else { Color32::from_rgb(60, 60, 60) })).sense(Sense::click()))
+                            .on_hover_text(format!("Sheet {name} – {title} (middle-click or × to close)"));
+                        if r.clicked() {
+                            goto = Some(id);
+                        }
+                        if r.middle_clicked() {
+                            close = Some(id);
+                        }
+                        r.context_menu(|ui| {
+                            if crate::menus::item(ui, "Close", "Ctrl+F4", true) {
+                                close = Some(id);
+                            }
+                            if crate::menus::item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
+                                close_others = Some(id);
+                            }
+                        });
+                        if ui.add(egui::Button::new(egui::RichText::new("×").small()).frame(false)).on_hover_text("Close sheet").clicked() {
+                            close = Some(id);
+                        }
+                    });
+            }
+        });
+        if let Some(id) = goto {
+            self.goto_sheet(id);
+        }
+        if let Some(id) = close_others {
+            self.close_other_sheets(id);
+        }
+        if let Some(id) = close {
+            self.close_sheet(id);
+        }
+    }
+
     pub(crate) fn canvas(&mut self, ui: &mut egui::Ui) {
+        self.sheet_tab_bar(ui);
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = resp.rect;
         if self.focus_canvas {
@@ -1257,9 +1596,21 @@ impl App {
             self.focus_canvas = false;
         }
         painter.rect_filled(rect, 0.0, CANVAS_BG);
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.mouse_mm = None;
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "No sheet open — double-click a sheet in the Sheets tree to open it",
+                FontId::proportional(14.0),
+                Color32::from_rgb(100, 100, 100),
+            );
+            return;
+        }
+        let sf = self.project.sheet_frame(self.cur_sheet);
         if self.need_fit && rect.width() > 50.0 {
-            self.zoom = ((rect.width() - 24.0) / self.project.frame.size()[0]).min((rect.height() - 16.0) / self.project.frame.size()[1]);
-            self.pan = vec2((rect.width() - self.project.frame.size()[0] * self.zoom) / 2.0, (rect.height() - self.project.frame.size()[1] * self.zoom) / 2.0);
+            self.zoom = ((rect.width() - 24.0) / sf.size()[0]).min((rect.height() - 16.0) / sf.size()[1]);
+            self.pan = vec2((rect.width() - sf.size()[0] * self.zoom) / 2.0, (rect.height() - sf.size()[1] * self.zoom) / 2.0);
             self.need_fit = false;
         }
         if let Some((lo, hi)) = self.zoom_req.take() {
@@ -1308,16 +1659,17 @@ impl App {
         self.canvas_input(&resp, rect);
         self.refresh();
 
-        let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, self.project.frame.size()));
+        let sf = self.project.sheet_frame(self.cur_sheet);
+        let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, sf.size()));
         painter.rect_filled(paper.translate(vec2(3.0, 3.0)), 0.0, Color32::from_rgb(190, 190, 190));
         painter.rect_filled(paper, 0.0, Color32::WHITE);
         if self.show_grid && self.zoom > 3.0 {
             let g = self.project.settings.grid_mm;
             let step = if self.zoom * g < 8.0 { g * 4.0 } else { g };
-            let mut x = (self.project.frame.frame_lo()[0] / step).ceil() * step;
-            while x < self.project.frame.frame_hi()[0] {
-                let mut y = (self.project.frame.frame_lo()[1] / step).ceil() * step;
-                while y < self.project.frame.title_y() {
+            let mut x = (sf.frame_lo()[0] / step).ceil() * step;
+            while x < sf.frame_hi()[0] {
+                let mut y = (sf.frame_lo()[1] / step).ceil() * step;
+                while y < sf.title_y() {
                     let sp = self.to_screen(rect, [x, y]);
                     if rect.contains(sp) {
                         painter.rect_filled(Rect::from_center_size(sp, vec2(1.0, 1.0)), 0.0, Color32::from_rgb(175, 175, 175));
@@ -1377,6 +1729,11 @@ impl App {
             Some(Sel::Field(f)) => {
                 if let Some(fd) = self.project.fields.get(&f) {
                     pen.rect(fd.lo, fd.hi, 0.5, SEL, None);
+                }
+            }
+            Some(Sel::Image(im_id)) => {
+                if let Some(im) = self.project.images.get(&im_id) {
+                    pen.rect([im.x, im.y], [im.x + im.w, im.y + im.h], 0.5, SEL, None);
                 }
             }
             None => {}
@@ -1467,6 +1824,38 @@ impl Pen for EguiPen {
     fn screen(&self) -> bool {
         self.open_ends
     }
+    fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
+        let r = Rect::from_two_pos(self.p(a), self.p(b));
+        if img.width == 0 || img.height == 0 {
+            self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, c32(render::FRAME_INK)), StrokeKind::Middle);
+            return;
+        }
+        let Some(rgba) = img.to_rgba() else {
+            self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, c32(render::FRAME_INK)), StrokeKind::Middle);
+            return;
+        };
+        let step_x = ((img.width as f32 / 96.0).ceil() as u32).max(1);
+        let step_y = ((img.height as f32 / 96.0).ceil() as u32).max(1);
+        let sx = r.width() / img.width as f32;
+        let sy = r.height() / img.height as f32;
+        let pw = (step_x as f32 * sx).max(1.0);
+        let ph = (step_y as f32 * sy).max(1.0);
+        let mut y = 0u32;
+        while y < img.height {
+            let mut x = 0u32;
+            while x < img.width {
+                let idx = ((y * img.width + x) * 4) as usize;
+                let alpha = rgba[idx + 3];
+                if alpha > 8 {
+                    let col = Color32::from_rgba_unmultiplied(rgba[idx], rgba[idx + 1], rgba[idx + 2], alpha);
+                    let cell = Rect::from_min_size(r.min + vec2(x as f32 * sx, y as f32 * sy), vec2(pw, ph));
+                    self.painter.rect_filled(cell, 0.0, col);
+                }
+                x += step_x;
+            }
+            y += step_y;
+        }
+    }
 }
 
 pub(crate) fn natural(s: &str) -> (String, u64, String) {
@@ -1538,24 +1927,25 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
         self.refresh();
+        let sheet_part = self
+            .project
+            .sheet(self.cur_sheet)
+            .map(|s| {
+                let mut t = String::new();
+                if !s.hla.is_empty() {
+                    t += &format!("{}{}\\", self.project.settings.sep_hla, s.hla);
+                }
+                if !s.loc.is_empty() {
+                    t += &format!("{}{}\\", self.project.settings.sep_loc, s.loc);
+                }
+                format!(" - [Sheet {}{}]", t, s.name)
+            })
+            .unwrap_or_default();
         let title = format!(
-            "{}{} - Ohmline - [Sheet {}]",
+            "{}{} - Ohmline{}",
             self.project.name,
             if self.project.rev != self.saved_rev { "*" } else { "" },
-            // as the reference shows it: [Sheet =K14\+S1.R\9]
-            self.project
-                .sheet(self.cur_sheet)
-                .map(|s| {
-                    let mut t = String::new();
-                    if !s.hla.is_empty() {
-                        t += &format!("{}{}\\", self.project.settings.sep_hla, s.hla);
-                    }
-                    if !s.loc.is_empty() {
-                        t += &format!("{}{}\\", self.project.settings.sep_loc, s.loc);
-                    }
-                    t + &s.name
-                })
-                .unwrap_or_default()
+            sheet_part
         );
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1678,6 +2068,37 @@ mod tests {
         std::fs::create_dir_all(blocked.join("x.ohm")).unwrap();
         assert!(super::write_safely(&blocked.join("x.ohm"), b"new").is_err());
         assert!(blocked.join("x.ohm").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn g7_g15_open_project_starts_with_no_sheet_open_and_tracks_open_tabs() {
+        let dir = std::env::temp_dir().join(format!("ohmline-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("demo.ohm");
+        let lib = crate::seed::library();
+        let proj = crate::seed::demo_project(&lib);
+        std::fs::write(&path, serde_json::to_vec(&proj).unwrap()).unwrap();
+
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, Some(path));
+        // G15: opening a project from disk starts with no sheet open (e3_strict)
+        assert_eq!(app.cur_sheet, 0);
+        assert!(app.open_sheets.is_empty());
+
+        // G7: opening sheets adds them to open_sheets; closing active switches to neighbour; close_all returns to 0
+        let s1 = app.project.sheets[1].id;
+        let s2 = app.project.sheets[2].id;
+        app.goto_sheet(s1);
+        app.goto_sheet(s2);
+        assert_eq!(app.open_sheets, vec![s1, s2]);
+        assert_eq!(app.cur_sheet, s2);
+        app.close_sheet(s2);
+        assert_eq!(app.open_sheets, vec![s1]);
+        assert_eq!(app.cur_sheet, s1);
+        app.close_all_sheets();
+        assert_eq!(app.cur_sheet, 0);
+        assert!(app.open_sheets.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

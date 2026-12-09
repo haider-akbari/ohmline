@@ -45,7 +45,7 @@ pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
                 if loc.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_loc, loc) },
                 c.part_number.clone(),
                 c.supplier.clone(),
-                c.description.clone(),
+                p.tr(&c.description),
                 if hla.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_hla, hla) },
             ],
         ));
@@ -61,6 +61,8 @@ pub struct TermCol {
     pub external: Vec<String>,
     pub number: String,
     pub potential: String,
+    /// True when this terminal shares its electrical potential with the next column on the page (G43).
+    pub jumper_next: bool,
 }
 
 /// One terminal list page: a strip (or part of a long strip).
@@ -71,29 +73,47 @@ pub struct TermPage {
 }
 
 pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
-    let mut strips: BTreeMap<(String, u64, String), (String, Vec<&Device>)> = BTreeMap::new();
+    let filter = &p.settings.terminal_plan_strips;
+    let mut strips: BTreeMap<(String, u64, String), String> = BTreeMap::new();
     for dev in p.devices.values() {
         if p.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
             let des = p.designation(dev);
-            strips.entry(natural_key(&des)).or_insert_with(|| (des.clone(), vec![])).1.push(dev);
+            if !filter.is_empty() && !filter.contains(&des) {
+                continue;
+            }
+            strips.entry(natural_key(&des)).or_insert(des);
         }
     }
     let mut pages = vec![];
-    for (_, (strip, mut terms)) in strips {
-        terms.sort_by_key(|t| natural_key(&t.pin_names.values().next().cloned().unwrap_or_default()));
+    for (_, strip) in strips {
+        let term_ids = p.strip_terminals_by_designation(&strip);
+        let terms: Vec<&Device> = term_ids.iter().filter_map(|id| p.devices.get(id)).collect();
         let mut cols = vec![];
+        let mut col_pots: Vec<Option<usize>> = vec![];
         let mut kinds: Vec<(String, String)> = vec![];
         for t in &terms {
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
             kinds.push((p.device_comp(t).map(|c| c.part_number.clone()).unwrap_or_default(), tno.clone()));
             let gate = p.device_gates(t.id).into_iter().find(|g| g.sheet.is_some());
-            let mut col = TermCol { placement: String::new(), internal: vec![], external: vec![], number: tno, potential: String::new() };
+            let mut col = TermCol {
+                placement: String::new(),
+                internal: vec![],
+                external: vec![],
+                number: tno,
+                potential: String::new(),
+                jumper_next: false,
+            };
+            let mut pot_idx = None;
             if let Some(g) = gate {
                 if let Some(s) = g.sheet.and_then(|s| p.sheet(s)) {
-                    col.placement = format!("/{}.{}{}", s.name, p.frame.row_of(g.y), p.frame.column_of(g.x));
+                    let sf = p.sheet_frame(s.id);
+                    col.placement = format!("/{}.{}{}", s.name, sf.row_of(g.y), sf.column_of(g.x));
                 }
                 for node_no in [1u32, 2] {
                     let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
+                    if pot_idx.is_none() && d.pin_connected.get(pi).copied().unwrap_or(false) {
+                        pot_idx = Some(d.pot_of_pin[pi]);
+                    }
                     if col.potential.is_empty() {
                         col.potential = d.potentials[d.pot_of_pin[pi]].signal.clone();
                     }
@@ -108,21 +128,36 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 col.external = external;
             }
             cols.push(col);
+            col_pots.push(pot_idx);
         }
         // long strips continue on further pages
         let mut chunks: Vec<Vec<TermCol>> = vec![];
+        let mut pot_chunks: Vec<Vec<Option<usize>>> = vec![];
         let mut cur = vec![];
-        for c in cols {
+        let mut cur_p = vec![];
+        for (c, pi) in cols.into_iter().zip(col_pots) {
             cur.push(c);
+            cur_p.push(pi);
             if cur.len() == TERMS_PER_PAGE {
                 chunks.push(std::mem::take(&mut cur));
+                pot_chunks.push(std::mem::take(&mut cur_p));
             }
         }
         if !cur.is_empty() {
             chunks.push(cur);
+            pot_chunks.push(cur_p);
         }
         let mut start = 0;
-        for chunk in chunks {
+        for (mut chunk, pchunk) in chunks.into_iter().zip(pot_chunks) {
+            if p.settings.terminal_plan_jumpers {
+                for i in 0..chunk.len().saturating_sub(1) {
+                    if let (Some(a), Some(b)) = (pchunk[i], pchunk[i + 1]) {
+                        if a == b {
+                            chunk[i].jumper_next = true;
+                        }
+                    }
+                }
+            }
             let mut types: Vec<String> = vec![];
             let part = &kinds[start..start + chunk.len()];
             let mut i = 0;

@@ -12,6 +12,7 @@ impl App {
         self.frame_editor(ctx);
         self.pdf_windows(ctx);
         self.revision_windows(ctx);
+        self.translations_window(ctx);
         let mut open = self.props.is_some();
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
@@ -30,6 +31,7 @@ impl App {
                 Props::Sheets => "Properties of Selected Sheets",
                 Props::Project => "Project Settings",
                 Props::Field(_) => "Field Properties",
+                Props::Image(_) => "Image Properties",
             };
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(420.0).show(ctx, |ui| {
                 changed = self.props_ui(ui, pr);
@@ -79,6 +81,10 @@ impl App {
             let mut open = true;
             let tables = self.all_reports();
             let mut tab = self.report_tab.min(tables.len() - 1);
+            let mut term_rename: Option<(Id, String)> = None;
+            let mut term_reorder: Option<(Id, usize)> = None;
+            let mut strip_renum: Option<(String, u32)> = None;
+            let mut open_tp_cfg = false;
             crate::dialog::Dialog::new("Reports").open(&mut open).default_size([980.0, 520.0]).resizable(true).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (i, t) in tables.iter().enumerate() {
@@ -93,25 +99,156 @@ impl App {
                     }
                 });
                 ui.separator();
-                let t = &tables[tab];
-                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new("report_grid").striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
-                        for h in &t.header {
-                            ui.strong(*h);
+                if tab == 3 {
+                    // G33: Interactive Terminal Plan editing (rename terminal, reorder without renaming, renumber strip from chosen start)
+                    let mut strips: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+                    for d in self.project.devices.values() {
+                        if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                            strips.insert(self.project.designation(d));
                         }
-                        ui.end_row();
-                        for r in &t.rows {
-                            for c in r {
-                                ui.label(c);
+                    }
+                    let strip_list: Vec<String> = strips.into_iter().collect();
+                    let sel_id = ui.make_persistent_id("tp_edit_strip");
+                    let start_id = ui.make_persistent_id("tp_edit_start");
+                    let mut sel_strip: String = ui.data(|m| m.get_temp(sel_id)).unwrap_or_else(|| strip_list.first().cloned().unwrap_or_default());
+                    if !strip_list.contains(&sel_strip) {
+                        sel_strip = strip_list.first().cloned().unwrap_or_default();
+                    }
+                    let mut renum_start: u32 = ui.data(|m| m.get_temp(start_id)).unwrap_or(1);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Strip:");
+                        egui::ComboBox::from_id_salt("tp_strip_cb").selected_text(&sel_strip).show_ui(ui, |ui| {
+                            for s in &strip_list {
+                                ui.selectable_value(&mut sel_strip, s.clone(), s);
                             }
-                            ui.end_row();
+                        });
+                        ui.label("Start #:");
+                        ui.add(egui::DragValue::new(&mut renum_start).range(1..=99999));
+                        if ui.add_enabled(!sel_strip.is_empty(), egui::Button::new("Renumber strip")).clicked() {
+                            strip_renum = Some((sel_strip.clone(), renum_start));
+                        }
+                        ui.separator();
+                        if ui.button("Configure Terminal Plan Sheets…").clicked() {
+                            open_tp_cfg = true;
                         }
                     });
-                });
+                    ui.data_mut(|m| {
+                        m.insert_temp(sel_id, sel_strip);
+                        m.insert_temp(start_id, renum_start);
+                    });
+                    ui.separator();
+                    let t = &tables[tab];
+                    let mut row_meta: Vec<(String, Id, usize, usize)> = vec![];
+                    {
+                        let mut by_strip: std::collections::BTreeMap<(String, u64, String), String> = Default::default();
+                        for dev in self.project.devices.values() {
+                            if self.project.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                                let des = self.project.designation(dev);
+                                by_strip.entry(crate::reports::natural_key(&des)).or_insert(des);
+                            }
+                        }
+                        for (_, sdes) in by_strip {
+                            let ids = self.project.strip_terminals_by_designation(&sdes);
+                            let len = ids.len();
+                            for (idx, id) in ids.into_iter().enumerate() {
+                                row_meta.push((sdes.clone(), id, idx, len));
+                            }
+                        }
+                    }
+                    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Grid::new("tp_edit_grid").striped(true).spacing([10.0, 3.0]).show(ui, |ui| {
+                            ui.strong("Order");
+                            for h in &t.header {
+                                ui.strong(*h);
+                            }
+                            ui.end_row();
+                            for (ri, r) in t.rows.iter().enumerate() {
+                                if let Some((_, dev_id, idx, len)) = row_meta.get(ri).cloned() {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        if ui.add_enabled(idx > 0, egui::Button::new("↑").small()).on_hover_text("Move earlier in strip without renaming").clicked() {
+                                            term_reorder = Some((dev_id, idx - 1));
+                                        }
+                                        if ui.add_enabled(idx + 1 < len, egui::Button::new("↓").small()).on_hover_text("Move later in strip without renaming").clicked() {
+                                            term_reorder = Some((dev_id, idx + 1));
+                                        }
+                                    });
+                                    ui.label(&r[0]);
+                                    let cell_id = ui.make_persistent_id(("tp_tno", dev_id));
+                                    let mut val: String = ui.data(|m| m.get_temp(cell_id)).unwrap_or_else(|| r[1].clone());
+                                    let resp = ui.add_sized([64.0, 18.0], egui::TextEdit::singleline(&mut val).id(cell_id));
+                                    if resp.has_focus() {
+                                        ui.data_mut(|m| m.insert_temp(cell_id, val.clone()));
+                                    } else if resp.lost_focus() {
+                                        ui.data_mut(|m| m.remove::<String>(cell_id));
+                                        if val != r[1] {
+                                            term_rename = Some((dev_id, val));
+                                        }
+                                    } else {
+                                        ui.data_mut(|m| m.remove::<String>(cell_id));
+                                    }
+                                    for c in r.iter().skip(2) {
+                                        ui.label(c);
+                                    }
+                                } else {
+                                    ui.label("");
+                                    for c in r {
+                                        ui.label(c);
+                                    }
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                } else {
+                    let t = &tables[tab];
+                    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Grid::new("report_grid").striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
+                            for h in &t.header {
+                                ui.strong(*h);
+                            }
+                            ui.end_row();
+                            for r in &t.rows {
+                                for c in r {
+                                    ui.label(c);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
             });
+            if let Some((dev_id, new_no)) = term_rename {
+                self.checkpoint();
+                match self.project.set_terminal_number(dev_id, &new_no) {
+                    Ok(()) => self.log(format!("I - Terminal number changed to {}", new_no.trim())),
+                    Err(e) => {
+                        self.undo.pop();
+                        self.log(format!("W - {e}"));
+                    }
+                }
+            }
+            if let Some((dev_id, to_idx)) = term_reorder {
+                self.checkpoint();
+                if !self.project.reorder_terminal_in_strip(dev_id, to_idx) {
+                    self.undo.pop();
+                } else {
+                    self.log("I - Terminal reordered in strip");
+                }
+            }
+            if let Some((strip, start)) = strip_renum {
+                self.checkpoint();
+                let n = self.project.renumber_terminal_strip(&strip, start);
+                self.log(format!("I - {n} terminal(s) on {strip} renumbered from {start}"));
+            }
+            if open_tp_cfg {
+                self.open_terminal_plan_dialog();
+            }
             self.report_tab = tab;
             self.show_reports = open;
         }
+        self.pin_warning_window(ctx);
+        self.terminal_plan_window(ctx);
         if let EditorAction::Saved(name, v) = self.editor.ui(ctx, &mut self.lib) {
             self.log(format!("I - Component {name} saved to library as version {v}"));
             self.save_library();
@@ -169,6 +306,7 @@ impl App {
                 }
             }
             Props::Sheet(id) => {
+                let def_paper = self.project.frame.paper;
                 if let Some(s) = self.project.sheets.iter_mut().find(|s| s.id == id) {
                     egui::Grid::new("sheetp").num_columns(2).show(ui, |ui| {
                         ui.label("Sheet number");
@@ -176,6 +314,21 @@ impl App {
                         ui.end_row();
                         ui.label("Title");
                         changed |= ui.text_edit_singleline(&mut s.title).changed();
+                        ui.end_row();
+                        ui.label("Format");
+                        let fmt_lbl = match s.paper {
+                            None => format!("{} (project default)", def_paper.name()),
+                            Some(p) => p.name().to_string(),
+                        };
+                        egui::ComboBox::from_id_salt("sheetp_fmt").selected_text(fmt_lbl).show_ui(ui, |ui| {
+                            changed |= ui.selectable_value(&mut s.paper, None, format!("{} (project default)", def_paper.name())).changed();
+                            for p in Paper::ALL {
+                                changed |= ui.selectable_value(&mut s.paper, Some(p), p.name()).changed();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Characteristic");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.characteristic).hint_text("<no entry>")).changed();
                         ui.end_row();
                         ui.label("Document type");
                         egui::ComboBox::from_id_salt("doct").selected_text(format!("{:?}", s.doc_type)).show_ui(ui, |ui| {
@@ -276,61 +429,400 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button(format!("Apply to the {} devices inside", devs.len())).clicked() {
                         self.checkpoint();
+                        let (sh_h, sh_l) = self.project.sheet(f2.sheet).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+                        let eff_h = if f2.hla.is_empty() { sh_h } else { f2.hla.clone() };
+                        let eff_l = if f2.loc.is_empty() { sh_l } else { f2.loc.clone() };
                         for d in &devs {
-                            self.project.assign_area(*d, &f2.hla, &f2.loc);
+                            self.project.assign_area(*d, &eff_h, &eff_l);
                         }
-                        self.messages.push(format!("I - {} devices in the field now ={} +{}", devs.len(), f2.hla, f2.loc));
+                        self.messages.push(format!("I - {} devices in the field now ={} +{}", devs.len(), eff_h, eff_l));
                         changed = true;
                     }
-                    if ui.button("Delete field").clicked() {
-                        self.checkpoint();
-                        self.project.fields.remove(&id);
-                        self.sel = None;
-                        changed = true;
-                    }
+                        if ui.button("Delete field").clicked() {
+                            self.checkpoint();
+                            self.project.fields.remove(&id);
+                            self.sel = None;
+                            changed = true;
+                        }
+                    });
+            }
+            Props::Image(id) => {
+                let Some(im) = self.project.images.get(&id).cloned() else { return false };
+                let mut im2 = im.clone();
+                egui::Grid::new("imagep").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut im2.name);
+                    ui.end_row();
+                    ui.label("Position X / Y (mm)");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut im2.x).speed(0.5).suffix(" mm"));
+                        ui.add(egui::DragValue::new(&mut im2.y).speed(0.5).suffix(" mm"));
+                    });
+                    ui.end_row();
+                    ui.label("Width / Height (mm)");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut im2.w).speed(0.5).range(1.0..=500.0).suffix(" mm"));
+                        ui.add(egui::DragValue::new(&mut im2.h).speed(0.5).range(1.0..=500.0).suffix(" mm"));
+                    });
+                    ui.end_row();
+                    ui.label("Pixels");
+                    ui.label(format!("{} × {} px", im2.image.width, im2.image.height));
+                    ui.end_row();
                 });
+                if im2.x != im.x || im2.y != im.y || im2.w != im.w || im2.h != im.h || im2.name != im.name {
+                    self.project.images.insert(id, im2);
+                    changed = true;
+                }
+                if ui.button("Delete image").clicked() {
+                    self.checkpoint();
+                    self.project.images.remove(&id);
+                    self.sel = None;
+                    changed = true;
+                }
             }
             Props::Project => {
                 let p = &mut self.project;
-                egui::Grid::new("projp").num_columns(2).show(ui, |ui| {
-                    ui.label("Project name");
-                    changed |= ui.text_edit_singleline(&mut p.name).changed();
-                    ui.end_row();
-                    ui.label("Order number");
-                    changed |= ui.text_edit_singleline(&mut p.order_no).changed();
-                    ui.end_row();
-                    ui.label("Grid (mm)");
-                    changed |= ui.add(egui::DragValue::new(&mut p.settings.grid_mm).speed(0.5).range(0.5..=20.0)).changed();
-                    ui.end_row();
-                    ui.label("Wire numbering");
-                    egui::ComboBox::from_id_salt("pnum").selected_text(format!("{:?}", p.settings.numbering)).show_ui(ui, |ui| {
-                        changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Number, "Number").changed();
-                        changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::SheetNumber, "Sheet.Number").changed();
-                        changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Signal, "Signal").changed();
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    ui.strong("General");
+                    egui::Grid::new("projp_gen").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.label("Project name");
+                        changed |= ui.text_edit_singleline(&mut p.name).changed();
+                        ui.end_row();
+                        ui.label("Order number");
+                        changed |= ui.text_edit_singleline(&mut p.order_no).changed();
+                        ui.end_row();
+                        ui.label("Working grid (mm)");
+                        changed |= ui.add(egui::DragValue::new(&mut p.settings.grid_mm).speed(0.5).range(0.5..=20.0)).changed();
+                        ui.end_row();
+                        ui.label("Snap size (mm)");
+                        changed |= ui.add(egui::DragValue::new(&mut p.settings.snap_mm).speed(0.25).range(0.25..=10.0)).changed();
+                        ui.end_row();
+                        ui.label("Active language");
+                        ui.horizontal(|ui| {
+                            let cur_lang = if p.settings.language.is_empty() { "Default (source)".to_string() } else { p.settings.language.clone() };
+                            let mut langs_set = std::collections::BTreeSet::new();
+                            for m in p.translations.values() {
+                                for l in m.keys() {
+                                    langs_set.insert(l.clone());
+                                }
+                            }
+                            egui::ComboBox::from_id_salt("proj_lang").selected_text(cur_lang).show_ui(ui, |ui| {
+                                changed |= ui.selectable_value(&mut p.settings.language, String::new(), "Default (source)").changed();
+                                for l in &langs_set {
+                                    changed |= ui.selectable_value(&mut p.settings.language, l.clone(), l).changed();
+                                }
+                            });
+                            if ui.button("Translations…").clicked() {
+                                self.show_translations = true;
+                            }
+                        });
+                        ui.end_row();
                     });
-                    ui.end_row();
-                    ui.label("Start value");
-                    changed |= ui.add(egui::DragValue::new(&mut p.settings.number_start).range(0..=99999)).changed();
-                    ui.end_row();
-                    ui.label("Terminals interrupt numbering");
-                    changed |= ui.checkbox(&mut p.settings.terminals_interrupt, "").changed();
-                    ui.end_row();
-                    ui.label("Reconnect after deleting symbols");
-                    changed |= ui.checkbox(&mut p.settings.reconnect_after_delete, "").changed();
-                    ui.end_row();
-                    ui.label("Number user signals too");
-                    changed |= ui.checkbox(&mut p.settings.number_all, "").changed();
-                    ui.end_row();
-                    ui.label("Separators = + - :");
-                    ui.horizontal(|ui| {
-                        for s in [&mut p.settings.sep_hla, &mut p.settings.sep_loc, &mut p.settings.sep_dev, &mut p.settings.sep_pin] {
-                            changed |= ui.add(egui::TextEdit::singleline(s).desired_width(22.0)).changed();
-                        }
+                    ui.separator();
+                    ui.strong("Connection");
+                    egui::Grid::new("projp_con").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.label("Wire numbering");
+                        egui::ComboBox::from_id_salt("pnum").selected_text(format!("{:?}", p.settings.numbering)).show_ui(ui, |ui| {
+                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Number, "Number").changed();
+                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::SheetNumber, "Sheet.Number").changed();
+                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Signal, "Signal").changed();
+                        });
+                        ui.end_row();
+                        ui.label("Start value");
+                        changed |= ui.add(egui::DragValue::new(&mut p.settings.number_start).range(0..=99999)).changed();
+                        ui.end_row();
+                        ui.label("Terminals interrupt numbering");
+                        changed |= ui.checkbox(&mut p.settings.terminals_interrupt, "").changed();
+                        ui.end_row();
+                        ui.label("Number user signals too");
+                        changed |= ui.checkbox(&mut p.settings.number_all, "").changed();
+                        ui.end_row();
+                        ui.label("Allow inserting symbol in connection");
+                        changed |= ui.checkbox(&mut p.settings.insert_into_wire, "").changed();
+                        ui.end_row();
+                        ui.label("Reconnect after deleting symbols");
+                        changed |= ui.checkbox(&mut p.settings.reconnect_after_delete, "").changed();
+                        ui.end_row();
+                        ui.label("Allow net loops");
+                        changed |= ui.checkbox(&mut p.settings.allow_net_loops, "").changed();
+                        ui.end_row();
+                        ui.label("Keep clicked wire points (free angle)");
+                        changed |= ui.checkbox(&mut p.settings.wire_free_angle, "Shift toggles orthogonal").changed();
+                        ui.end_row();
+                        ui.label("Continuous connection drawing");
+                        changed |= ui.checkbox(&mut p.settings.wire_continuous, "Stay in connection tool after drop").changed();
+                        ui.end_row();
+                        ui.label("Connect and Wire");
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut p.settings.use_default_wire, false, "Connect only graphically").changed();
+                            changed |= ui.radio_value(&mut p.settings.use_default_wire, true, "Connect and use default wire").changed();
+                        });
+                        ui.end_row();
+                        ui.label("Default wire type");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut p.settings.default_wire_type).desired_width(110.0)).changed();
+                        ui.end_row();
                     });
-                    ui.end_row();
+                    ui.separator();
+                    ui.strong("Placement");
+                    egui::Grid::new("projp_plc").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.label("Separators = + - :");
+                        ui.horizontal(|ui| {
+                            for s in [&mut p.settings.sep_hla, &mut p.settings.sep_loc, &mut p.settings.sep_dev, &mut p.settings.sep_pin] {
+                                changed |= ui.add(egui::TextEdit::singleline(s).desired_width(22.0)).changed();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Shorten HLA/location against sheet/field");
+                        changed |= ui.checkbox(&mut p.settings.shorten_designation, "").changed();
+                        ui.end_row();
+                        ui.label("Use HLA and location of sheet/field");
+                        changed |= ui.checkbox(&mut p.settings.use_sheet_area, "").changed();
+                        ui.end_row();
+                        ui.label("Rename devices when changing sheet/field =/+");
+                        changed |= ui.checkbox(&mut p.settings.rename_with_sheet_area, "").changed();
+                        ui.end_row();
+                    });
                 });
             }
         }
         changed
+    }
+
+    pub(crate) fn pin_warning_window(&mut self, ctx: &egui::Context) {
+        let Some(warn) = self.pending_pin_warn.clone() else { return };
+        let mut open = true;
+        let mut answer = None;
+        let title = match &warn.action {
+            PendingPinAction::ChangeComponent { .. } => "Component Change – Pin Signal Warning",
+            PendingPinAction::UpdateFromLibrary => "Update from Library – Pin Signal Warning",
+        };
+        crate::dialog::Dialog::new(title).open(&mut open).default_width(520.0).resizable(true).show(ctx, |ui| {
+            ui.label("The following connected pins will change signal or connection position:");
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                egui::Grid::new("pin_warn_grid").striped(true).num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
+                    ui.strong("Device");
+                    ui.strong("Pin");
+                    ui.strong("Impact");
+                    ui.end_row();
+                    for imp in &warn.impacts {
+                        ui.label(&imp.designation);
+                        ui.label(&imp.pin_name);
+                        ui.label(&imp.detail);
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.label("Proceed with this change?");
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
+        match (answer, open) {
+            (Some(0), _) => {
+                self.pending_pin_warn = None;
+                match warn.action {
+                    PendingPinAction::ChangeComponent { dev_id, name, version } => {
+                        self.apply_change_component(dev_id, &name, version);
+                    }
+                    PendingPinAction::UpdateFromLibrary => {
+                        self.apply_update_from_library();
+                    }
+                }
+            }
+            (Some(_), _) | (None, false) => {
+                self.pending_pin_warn = None;
+                self.log("I - Component / library update cancelled; pin connections unchanged");
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn terminal_plan_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dlg) = self.term_plan_dialog.clone() else { return };
+        let mut open = true;
+        let mut answer = None;
+        let mut available: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for d in self.project.devices.values() {
+            if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                available.insert(self.project.designation(d));
+            }
+        }
+        crate::dialog::Dialog::new("Insert Terminal Plan").open(&mut open).default_width(380.0).resizable(true).show(ctx, |ui| {
+            egui::Grid::new("tp_cfg_grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+                ui.label("Sheet name prefix:");
+                ui.add(egui::TextEdit::singleline(&mut dlg.prefix).hint_text("TP (or empty for plain numbers)").desired_width(120.0));
+                ui.end_row();
+                ui.label("Start number:");
+                ui.add(egui::DragValue::new(&mut dlg.start).range(1..=99999));
+                ui.end_row();
+                ui.label("Show jumpers:");
+                ui.checkbox(&mut dlg.jumpers, "Draw jumper bridges on shared potentials");
+                ui.end_row();
+            });
+            ui.separator();
+            ui.checkbox(&mut dlg.all_strips, "Include all terminal strips");
+            if !dlg.all_strips {
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    if available.is_empty() {
+                        ui.label("No terminal strips in project.");
+                    }
+                    for s in &available {
+                        let mut on = dlg.strips.contains(s);
+                        if ui.checkbox(&mut on, s).changed() {
+                            if on {
+                                dlg.strips.insert(s.clone());
+                            } else {
+                                dlg.strips.remove(s);
+                            }
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            let ok_enabled = dlg.all_strips || !dlg.strips.is_empty() || available.is_empty();
+            answer = crate::dialog::buttons(ui, &[("OK", ok_enabled), ("Cancel", true)]);
+        });
+        match (answer, open) {
+            (Some(0), _) => {
+                self.term_plan_dialog = None;
+                self.checkpoint();
+                self.project.settings.terminal_plan_prefix = dlg.prefix.trim().to_string();
+                self.project.settings.terminal_plan_start = dlg.start.max(1);
+                self.project.settings.terminal_plan_jumpers = dlg.jumpers;
+                self.project.settings.terminal_plan_strips = if dlg.all_strips {
+                    vec![]
+                } else {
+                    dlg.strips.into_iter().collect()
+                };
+                self.project.touch();
+                self.refresh();
+                let existed = self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Terminals));
+                let d = std::mem::take(&mut self.derived);
+                let first = crate::reports::update_report_sheets(&mut self.project, &d, ReportKind::Terminals);
+                self.derived = d;
+                if let Some(first) = first {
+                    let n = self.project.sheets.iter().filter(|s| s.report == Some(ReportKind::Terminals)).count();
+                    self.goto_sheet(first);
+                    self.log(format!("I - Terminal List {} as {n} sheet(s)", if existed { "updated" } else { "inserted" }));
+                }
+            }
+            (Some(_), _) | (None, false) => {
+                self.term_plan_dialog = None;
+            }
+            _ => {
+                self.term_plan_dialog = Some(dlg);
+            }
+        }
+    }
+
+    pub(crate) fn translations_window(&mut self, ctx: &egui::Context) {
+        if !self.show_translations {
+            return;
+        }
+        let mut open = true;
+        let mut close_clicked = false;
+        crate::dialog::Dialog::new("Project Translations").open(&mut open).default_width(580.0).resizable(true).show(ctx, |ui| {
+            let mut langs_set = std::collections::BTreeSet::new();
+            for m in self.project.translations.values() {
+                for l in m.keys() {
+                    langs_set.insert(l.clone());
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.label("Active language:");
+                let cur_lang = if self.project.settings.language.is_empty() {
+                    "Default (source)".to_string()
+                } else {
+                    self.project.settings.language.clone()
+                };
+                let mut picked = self.project.settings.language.clone();
+                egui::ComboBox::from_id_salt("tr_active_lang").selected_text(cur_lang).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut picked, String::new(), "Default (source)");
+                    for l in &langs_set {
+                        ui.selectable_value(&mut picked, l.clone(), l);
+                    }
+                });
+                if picked != self.project.settings.language {
+                    self.checkpoint();
+                    self.project.settings.language = picked;
+                    self.project.touch();
+                }
+            });
+            ui.separator();
+            ui.strong("Add or update translation (key or #ID, e.g. 400 or Pump 3)");
+            ui.horizontal(|ui| {
+                ui.label("Lang:");
+                ui.add(egui::TextEdit::singleline(&mut self.tr_draft.0).desired_width(50.0).hint_text("de"));
+                ui.label("Key / Source:");
+                ui.add(egui::TextEdit::singleline(&mut self.tr_draft.1).desired_width(170.0).hint_text("400 or Conveyor Drive"));
+                ui.label("Translated:");
+                ui.add(egui::TextEdit::singleline(&mut self.tr_draft.2).desired_width(170.0).hint_text("Förderantrieb"));
+                let can_add = !self.tr_draft.0.trim().is_empty() && !self.tr_draft.1.trim().is_empty();
+                if ui.add_enabled(can_add, egui::Button::new("Add / Update")).clicked() {
+                    self.checkpoint();
+                    let lang = self.tr_draft.0.trim().to_string();
+                    let src = self.tr_draft.1.clone();
+                    let dst = self.tr_draft.2.clone();
+                    self.project.translations.entry(src).or_default().insert(lang, dst);
+                    self.tr_draft.1.clear();
+                    self.tr_draft.2.clear();
+                    self.project.touch();
+                }
+            });
+            ui.separator();
+            let mut remove_entry: Option<(String, String)> = None;
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                if self.project.translations.is_empty() {
+                    ui.weak("No translation entries defined yet.");
+                } else {
+                    egui::Grid::new("tr_table_grid").striped(true).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.strong("Key / Source");
+                        ui.strong("Lang");
+                        ui.strong("Translation");
+                        ui.strong("");
+                        ui.end_row();
+                        let keys: Vec<String> = self.project.translations.keys().cloned().collect();
+                        for key in keys {
+                            let langs: Vec<String> = self.project.translations.get(&key).map(|m| m.keys().cloned().collect()).unwrap_or_default();
+                            for lang in langs {
+                                ui.label(&key);
+                                ui.label(&lang);
+                                if let Some(val) = self.project.translations.get_mut(&key).and_then(|m| m.get_mut(&lang)) {
+                                    let mut v = val.clone();
+                                    if ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0)).changed() {
+                                        *val = v;
+                                        self.project.touch();
+                                    }
+                                }
+                                if ui.small_button("×").clicked() {
+                                    remove_entry = Some((key.clone(), lang.clone()));
+                                }
+                                ui.end_row();
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some((key, lang)) = remove_entry {
+                self.checkpoint();
+                if let Some(m) = self.project.translations.get_mut(&key) {
+                    m.remove(&lang);
+                    if m.is_empty() {
+                        self.project.translations.remove(&key);
+                    }
+                }
+                let still_has_lang = self.project.translations.values().any(|m| m.contains_key(&lang));
+                if !still_has_lang && self.project.settings.language == lang {
+                    self.project.settings.language.clear();
+                }
+                self.project.touch();
+            }
+            ui.add_space(6.0);
+            if crate::dialog::buttons(ui, &[("Close", true)]) == Some(0) {
+                close_clicked = true;
+            }
+        });
+        self.show_translations = open && !close_clicked;
     }
 }

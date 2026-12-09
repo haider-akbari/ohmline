@@ -25,6 +25,7 @@ impl App {
     }
 
     pub(crate) fn toolbars(&mut self, ui: &mut egui::Ui) {
+        let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
         let is_select = self.tool == Tool::Select;
         let is_wire = matches!(self.tool, Tool::Wire(_));
         let is_text = self.tool == Tool::Text;
@@ -69,13 +70,13 @@ impl App {
                 self.do_redo();
             }
             icons::sep(ui);
-            if icons::button(ui, Ico::Select, "Select / move", true, is_select) {
+            if icons::button(ui, Ico::Select, "Select / move", has_sheet, is_select && has_sheet) {
                 self.tool = Tool::Select;
             }
-            if icons::button(ui, Ico::Text, "Insert text", true, is_text) {
+            if icons::button(ui, Ico::Text, "Insert text", has_sheet, is_text) {
                 self.tool = Tool::Text;
             }
-            if icons::button(ui, Ico::Wire, "Insert connection (C)", true, is_wire) {
+            if icons::button(ui, Ico::Wire, "Insert connection (C)", has_sheet, is_wire) {
                 self.tool = Tool::Wire(vec![]);
             }
             if icons::button(ui, Ico::Net, "Highlight net of selected wire", matches!(self.sel, Some(Sel::Wire(_))) || self.hi_net.is_some(), self.hi_net.is_some()) {
@@ -86,23 +87,23 @@ impl App {
                 }
             }
             icons::sep(ui);
-            if icons::button(ui, Ico::ZoomIn, "Zoom in", true, false) {
+            if icons::button(ui, Ico::ZoomIn, "Zoom in", has_sheet, false) {
                 self.zoom_by(1.25);
             }
-            if icons::button(ui, Ico::ZoomOut, "Zoom out", true, false) {
+            if icons::button(ui, Ico::ZoomOut, "Zoom out", has_sheet, false) {
                 self.zoom_by(0.8);
             }
-            if icons::button(ui, Ico::ZoomFit, "Fit to window (O)", true, false) {
+            if icons::button(ui, Ico::ZoomFit, "Fit to window (O)", has_sheet, false) {
                 self.need_fit = true;
             }
             icons::sep(ui);
-            if icons::button(ui, Ico::Grid, "Show grid", true, self.show_grid) {
+            if icons::button(ui, Ico::Grid, "Show grid", has_sheet, self.show_grid) {
                 self.show_grid = !self.show_grid;
             }
-            if icons::button(ui, Ico::PrevSheet, "Previous sheet (PgUp)", true, false) {
+            if icons::button(ui, Ico::PrevSheet, "Previous sheet (PgUp)", !self.project.sheets.is_empty(), false) {
                 self.step_sheet(-1);
             }
-            if icons::button(ui, Ico::NextSheet, "Next sheet (PgDn)", true, false) {
+            if icons::button(ui, Ico::NextSheet, "Next sheet (PgDn)", !self.project.sheets.is_empty(), false) {
                 self.step_sheet(1);
             }
             icons::sep(ui);
@@ -144,15 +145,15 @@ impl App {
             if icons::button(ui, Ico::NewSheet, "Insert sheet", true, false) {
                 self.add_sheet();
             }
-            if icons::button(ui, Ico::DelSheet, "Delete current sheet", self.project.sheets.len() > 1, false) {
+            if icons::button(ui, Ico::DelSheet, "Delete current sheet", has_sheet && self.project.sheets.len() > 1, false) {
                 self.delete_sheet();
             }
-            if icons::button(ui, Ico::SheetProps, "Sheet properties", true, false) {
+            if icons::button(ui, Ico::SheetProps, "Sheet properties", has_sheet, false) {
                 self.checkpoint();
                 self.props = Some(Props::Sheet(self.cur_sheet));
             }
             icons::sep(ui);
-            if icons::button(ui, Ico::PlaceNext, "Place next symbol of the selected device (slave)", matches!(self.sel, Some(Sel::Gate(_))), false) {
+            if icons::button(ui, Ico::PlaceNext, "Place next symbol of the selected device (slave)", has_sheet && matches!(self.sel, Some(Sel::Gate(_))), false) {
                 self.place_next_unplaced();
             }
             icons::sep(ui);
@@ -220,6 +221,16 @@ impl App {
                     }
                 }
             }
+            let mut udw = self.project.settings.use_default_wire;
+            if ui.checkbox(&mut udw, "Wire marker").on_hover_text("Connect and use default wire: show mid-wire type marker (e.g. H07V-K 1.5mm²-BK)").changed() {
+                self.project.settings.use_default_wire = udw;
+                self.project.touch();
+            }
+            let mut cont = self.project.settings.wire_continuous;
+            if ui.checkbox(&mut cont, "Continuous").on_hover_text("Stay in connection drawing mode after completing each connection").changed() {
+                self.project.settings.wire_continuous = cont;
+                self.project.touch();
+            }
             icons::sep(ui);
             ui.label("Text height");
             egui::ComboBox::from_id_salt("th").width(70.0).selected_text(format!("{} mm", self.text_h)).show_ui(ui, |ui| {
@@ -234,7 +245,7 @@ impl App {
                 // the origin at the bottom left (G6)
                 _ if moving => match &self.drag {
                     Some(d) => {
-                        let h = self.project.frame.size()[1];
+                        let h = self.project.sheet_frame(self.cur_sheet).size()[1];
                         format!(
                             "Move to position ({:.0},{:.0}) Shift ({:.0},{:.0}) · click drops it · Esc aborts",
                             d.last[0],
@@ -328,6 +339,12 @@ impl App {
                 LeftTab::Signals => self.signal_tree(ui),
             });
         });
+        if self.left_tab != LeftTab::Sheet && self.sheet_drag.is_some() && ui.input(|i| i.pointer.any_released()) {
+            self.sheet_drag = None;
+        }
+        if self.left_tab != LeftTab::Devices && self.dev_drag.is_some() && ui.input(|i| i.pointer.any_released()) {
+            self.dev_drag = None;
+        }
         let mut t = self.left_tab;
         Self::tab_strip(
             ui,
@@ -589,6 +606,7 @@ impl App {
         Self::lib_row(ui, w, 0.0, Some(true), false, &root, "", false).on_hover_text("Component library file");
         let filtering = !fa.is_empty() || !fd.is_empty();
         let mut action: Option<(String, u32, bool)> = None;
+        let mut sym_pick: Option<String> = None;
         let mut edit: Option<String> = None;
         for (folder, items) in groups {
             let id = ui.make_persistent_id(("folder", &folder));
@@ -600,26 +618,76 @@ impl App {
             }
             if open || filtering {
                 for (name, ver, pn, desc) in items {
+                    let comp_id = ui.make_persistent_id(("comp_exp", &name, ver));
+                    let mut comp_open = ui.data_mut(|d| *d.get_temp_mut_or(comp_id, false));
                     let sel = self.lib_sel == Some(LibSel::Comp(name.clone(), ver));
-                    let r = Self::lib_row(ui, w, 32.0, None, false, &name, &pn, sel).on_hover_text(&desc);
+                    let gates_info: Vec<(u32, String, String)> = self
+                        .lib
+                        .component(&name, ver)
+                        .map(|c| {
+                            c.gates
+                                .iter()
+                                .map(|g| {
+                                    let pins = g
+                                        .map
+                                        .iter()
+                                        .filter_map(|(_, pno)| c.pin(*pno).map(|p| p.name.clone()))
+                                        .collect::<Vec<_>>()
+                                        .join(",");
+                                    (g.no, g.symbol.clone(), pins)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let r = Self::lib_row(ui, w, 32.0, Some(comp_open), false, &name, &pn, sel).on_hover_text(&desc);
+                    let exp_max_x = r.rect.min.x + 32.0 + 14.0;
                     if r.clicked() {
+                        if r.interact_pointer_pos().map(|p| p.x <= exp_max_x).unwrap_or(false) {
+                            comp_open = !comp_open;
+                            ui.data_mut(|d| d.insert_temp(comp_id, comp_open));
+                        }
                         action = Some((name.clone(), ver, false));
                     }
-                    if r.double_clicked() || r.drag_started() {
+                    // G22: double-click expands/collapses the component row (placement is by drag or context menu)
+                    if r.double_clicked() {
+                        comp_open = !comp_open;
+                        ui.data_mut(|d| d.insert_temp(comp_id, comp_open));
+                        action = Some((name.clone(), ver, false));
+                    }
+                    if r.drag_started() {
                         action = Some((name.clone(), ver, true));
                     }
-                    r.context_menu(|ui| {
-                        if ui.button("Place on sheet").clicked() {
-                            action = Some((name.clone(), ver, true));
-                            ui.close();
+                    if !r.long_touched() {
+                        r.context_menu(|ui| {
+                            if ui.button("Place on sheet").clicked() {
+                                action = Some((name.clone(), ver, true));
+                                ui.close();
+                            }
+                            if ui.button("Edit component…").clicked() {
+                                edit = Some(name.clone());
+                                ui.close();
+                            }
+                        });
+                    }
+                    if comp_open {
+                        for (gno, sym_name, pins) in gates_info {
+                            let ssel = self.lib_sel == Some(LibSel::Symbol(sym_name.clone()));
+                            let lbl = format!("{} (slot {gno})", sym_name);
+                            let sr = Self::lib_row(ui, w, 48.0, None, false, &lbl, &pins, ssel);
+                            if sr.clicked() {
+                                sym_pick = Some(sym_name.clone());
+                            }
+                            if sr.drag_started() {
+                                action = Some((name.clone(), ver, true));
+                            }
                         }
-                        if ui.button("Edit component…").clicked() {
-                            edit = Some(name.clone());
-                            ui.close();
-                        }
-                    });
+                    }
                 }
             }
+        }
+        if let Some(sn) = sym_pick {
+            self.lib_sel = Some(LibSel::Symbol(sn));
+            self.tree_pick = None;
         }
         if let Some((n, v, place)) = action {
             self.lib_sel = Some(LibSel::Comp(n.clone(), v));
@@ -634,23 +702,41 @@ impl App {
     }
 
     fn symbol_tree(&mut self, ui: &mut egui::Ui, w: f32) {
+        ui.horizontal(|ui| {
+            if ui.small_button("+ New symbol…").clicked() {
+                self.editor.open_symbol(&self.lib, None);
+            }
+        });
         let mut groups: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
         for s in &self.lib.symbols {
             groups.entry(s.class.clone()).or_default().push((s.name.clone(), s.description.clone()));
         }
         let mut pick = None;
+        let mut edit_sym = None;
         for (folder, items) in groups {
             Self::lib_row(ui, w, 0.0, Some(true), true, &folder, "", false);
             for (n, d) in items {
                 let sel = self.lib_sel == Some(LibSel::Symbol(n.clone()));
-                if Self::lib_row(ui, w, 16.0, None, false, &n, &d, sel).clicked() {
+                let r = Self::lib_row(ui, w, 16.0, None, false, &n, &d, sel);
+                if r.clicked() {
                     pick = Some(n.clone());
+                }
+                if !r.long_touched() {
+                    r.context_menu(|ui| {
+                        if ui.button("Edit symbol…").clicked() {
+                            edit_sym = Some(n.clone());
+                            ui.close();
+                        }
+                    });
                 }
             }
         }
         if let Some(n) = pick {
             self.lib_sel = Some(LibSel::Symbol(n));
             self.tree_pick = None;
+        }
+        if let Some(n) = edit_sym {
+            self.editor.open_symbol(&self.lib, Some(&n));
         }
     }
 
@@ -745,7 +831,7 @@ impl App {
                 if self.project.sheet(s).is_none() {
                     return false;
                 }
-                let [sw, sh] = self.project.frame.size();
+                let [sw, sh] = self.project.sheet_frame(s).size();
                 let z = (rect.width() / sw).min(rect.height() / sh);
                 let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
                 p.rect_filled(Rect::from_min_size(origin, vec2(sw * z, sh * z)), 0.0, Color32::WHITE);
@@ -796,9 +882,54 @@ impl App {
         true
     }
 
+    fn draw_embedded_image(p: &egui::Painter, rect: Rect, pic: &EmbeddedImage) -> bool {
+        if pic.width == 0 || pic.height == 0 {
+            return false;
+        }
+        let Some(rgba) = pic.to_rgba() else { return false };
+        let scale = (rect.width() / pic.width as f32).min(rect.height() / pic.height as f32);
+        let draw_w = pic.width as f32 * scale;
+        let draw_h = pic.height as f32 * scale;
+        let origin = rect.center() - vec2(draw_w / 2.0, draw_h / 2.0);
+        // Subsample large images so immediate-mode preview painting stays crisp and fast
+        let step_x = ((pic.width as f32 / 96.0).ceil() as u32).max(1);
+        let step_y = ((pic.height as f32 / 96.0).ceil() as u32).max(1);
+        let pw = step_x as f32 * scale;
+        let ph = step_y as f32 * scale;
+        let mut y = 0u32;
+        while y < pic.height {
+            let mut x = 0u32;
+            while x < pic.width {
+                let idx = ((y * pic.width + x) * 4) as usize;
+                let a = rgba[idx + 3];
+                if a > 8 {
+                    let col = Color32::from_rgba_unmultiplied(rgba[idx], rgba[idx + 1], rgba[idx + 2], a);
+                    let r = Rect::from_min_size(origin + vec2(x as f32 * scale, y as f32 * scale), vec2(pw.max(1.0), ph.max(1.0)));
+                    p.rect_filled(r, 0.0, col);
+                }
+                x += step_x;
+            }
+            y += step_y;
+        }
+        true
+    }
+
     fn draw_preview(&self, p: &egui::Painter, rect: Rect) {
         if self.draw_tree_pick(p, rect) {
             return;
+        }
+        // G10: if the selected database component has an embedded product picture, display it in Preview
+        if let Some(LibSel::Comp(n, v)) = &self.lib_sel {
+            if let Some(cdef) = self.lib.component(n, *v) {
+                if let Some(pic) = &cdef.picture {
+                    let inner = rect.shrink2(vec2(6.0, 16.0));
+                    if Self::draw_embedded_image(p, inner, pic) {
+                        p.text(rect.left_top(), Align2::LEFT_TOP, format!("{}  {}", cdef.part_number, cdef.supplier), FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
+                        p.text(rect.left_bottom(), Align2::LEFT_BOTTOM, format!("{} pins · {} symbols (product image)", cdef.pins.len(), cdef.gates.len()), FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
+                        return;
+                    }
+                }
+            }
         }
         let sym_to_show: Option<&SymbolDef> = match &self.lib_sel {
             Some(LibSel::Comp(n, v)) => self.lib.component(n, *v).and_then(|c| c.gates.first()).and_then(|g| self.lib.symbol(&g.symbol)),
@@ -825,7 +956,10 @@ impl App {
             }
             return;
         }
-        let [sw, sh] = self.project.frame.size();
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            return;
+        }
+        let [sw, sh] = self.project.sheet_frame(self.cur_sheet).size();
         let z = (rect.width() / sw).min(rect.height() / sh);
         let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
         let paper = Rect::from_min_size(origin, vec2(sw * z, sh * z));
@@ -852,8 +986,11 @@ impl App {
                 ui.label(pos);
                 ui.add_space(16.0);
                 if let Some(m) = self.mouse_mm {
-                    if m[0] >= 0.0 && m[0] <= self.project.frame.size()[0] && m[1] >= 0.0 && m[1] <= self.project.frame.size()[1] {
-                        ui.label(format!("column {}  row {}", self.project.frame.column_of(m[0]), self.project.frame.row_of(m[1])));
+                    if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() {
+                        let sf = self.project.sheet_frame(self.cur_sheet);
+                        if m[0] >= 0.0 && m[0] <= sf.size()[0] && m[1] >= 0.0 && m[1] <= sf.size()[1] {
+                            ui.label(format!("column {}  row {}", sf.column_of(m[0]), sf.row_of(m[1])));
+                        }
                     }
                 }
             });
@@ -861,22 +998,23 @@ impl App {
     }
 
     pub(crate) fn graphics_bar(&mut self, ui: &mut egui::Ui) {
+        let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             icons::grip(ui);
-            if icons::button(ui, Ico::Text, "Insert text", true, self.tool == Tool::Text) {
+            if icons::button(ui, Ico::Text, "Insert text", has_sheet, self.tool == Tool::Text) {
                 self.tool = Tool::Text;
             }
-            if icons::button(ui, Ico::Wire, "Insert connection (C)", true, matches!(self.tool, Tool::Wire(_))) {
+            if icons::button(ui, Ico::Wire, "Insert connection (C)", has_sheet, matches!(self.tool, Tool::Wire(_))) {
                 self.tool = Tool::Wire(vec![]);
             }
-            if icons::button(ui, Ico::Select, "Select", true, self.tool == Tool::Select) {
+            if icons::button(ui, Ico::Select, "Select", has_sheet, self.tool == Tool::Select && has_sheet) {
                 self.tool = Tool::Select;
             }
             icons::sep(ui);
             ui.label(format!("Zoom {:.0} %", self.zoom / 3.78 * 100.0));
             icons::sep(ui);
-            let sheet = self.project.sheet(self.cur_sheet).map(|s| format!("Sheet {}  –  {}", s.name, s.title)).unwrap_or_default();
+            let sheet = self.project.sheet(self.cur_sheet).map(|s| format!("Sheet {}  –  {}", s.name, s.title)).unwrap_or_else(|| "No sheet open".into());
             ui.label(sheet);
             icons::sep(ui);
             let e = self.derived.checks.iter().filter(|c| c.severity == Severity::Error).count();

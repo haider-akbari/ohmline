@@ -147,7 +147,8 @@ impl App {
                         ui.strong(format!("{} change mark(s) on the sheets", self.project.change_marks.len()));
                         for m in &self.project.change_marks {
                             let sname = self.project.sheet(m.sheet).map(|s| s.name.clone()).unwrap_or_default();
-                            if ui.link(format!("{} on sheet {} at {}{}", m.index, sname, self.project.frame.row_of(m.at[1]), self.project.frame.column_of(m.at[0]))).clicked() {
+                            let sf = self.project.sheet_frame(m.sheet);
+                            if ui.link(format!("{} on sheet {} at {}{}", m.index, sname, sf.row_of(m.at[1]), sf.column_of(m.at[0]))).clicked() {
                                 jump = Some((m.sheet, m.at));
                             }
                         }

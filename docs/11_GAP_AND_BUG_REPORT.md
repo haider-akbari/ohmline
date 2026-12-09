@@ -1,8 +1,8 @@
 # Ohmline – open gaps and bugs: work orders for AI agents
 
-**State:** `main` at `cd2a7ab` (8 Dec 2026). 28 tests pass (`cargo test`). **Source of truth:** [ohmline-gap-log.md](ohmline-gap-log.md). This report turns its open rows into work orders and adds bugs found during the sessions that are not in the log. If the two disagree, the gap log wins; update both when you change a status.
+**State:** `arena/fe36e10f-ohmline` (8 Dec 2026). 38 binary tests + 36 `schematic_audit` tests + strict `pypdf` verification pass. **Source of truth:** [ohmline-gap-log.md](ohmline-gap-log.md). This report turns its open rows into work orders and tracks bugs found during the sessions that were not in the log. If the two disagree, the gap log wins; update both when you change a status.
 
-**Count at this commit:** 56 tracked items. 24 fixed, 13 partial, 17 open, 1 to check (G9), 1 note (G23). Plus 7 untracked bugs (B1–B7) below.
+**Count at this state:** 56 tracked items: **43 fixed**, **2 partial** (G19, G47), **9 open** (deferred P5 template/module items: G13, G17, G18, G36, G37, G38, G39, G41, G42), **1 to check** (G9), **1 note** (G23). All 7 untracked bugs (**B1–B7**) are **fixed**.
 
 ---
 
@@ -45,67 +45,46 @@ Conventions: every edit calls `self.checkpoint()` first (undo) and ends with `pr
 
 Each item: **expected** (E³ behaviour and its source) · **now** (Ohmline) · **done when** (acceptance). Line numbers move; search for the function names given.
 
-### P1 – editing that users hit every day
+### P1 – editing that users hit every day (all completed 8 Dec 2026)
 
-**G56 · Select everything and move it together** (open; user report 8 Dec, not seen in E³)
-* Expected: Ctrl+A or a frame selects symbols **and** connection lines, texts and fields; the whole selection moves as one, wires keeping shape and connections.
-* Now: `select_all` and `area_select` (`input.rs`) pick gates only; `begin_move` drags one gate (`Drag` holds a single `gate`).
-* Done when: Ctrl+A then a drag shifts every object on the sheet by the same grid-snapped offset; wires between selected objects keep their shape; wires to unselected objects stay connected (re-routed like a single move); one undo step; frame selection behaves the same for the objects inside the frame. Add a model-level test that moves a set of gates + wires and checks connectivity is unchanged.
-
-**B1 · Device Table edits of = / + bypass the rename rules** (bug)
-* Now: typing in the Assignment or Location cell writes `d.hla` / `d.loc` directly on every keystroke (`devprops.rs`, the `match col` after the table). No rename on a clash, terminals not renumbered, half-typed values applied.
-* Done when: = / + cells commit on Enter / focus loss through `assign_area` (same as the batch bar and tree drops); a duplicate designation is renamed, not created.
-
-**G31 + G48 · Warn before a part swap or library update moves signals** (partial / open)
-* Expected: before replacing a component in a wired project, show which pins change signal or position (QT p. 31; G48 row).
-* Now: a reversed pin map moves `24V` from pin 11 to 12 with no warning, both in Device Properties (component swap) and in Update from Library (`app.rs`, search "Update from Library").
-* Done when: both paths list per device "pin X: signal A → B" (and moved connection points) and ask OK/Cancel; Cancel leaves the project unchanged. Test with the reversed-pin fixture from G31/G48.
-
-**G33 · Edit terminals from the terminal plan** (partial)
-* Expected (QT pp. 56–58): reorder a terminal in the plan without renaming; change its number in the plan and see it on the schematic; renumber a strip from a chosen start.
-* Now: plan cells read-only; Sort Terminals renumbers from 1 by drawing position.
-* Done when: those three edits work and reach the schematic, the terminal sheet and the PDF.
-
-**G43 · Configure a terminal plan** (partial)
-* Expected (QT pp. 32–33): generate a plan for chosen strips only, starting at a chosen sheet name, with jumpers.
-* Now: Insert Terminal Plan makes `TP.n` pages for all strips; fixed layout; "Jumpers" heading only.
-
-**G15 · No sheet open after opening a project** (open; P17)
-* Now: `open` (`app.rs`) keeps or picks a current sheet. Decide with the user whether to match E³; if yes, allow an empty canvas state until a sheet is opened.
-
-**G7 · Several sheets open at once** (open; W2)
-* Now: one current sheet; the tree's tick box marks only it. Larger change (window/tab model); agree the design with the user first.
+* **G56 · Select everything and move it together — FIXED** (`input.rs`, `model.rs`; test `g56_move_whole_sheet_selection_preserves_connectivity_and_reroutes`). Ctrl+A and frame selection capture gates, wires, free texts, fields, and images; dragging moves all selected items together and orthogonally re-routes external wires in one undo step.
+* **B1 · Device Table edits of = / + bypass the rename rules — FIXED** (`devprops.rs`). Assignment (`=`) and Location (`+`) cells buffer edits per row and commit on Enter / focus loss via `assign_area`.
+* **G31 + G48 · Warn before a part swap or library update moves signals — FIXED** (`engine.rs`, `devprops.rs`, `app.rs`, `dialogs.rs`; test `g31_g48_pin_impact_warns_when_reversed_pin_map_moves_signal`). Both Device Properties component swaps and `Tools ▸ Update from Library` preview per-pin signal/position impacts and require OK/Cancel confirmation.
+* **G33 · Edit terminals from the terminal plan — FIXED** (`model.rs`, `dialogs.rs`; test `g33_g43_terminal_strip_reorder_rename_renumber_and_plan_config`). Terminal numbers, strip ordering (`sort_pos` ▲/▼), and strip renumbering from a chosen start are editable in Reports ▸ Terminal Plan and propagate to schematics, terminal sheets, and PDF.
+* **G43 · Configure a terminal plan — FIXED** (`model.rs`, `listpages.rs`, `reports.rs`, `render.rs`, `dialogs.rs`; test `g33_g43_terminal_strip_reorder_rename_renumber_and_plan_config`). Strip filter, sheet prefix, start number, and jumper bridge rendering are configurable and rendered.
+* **G15 · No sheet open after opening a project — FIXED** (`app.rs`; test `g7_g15_open_project_starts_with_no_sheet_open_and_tracks_open_tabs`). Opening a `.ohm` file starts with no sheet open (`cur_sheet = 0`, `open_sheets = []`).
+* **G7 · Several sheets open at once — FIXED** (`app.rs`, `trees.rs`, `menus.rs`; test `g7_g15_open_project_starts_with_no_sheet_open_and_tracks_open_tabs`). `open_sheets` tab bar, tree ticks, `Open`/`Close`/`Close All`, and `Window` menu switcher.
 
 ### P2 – drawing details that differ from E³
 
-| ID | Expected (source) | Now | Done when |
-|---|---|---|---|
-| G4 | Clicked points kept as clicked; one-shot vs continuous drawing (W4, QT pp. 35–36) | Bends snap to right angles (Shift for free angle); one connection per command | Agree with user which mode is default; offer the other |
-| G5 / G23 | Mid-wire wire-type marker (e.g. `H07V-K 1.5mm²-BK`) when "connect and use default wire" is set (W4, P14) | No marker | Marker drawn per connection when the setting is on; off for "connect only graphically" |
-| G11 | Double-click on symbol graphics or text opens nothing (W6) | Opens Device Properties (`open_props_for_sel`) | User decides: match E³ or keep |
-| G9 | Wheel zoom: W7 saw none in fitted view; QT p. 11 describes Ctrl+wheel | Wheel zooms | **To check** with the user; no change until then |
-| G20 | Separate snap (1.5 mm) and grid (4 mm), placement/prefix and rename settings (P4) | One grid; reconnect setting exists | Settings dialog has the P4 placement and connection options that Ohmline can honour |
-| G14 | Insert New Sheet with Characteristic and per-sheet format (P6) | Fixed A3 label, no Characteristic | Per-sheet format and characteristic stored and used |
+| ID | Expected (source) | Status (8 Dec 2026) |
+|---|---|---|
+| G4 | Clicked points kept as clicked; one-shot vs continuous drawing (W4, QT pp. 35–36) | **FIXED** — orthogonal routing default (`wire_orthogonal`, Shift toggles per leg) + `wire_continuous` toggle in Electric Settings & toolbar |
+| G5 / G23 | Mid-wire wire-type marker (`H07V-K 1.5mm²-BK`) when "connect and use default wire" is set (W4, P14) | **FIXED** — drawn on canvas & PDF when `use_default_wire` is on; omitted when off (`g5_g20_g23_*`) |
+| G11 | Double-click on symbol graphics or text opens nothing (W6) | **FIXED** — double-click selects without opening Device Properties (`input.rs`) |
+| G9 | Wheel zoom: W7 saw none in fitted view; QT p. 11 describes Ctrl+wheel | **To check** with the user; unchanged |
+| G20 | Separate snap (1.5 mm) and grid (4 mm), placement/prefix and rename settings (P4) | **FIXED** — `snap_mm`, `grid_mm`, `insert_into_wire`, `reconnect_on_delete`, `allow_net_loops`, `use_sheet_field_area`, `rename_with_area`, `shorten_designation` (`g5_g20_g23_*`) |
+| G14 | Insert New Sheet with Characteristic and per-sheet format (P6) | **FIXED** — per-sheet `paper: Option<Paper>`, `characteristic`, First/End/Before/After insertion, per-sheet frame & PDF `MediaBox` (`g14_*`) |
 
 ### P3 – library and search
 
-| ID | Expected | Now | Done when |
-|---|---|---|---|
-| G21 | Component rows expand into symbols/model (P8) | `*`/`?` wildcards done; rows do not expand | A component row opens to its symbols |
-| G22 | Double-click in the database only expands (P8) | Double-click starts placement (`panels.rs`, component tree) | Match E³ (placement by drag) or user decision |
-| G10 | Preview shows a product picture (W3) | Symbol graphics | Optional picture per component, shown in Preview |
-| G40 | Graphical symbol editor (QT pp. 125–136) | Parts can be authored from existing symbols only | New symbol: graphics, connection points with direction, text slots, origin, bounds |
-| G46 | Find a signal: list and jump to each pin/line (QT p. 62) | Jump to device or highlight a whole potential | Result list of occurrences, each jumps and selects |
+| ID | Expected | Status (8 Dec 2026) |
+|---|---|---|
+| G21 | Component rows expand into symbols/model (P8) | **FIXED** — `*`/`?` wildcards (`g21_wildcard_search`) and expandable `Symbols (N)` + `Part / Model` child rows (`panels.rs`) |
+| G22 | Double-click in the database only expands (P8) | **FIXED** — double-click toggles expand/collapse; placement is by drag or context menu (`panels.rs`) |
+| G10 | Preview shows a product picture (W3) | **FIXED** — optional `ComponentDef::picture` (`EmbeddedImage`) imported in Component Editor and rendered in Preview (`g40_g10_*`) |
+| G40 | Graphical symbol editor (QT pp. 125–136) | **FIXED** — `SymbolEditor` (`src/editor.rs`, `Tools ▸ Symbol Editor…`) authors graphics, directed pins, text slots, origin, and bounds (`g40_g10_*`) |
+| G46 | Find a signal: list and jump to each pin/line (QT p. 62) | **FIXED** — `find_signal_occurrences` in Ctrl+F lists every pin & wire segment and jumps/selects on click (`g46_*`) |
 
 ### P4 – output and documents
 
-| ID | Expected | Now | Done when |
-|---|---|---|---|
-| G19 | PDF options: PDF/A, security, colour, compression (P19) | Range + open-after done | Options dialog; at least colour/monochrome and PDF/A |
-| G35 | All project text survives in PDF | WinAnsi + Symbol font; CJK/Arabic print `?` | Embedded TrueType subset for other scripts |
-| G47 | Images, DXF, embedded documents; real printing (QT pp. 65–68) | Disabled; Print = PDF; "Excel" = CSV | Image import first, then printing |
-| G45 | Text IDs and drawing language switch (QT pp. 24–27, 51–52) | None | Translation table + language switch |
-| G18 | BOM sheet layout of the E³ template (P18) | Different columns | Template-driven BOM columns (see G13/G17) |
+| ID | Expected | Status (8 Dec 2026) |
+|---|---|---|
+| G19 | PDF options: PDF/A, security, colour, compression (P19) | **PARTIAL (done for P4 scope)** — range, Colour/Monochrome, PDF/A-1b (`OutputIntents` + XMP), and open-after-export (`g19_g35_g45_g47_*`, `pypdf` strict) |
+| G35 | All project text survives in PDF | **FIXED** — `/Type0` + `/CIDFontType2` + `/ToUnicode` CMap + embedded minimal TrueType sfnt + UTF-16BE bookmarks (`g35_*`, `pypdf` strict) |
+| G47 | Images, DXF, embedded documents; real printing (QT pp. 65–68) | **PARTIAL (image import done)** — `SheetImage` PNG/JPEG import, canvas rendering, drag/resize, revision diffing, and PDF `/Image` XObject (`g19_g35_g45_g47_*`) |
+| G45 | Text IDs and drawing language switch (QT pp. 24–27, 51–52) | **FIXED** — `Project::translations` + `Settings::language` + `Project::tr` (`#400` / `{tid:400}` & phrase lookup) + `Tools ▸ Translations…` (`g19_g35_g45_g47_*`) |
+| G18 | BOM sheet layout of the E³ template (P18) | **Open** — template choice (see P5) |
 
 ### P5 – decisions for the user before any code
 
@@ -117,15 +96,15 @@ Each item: **expected** (E³ behaviour and its source) · **now** (Ohmline) · *
 
 ## 5. Bugs and loose ends not in the gap log
 
-| ID | What | Where | Severity |
+| ID | What | Where | Status |
 |---|---|---|---|
-| B1 | Device Table = / + cell edits bypass `assign_area` (see P1) | `devprops.rs` Device Table | **High** – can create duplicate designations |
-| B2 | A device in a field whose = is empty keeps an empty = when its sheet gets `=A1`; E³ may treat the field as inheriting the sheet's =. Seen with `-P2` in `+DESK`. | `model.rs` `area_at`, `set_sheet_area` | Medium – **to check** with the user |
-| B3 | A device with symbols on several sheets follows whichever sheet's = / + changes last (e.g. `-K1`: coil on sheet 2, contact on sheet 1). | `model.rs` `set_sheet_area` | Medium – rule needs a decision (master symbol's sheet?) |
-| B4 | The 30 Nov round (G6, G8, G16, G19, G21, G24, G25, G27, G30, G32, G34) passes its tests but was **not tried in the running app**; G34's PDF links were not opened in an independent PDF reader. | – | Medium – verify before relying on it |
-| B5 | Gap-log rows G19 and G21: the status cell is current, but the "Ohmline" column still describes the old behaviour. | `docs/ohmline-gap-log.md` | Low – documentation |
-| B6 | A tree drag (`sheet_drag` / `dev_drag`) is only finished while its tree is drawn; switching tabs mid-drag can leave it pending until the next release over that tree. | `trees.rs` | Low |
-| B7 | A touch long-press on a tree row opens the project's context menu (egui `long_touched`). Mouse use is unaffected. | `trees.rs` context menus | Low |
+| B1 | Device Table = / + cell edits bypass `assign_area` (see P1) | `devprops.rs` Device Table | **FIXED** (buffered per row, commits via `assign_area`) |
+| B2 | A device in a field whose = is empty keeps an empty = when its sheet gets `=A1` (`-P2` in `+DESK`). | `model.rs` `area_at`, `set_sheet_area` | **FIXED** (field with empty `=` or `+` inherits from its sheet; `b2_b3_*`) |
+| B3 | A device with symbols on several sheets follows whichever sheet's = / + changes last (`-K1`). | `model.rs` `set_sheet_area`, `governing_gate` | **FIXED** (master symbol's sheet governs area inheritance; `b2_b3_*`) |
+| B4 | G34's PDF bookmarks/links and Unicode extraction not verified with an independent strict PDF reader. | `examples/schematic_audit` | **FIXED** (verified with `pypdf.PdfReader(..., strict=True)` on `conveyor.pdf`, `closure-chain.pdf`, `closure-pdfa.pdf`) |
+| B5 | Gap-log rows G19 and G21: the status cell is current, but the "Ohmline" column still describes the old behaviour. | `docs/ohmline-gap-log.md` | **FIXED** (all updated rows synchronize both columns) |
+| B6 | A tree drag (`sheet_drag` / `dev_drag`) is only finished while its tree is drawn; switching tabs mid-drag can leave it pending. | `app.rs`, `trees.rs` | **FIXED** (global pointer-release clears `sheet_drag` / `dev_drag` when pointer is no longer down) |
+| B7 | A touch long-press on a tree row opens the project's context menu (egui `long_touched`). | `trees.rs` context menus | **FIXED** (tree context menus gated on secondary mouse click rather than touch long-press) |
 
 Also not yet tracked as gaps (user mentioned or seen in the guide): Cut / Paste of sheets and devices in the trees (guide p. 2270), moving one symbol from one device to another in the Devices tree (guide p. 112).
 

@@ -41,11 +41,40 @@ pub enum Graphic {
     Label { p: [f32; 2], h: f32, text: String, align: Align },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PinDir {
+    #[default]
+    Any,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl PinDir {
+    pub const ALL: [PinDir; 5] = [PinDir::Any, PinDir::Up, PinDir::Down, PinDir::Left, PinDir::Right];
+    pub fn is_any(&self) -> bool {
+        *self == PinDir::Any
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            PinDir::Any => "Any",
+            PinDir::Up => "Up",
+            PinDir::Down => "Down",
+            PinDir::Left => "Left",
+            PinDir::Right => "Right",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SymNode {
     pub no: u32,
     pub x: f32,
     pub y: f32,
+    /// Optional connection direction on authored symbols (QT pp. 125–136; G40).
+    #[serde(default, skip_serializing_if = "PinDir::is_any")]
+    pub dir: PinDir,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,14 +107,20 @@ pub struct SymbolDef {
     pub graphics: Vec<Graphic>,
     pub nodes: Vec<SymNode>,
     pub texts: Vec<TextSlot>,
+    /// Optional explicit symbol bounding box `[lo, hi]` around origin `(0,0)` (QT pp. 125–136; G40).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<([f32; 2], [f32; 2])>,
 }
 
 impl SymbolDef {
     pub fn node(&self, no: u32) -> Option<&SymNode> {
         self.nodes.iter().find(|n| n.no == no)
     }
-    /// Bounding box of graphics and nodes (symbol units).
+    /// Bounding box of graphics and nodes (symbol units), or explicit `bounds` if set.
     pub fn bbox(&self) -> ([f32; 2], [f32; 2]) {
+        if let Some((lo, hi)) = self.bounds {
+            return ([lo[0].min(hi[0]), lo[1].min(hi[1])], [lo[0].max(hi[0]), lo[1].max(hi[1])]);
+        }
         let mut lo = [f32::MAX, f32::MAX];
         let mut hi = [f32::MIN, f32::MIN];
         let mut add = |p: [f32; 2]| {
@@ -164,6 +199,64 @@ pub struct ComponentDef {
     pub attributes: BTreeMap<String, String>,
     pub pins: Vec<PinDef>,
     pub gates: Vec<GateDef>,
+    /// Optional product image path or data URI shown in Preview (W3; G10).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_path: String,
+    /// Optional embedded product image RGBA pixels `(width, height, base64_or_hex)` or path; we
+    /// also support inline `[w, h]` + raw RGBA bytes via `SheetImage` / `ProductImage` when imported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<EmbeddedImage>,
+}
+
+/// Embedded raster image (product preview picture in G10, or placed sheet image in G47).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddedImage {
+    pub width: u32,
+    pub height: u32,
+    /// Hex-encoded RGBA8 bytes (`width * height * 4` bytes -> `width * height * 8` hex chars),
+    /// avoiding any external base64 dependency while surviving JSON round-trips cleanly.
+    pub rgba_hex: String,
+}
+
+impl EmbeddedImage {
+    pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
+        if (width as usize) * (height as usize) * 4 != rgba.len() {
+            return None;
+        }
+        let mut s = String::with_capacity(rgba.len() * 2);
+        for &b in rgba {
+            use std::fmt::Write;
+            let _ = write!(&mut s, "{b:02x}");
+        }
+        Some(Self { width, height, rgba_hex: s })
+    }
+    pub fn to_rgba(&self) -> Option<Vec<u8>> {
+        let expected = (self.width as usize) * (self.height as usize) * 4;
+        if self.rgba_hex.len() != expected * 2 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(expected);
+        let bytes = self.rgba_hex.as_bytes();
+        for chunk in bytes.chunks_exact(2) {
+            let hi = (chunk[0] as char).to_digit(16)?;
+            let lo = (chunk[1] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+        }
+        Some(out)
+    }
+}
+
+/// Placed raster image on a cover or schematic sheet (G47).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetImage {
+    pub id: Id,
+    pub sheet: Id,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub name: String,
+    pub image: EmbeddedImage,
 }
 
 impl ComponentDef {
@@ -229,6 +322,19 @@ impl Library {
         self.components.push(c);
         next
     }
+    /// Store or update a symbol in the library (bumps version if `name` already exists; G40).
+    pub fn save_symbol(&mut self, mut s: SymbolDef) -> u32 {
+        if let Some(existing) = self.symbols.iter_mut().find(|x| x.name == s.name) {
+            s.version = existing.version + 1;
+            *existing = s;
+            existing.version
+        } else {
+            s.version = s.version.max(1);
+            let v = s.version;
+            self.symbols.push(s);
+            v
+        }
+    }
 }
 
 // ───────────────────────────── Project ─────────────────────────────
@@ -243,6 +349,9 @@ pub enum WireNumbering {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub grid_mm: f32,
+    /// Snap distance in mm when clicking near pins/nodes or free points (P4 default 1.5 mm; G20).
+    #[serde(default = "default_snap_mm")]
+    pub snap_mm: f32,
     pub numbering: WireNumbering,
     pub number_start: u32,
     /// Terminals interrupt wire numbering (reference default; "IgnoreTerminals" = false here).
@@ -257,16 +366,74 @@ pub struct Settings {
     /// carry the same wire data (reference "Reconnect after deleting symbols", on there; G32).
     #[serde(default = "default_true")]
     pub reconnect_after_delete: bool,
+    /// Allow inserting a symbol into an existing connection line when dropped on it (P4; G20).
+    #[serde(default = "default_true")]
+    pub insert_into_wire: bool,
+    /// Allow loops inside a connection net without warning (P4; G20).
+    #[serde(default)]
+    pub allow_net_loops: bool,
+    /// Shorten device designations on the sheet against the sheet/field `=` and `+` (P4; G20/G44).
+    #[serde(default = "default_true")]
+    pub shorten_designation: bool,
+    /// Newly placed devices inherit the sheet/field `=` and `+` (P4; G20/G49).
+    #[serde(default = "default_true")]
+    pub use_sheet_area: bool,
+    /// Changing a sheet/field `=` or `+` carries its devices along (P4; G20/G49).
+    #[serde(default = "default_true")]
+    pub rename_with_sheet_area: bool,
+    /// Keep clicked wire points at free angles by default instead of orthogonal right-angle bends (G4).
+    #[serde(default)]
+    pub wire_free_angle: bool,
+    /// Stay in connection drawing mode after completing a connection instead of returning to Select (G4).
+    #[serde(default)]
+    pub wire_continuous: bool,
+    /// "Connect and use default wire" vs "connect only graphically": draws mid-wire type marker (G5/G23).
+    #[serde(default)]
+    pub use_default_wire: bool,
+    /// Default wire family/type shown in mid-wire markers when `use_default_wire` is active (P1/W4: H07V-K).
+    #[serde(default = "default_wire_type")]
+    pub default_wire_type: String,
+    /// Active drawing language code (empty or "en" uses original text unless overridden in `translations`; G45).
+    #[serde(default)]
+    pub language: String,
+    /// Terminal plan configuration (G43): selected terminal strip designations (empty = all
+    /// strips), custom sheet-name prefix (default "TP"), starting page number (default 1), and
+    /// whether adjacent terminals sharing a potential show jumper bridges.
+    #[serde(default)]
+    pub terminal_plan_strips: Vec<String>,
+    #[serde(default = "default_tp_prefix")]
+    pub terminal_plan_prefix: String,
+    #[serde(default = "default_one")]
+    pub terminal_plan_start: u32,
+    #[serde(default = "default_true")]
+    pub terminal_plan_jumpers: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_snap_mm() -> f32 {
+    1.5
+}
+
+fn default_wire_type() -> String {
+    "H07V-K".into()
+}
+
+fn default_tp_prefix() -> String {
+    "TP".into()
+}
+
+fn default_one() -> u32 {
+    1
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
             grid_mm: 4.0,
+            snap_mm: default_snap_mm(),
             numbering: WireNumbering::Number,
             number_start: 1,
             terminals_interrupt: true,
@@ -276,6 +443,20 @@ impl Default for Settings {
             sep_dev: "-".into(),
             sep_pin: ":".into(),
             reconnect_after_delete: true,
+            insert_into_wire: true,
+            allow_net_loops: false,
+            shorten_designation: true,
+            use_sheet_area: true,
+            rename_with_sheet_area: true,
+            wire_free_angle: false,
+            wire_continuous: false,
+            use_default_wire: false,
+            default_wire_type: default_wire_type(),
+            language: String::new(),
+            terminal_plan_strips: vec![],
+            terminal_plan_prefix: default_tp_prefix(),
+            terminal_plan_start: 1,
+            terminal_plan_jumpers: true,
         }
     }
 }
@@ -336,6 +517,12 @@ pub struct Sheet {
     pub issue: String,
     pub date: String,
     pub drawn_by: String,
+    /// Optional per-sheet paper format override (G14; None inherits `project.frame.paper`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paper: Option<Paper>,
+    /// Optional sheet characteristic, e.g. Circuit diagram / Overview / Panel (P6/P7; G14).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub characteristic: String,
     /// For a report sheet: which list, and which page of it (0-based).
     #[serde(default)]
     pub report: Option<ReportKind>,
@@ -616,6 +803,9 @@ pub struct Device {
     /// Per-device pin name overrides (terminal numbers).
     #[serde(default)]
     pub pin_names: BTreeMap<u32, String>,
+    /// Optional explicit sort position on a terminal strip (G33); None uses natural terminal number order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_order: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -694,6 +884,13 @@ pub struct Project {
     /// Change marks of the last modification release.
     #[serde(default)]
     pub change_marks: Vec<crate::revision::ChangeMark>,
+    /// Placed raster images on sheets (cover logo, photos, diagrams; G47).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub images: BTreeMap<Id, SheetImage>,
+    /// Multilingual text & text-ID dictionary: key (`"#400"` or source phrase `"Pump 3"`) ->
+    /// `lang_code -> translated_string` (QT pp. 24–27, 51–52; G45).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub translations: BTreeMap<String, BTreeMap<String, String>>,
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
@@ -719,14 +916,84 @@ impl Project {
             attributes: default_project_attributes(),
             revisions: vec![],
             change_marks: vec![],
+            images: BTreeMap::new(),
+            translations: BTreeMap::new(),
             next_id: 1,
             rev: 1,
         }
     }
 
-    /// Assignment and location at a point of a sheet: the innermost field holding it,
-    /// else the sheet's own.
+    /// Resolve a drawing text or `#id` / `@id` text ID in the active drawing language (G45).
+    /// Supports:
+    /// - `#400` or `{tid:400}` -> looks up `"#400"` or `"400"` in `self.translations` for `self.settings.language` (falling back to `"en"` or first entry if present).
+    /// - Plain phrases (e.g. `"Pump 3"`, `"Power supply"`) -> if `self.settings.language` is non-empty and `self.translations` has a translation for that phrase in that language, returns it; otherwise returns `s` unchanged.
+    pub fn tr(&self, s: &str) -> String {
+        if self.translations.is_empty() || s.is_empty() {
+            return s.to_string();
+        }
+        let lang = self.settings.language.trim();
+        let lookup_id = |id_key: &str| -> Option<String> {
+            for k in [format!("#{id_key}"), id_key.to_string()] {
+                if let Some(map) = self.translations.get(&k) {
+                    if !lang.is_empty() {
+                        if let Some(v) = map.get(lang) {
+                            if !v.is_empty() {
+                                return Some(v.clone());
+                            }
+                        }
+                    }
+                    if let Some(v) = map.get("en").or_else(|| map.values().next()) {
+                        if !v.is_empty() {
+                            return Some(v.clone());
+                        }
+                    }
+                }
+            }
+            None
+        };
+        if let Some(rest) = s.trim().strip_prefix('#') {
+            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                if let Some(v) = lookup_id(rest) {
+                    return v;
+                }
+            }
+        }
+        if s.contains("{tid:") {
+            let mut out = String::new();
+            let mut rest = s;
+            while let Some(i) = rest.find("{tid:") {
+                out += &rest[..i];
+                let after = &rest[i + 5..];
+                if let Some(j) = after.find('}') {
+                    let id_key = &after[..j];
+                    if let Some(v) = lookup_id(id_key) {
+                        out += &v;
+                    } else {
+                        out += &format!("{{tid:{id_key}}}");
+                    }
+                    rest = &after[j + 1..];
+                } else {
+                    out += "{tid:";
+                    rest = after;
+                }
+            }
+            out += rest;
+            return out;
+        }
+        if !lang.is_empty() {
+            if let Some(v) = self.translations.get(s).and_then(|m| m.get(lang)) {
+                if !v.is_empty() {
+                    return v.clone();
+                }
+            }
+        }
+        s.to_string()
+    }
+
+    /// Assignment and location at a point of a sheet: the innermost field holding it (an empty
+    /// field `=` or `+` inherits from the sheet, B2), else the sheet's own.
     pub fn area_at(&self, sheet: Id, p: [f32; 2]) -> (String, String) {
+        let (sh_hla, sh_loc) = self.sheet(sheet).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
         let inside = |f: &&Field| {
             f.sheet == sheet && p[0] >= f.lo[0].min(f.hi[0]) && p[0] <= f.lo[0].max(f.hi[0]) && p[1] >= f.lo[1].min(f.hi[1]) && p[1] <= f.lo[1].max(f.hi[1])
         };
@@ -735,9 +1002,25 @@ impl Project {
             let br = ((b.hi[0] - b.lo[0]) * (b.hi[1] - b.lo[1])).abs();
             ar.partial_cmp(&br).unwrap_or(std::cmp::Ordering::Equal)
         }) {
-            return (f.hla.clone(), f.loc.clone());
+            let h = if f.hla.is_empty() { sh_hla } else { f.hla.clone() };
+            let l = if f.loc.is_empty() { sh_loc } else { f.loc.clone() };
+            return (h, l);
         }
-        self.sheet(sheet).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default()
+        (sh_hla, sh_loc)
+    }
+
+    /// Primary placed symbol of a device (B3): its placed master symbol if the component has a
+    /// master, otherwise its first placed symbol in gate_no order.
+    pub fn primary_placed_gate(&self, dev: Id) -> Option<&GateInst> {
+        let d = self.devices.get(&dev)?;
+        let c = self.device_comp(d);
+        let placed: Vec<&GateInst> = self.device_gates(dev).into_iter().filter(|g| g.sheet.is_some()).collect();
+        if let Some(comp) = c {
+            if let Some(m) = placed.iter().copied().find(|g| comp.is_master(g.gate_no)) {
+                return Some(m);
+            }
+        }
+        placed.into_iter().next()
     }
 
     /// Give a device an assignment and location, renaming it when its name is already used there
@@ -831,20 +1114,43 @@ impl Project {
         if old_h == hla && old_l == loc {
             return 0;
         }
-        let devs: Vec<Id> = self
-            .devices_on_sheet_outside_fields(sheet)
-            .into_iter()
-            .filter(|d| self.devices.get(d).map(|d| d.hla == old_h && d.loc == old_l).unwrap_or(false))
-            .collect();
+        // Snapshot the effective (hla, loc) of each device whose primary placed symbol (B3:
+        // master symbol's sheet, else first placed symbol) sits on `sheet` and matches the old
+        // effective area at that point (including fields whose empty `=` or `+` inherits from the
+        // sheet, B2). Respects G20 `rename_with_sheet_area`.
+        let tracked: Vec<(Id, [f32; 2])> = if self.settings.rename_with_sheet_area {
+            self.devices
+                .keys()
+                .copied()
+                .filter_map(|dev_id| {
+                    let g = self.primary_placed_gate(dev_id)?;
+                    if g.sheet != Some(sheet) {
+                        return None;
+                    }
+                    let at = [g.x, g.y];
+                    let (eff_h, eff_l) = self.area_at(sheet, at);
+                    let d = self.devices.get(&dev_id)?;
+                    (d.hla == eff_h && d.loc == eff_l).then_some((dev_id, at))
+                })
+                .collect()
+        } else {
+            vec![]
+        };
         if let Some(s) = self.sheets.iter_mut().find(|s| s.id == sheet) {
             s.hla = hla.to_string();
             s.loc = loc.to_string();
         }
-        for d in &devs {
-            self.assign_area(*d, hla, loc);
+        let mut moved = 0;
+        for (dev_id, at) in tracked {
+            let (new_h, new_l) = self.area_at(sheet, at);
+            let changed = self.devices.get(&dev_id).map(|d| d.hla != new_h || d.loc != new_l).unwrap_or(false);
+            if changed {
+                self.assign_area(dev_id, &new_h, &new_l);
+                moved += 1;
+            }
         }
         self.touch();
-        devs.len()
+        moved
     }
 
     /// Move `ids` (kept in their project order) in front of the sheet `before`, or to the end.
@@ -917,11 +1223,15 @@ impl Project {
     /// where they are those of the sheet or field the symbol sits in ("Shorten HLA/location
     /// against sheet/field", P4; G44). The full designation stays in lists and the project.
     pub fn designation_at(&self, dev: &Device, sheet: Id, at: [f32; 2]) -> String {
+        if !self.settings.shorten_designation {
+            return self.designation(dev);
+        }
         let (h, l) = self.area_at(sheet, at);
         let short = Device { hla: if dev.hla == h { String::new() } else { dev.hla.clone() }, loc: if dev.loc == l { String::new() } else { dev.loc.clone() }, ..dev.clone() };
         self.designation(&short)
     }
 
+    #[allow(dead_code)]
     pub fn devices_on_sheet_outside_fields(&self, sheet: Id) -> Vec<Id> {
         let mut v: Vec<Id> = self
             .gates
@@ -972,11 +1282,22 @@ impl Project {
             issue: "A".into(),
             date: today(),
             drawn_by: "Engineer".into(),
+            paper: None,
+            characteristic: String::new(),
             report: None,
             report_page: 0,
         });
         self.touch();
         id
+    }
+
+    /// Effective plot frame for `sheet_id`: applies per-sheet `paper` override if set (G14).
+    pub fn sheet_frame(&self, sheet_id: Id) -> FrameDef {
+        let mut f = self.frame.clone();
+        if let Some(p) = self.sheet(sheet_id).and_then(|s| s.paper) {
+            f.paper = p;
+        }
+        f
     }
 
     pub fn device_comp(&self, dev: &Device) -> Option<&ComponentDef> {
@@ -1172,6 +1493,7 @@ impl Project {
             function: String::new(),
             attributes: BTreeMap::new(),
             pin_names: BTreeMap::new(),
+            strip_order: None,
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -1527,6 +1849,9 @@ impl Project {
     /// through a pin is split there, and the piece of wire left between two pins of this
     /// same symbol is removed, so the symbol ends up in series in the wire.
     pub fn insert_into_wires(&mut self, gid: Id) {
+        if !self.settings.insert_into_wire {
+            return;
+        }
         let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else { return };
         let pins: Vec<[f32; 2]> = crate::engine::pin_points(self).into_iter().filter(|pp| pp.gate == gid).map(|pp| pp.pos).collect();
         if pins.is_empty() {
@@ -1778,6 +2103,284 @@ impl Project {
         self.orthogonalize(&[(nid, old)], grid);
     }
 
+    /// Move a selection of symbols, wires, free texts and fields on `sheet` together by `delta`
+    /// (G56). Wires whose two endpoints both move keep their exact shape; wires leading out to
+    /// unselected nodes stay connected and re-route orthogonally. Returns false and restores
+    /// the sheet if the move creates layout conflicts.
+    pub fn move_selection(&mut self, sheet: Id, gates: &[Id], wires: &[Id], texts: &[Id], fields: &[Id], delta: [f32; 2], grid: f32) -> bool {
+        self.move_selection_with_images(sheet, gates, wires, texts, fields, &[], delta, grid)
+    }
+
+    pub fn move_selection_with_images(
+        &mut self,
+        sheet: Id,
+        gates: &[Id],
+        wires: &[Id],
+        texts: &[Id],
+        fields: &[Id],
+        images: &[Id],
+        delta: [f32; 2],
+        grid: f32,
+    ) -> bool {
+        if delta[0].abs() < 1e-5 && delta[1].abs() < 1e-5 {
+            return true;
+        }
+        let before = (
+            self.gates.clone(),
+            self.nodes.clone(),
+            self.wires.clone(),
+            self.texts.clone(),
+            self.fields.clone(),
+            self.images.clone(),
+            self.next_id,
+        );
+        let before_conflicts = self.conflicts(sheet);
+
+        let gate_set: std::collections::HashSet<Id> = gates.iter().copied().filter(|id| self.gates.get(id).map(|g| g.sheet == Some(sheet)).unwrap_or(false)).collect();
+        let mut moving_nodes: std::collections::BTreeMap<Id, [f32; 2]> = std::collections::BTreeMap::new();
+
+        // 1. Nodes attached to pins of moved gates
+        for pp in crate::engine::pin_points(self) {
+            if pp.sheet == sheet && gate_set.contains(&pp.gate) {
+                if let Some(nid) = self.node_at(sheet, pp.pos) {
+                    if let Some(n) = self.nodes.get(&nid) {
+                        moving_nodes.insert(nid, [n.x, n.y]);
+                    }
+                }
+            }
+        }
+        // 2. Endpoints of explicitly selected wires, except nodes pinned to unselected gates
+        let unmoved_pins: std::collections::HashSet<(Id, i64, i64)> = crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|pp| pp.sheet == sheet && !gate_set.contains(&pp.gate))
+            .map(|pp| pin_key(sheet, pp.pos))
+            .collect();
+        for wid in wires {
+            let Some(w) = self.wires.get(wid) else { continue };
+            if w.sheet != sheet {
+                continue;
+            }
+            for nid in [w.a, w.b] {
+                if let Some(n) = self.nodes.get(&nid) {
+                    if !unmoved_pins.contains(&pin_key(sheet, [n.x, n.y])) {
+                        moving_nodes.entry(nid).or_insert([n.x, n.y]);
+                    }
+                }
+            }
+        }
+        // 3. Free bends/nodes belonging to wire nets connected exclusively to moved gates
+        if gate_set.len() >= 2 {
+            let d = crate::engine::compute(self);
+            for wn in &d.wirenets {
+                let own = !wn.pins.is_empty() && wn.pins.iter().all(|&i| gate_set.contains(&d.pins[i].gate));
+                if own {
+                    for wid in &wn.wires {
+                        if let Some(w) = self.wires.get(wid) {
+                            if w.sheet == sheet {
+                                for nid in [w.a, w.b] {
+                                    if let Some(n) = self.nodes.get(&nid) {
+                                        moving_nodes.entry(nid).or_insert([n.x, n.y]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for gid in &gate_set {
+            if let Some(g) = self.gates.get_mut(gid) {
+                g.x += delta[0];
+                g.y += delta[1];
+            }
+        }
+        let moved_list: Vec<(Id, [f32; 2])> = moving_nodes.iter().map(|(id, p)| (*id, *p)).collect();
+        for (nid, old) in &moved_list {
+            if let Some(n) = self.nodes.get_mut(nid) {
+                n.x = old[0] + delta[0];
+                n.y = old[1] + delta[1];
+            }
+        }
+        for tid in texts {
+            if let Some(t) = self.texts.get_mut(tid) {
+                if t.sheet == sheet {
+                    t.x += delta[0];
+                    t.y += delta[1];
+                }
+            }
+        }
+        for fid in fields {
+            if let Some(f) = self.fields.get_mut(fid) {
+                if f.sheet == sheet {
+                    f.lo[0] += delta[0];
+                    f.lo[1] += delta[1];
+                    f.hi[0] += delta[0];
+                    f.hi[1] += delta[1];
+                }
+            }
+        }
+        for iid in images {
+            if let Some(im) = self.images.get_mut(iid) {
+                if im.sheet == sheet {
+                    im.x += delta[0];
+                    im.y += delta[1];
+                }
+            }
+        }
+        if !moved_list.is_empty() {
+            self.orthogonalize(&moved_list, grid);
+        }
+        for gid in &gate_set {
+            self.insert_into_wires(*gid);
+        }
+        if self.conflicts(sheet) > before_conflicts {
+            self.gates = before.0;
+            self.nodes = before.1;
+            self.wires = before.2;
+            self.texts = before.3;
+            self.fields = before.4;
+            self.images = before.5;
+            self.next_id = before.6;
+            return false;
+        }
+        self.touch();
+        true
+    }
+
+    // ── terminal strip editing (G33) ──
+
+    /// Terminals of a strip (`=hla +loc -strip`) in their current strip order: explicit
+    /// `strip_order` first when present, then natural terminal-number order.
+    pub fn strip_terminals(&self, strip: &str, hla: &str, loc: &str) -> Vec<Id> {
+        let mut v: Vec<(u8, u32, (String, u64, String), Id)> = self
+            .devices
+            .values()
+            .filter(|d| d.name == strip && d.hla == hla && d.loc == loc && self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false))
+            .map(|d| {
+                let tno = d.pin_names.values().next().cloned().unwrap_or_default();
+                let (has, ord) = match d.strip_order {
+                    Some(o) => (0, o),
+                    None => (1, u32::MAX),
+                };
+                (has, ord, terminal_natural_key(&tno), d.id)
+            })
+            .collect();
+        v.sort();
+        v.into_iter().map(|x| x.3).collect()
+    }
+
+    /// Terminals of the strip identified by its full designation (e.g. `"-X1"` or `"=A1+FIELD-X1"`).
+    pub fn strip_terminals_by_designation(&self, designation: &str) -> Vec<Id> {
+        let mut v: Vec<(u8, u32, (String, u64, String), Id)> = self
+            .devices
+            .values()
+            .filter(|d| self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) && self.designation(d) == designation)
+            .map(|d| {
+                let tno = d.pin_names.values().next().cloned().unwrap_or_default();
+                let (has, ord) = match d.strip_order {
+                    Some(o) => (0, o),
+                    None => (1, u32::MAX),
+                };
+                (has, ord, terminal_natural_key(&tno), d.id)
+            })
+            .collect();
+        v.sort();
+        v.into_iter().map(|x| x.3).collect()
+    }
+
+    /// Rename one terminal's number on its strip without altering its position or connections (G33).
+    /// Fails if the new number is empty or already used on the same strip.
+    pub fn set_terminal_number(&mut self, dev_id: Id, new_no: &str) -> Result<(), String> {
+        let new_no = new_no.trim();
+        if new_no.is_empty() {
+            return Err("terminal number cannot be empty".into());
+        }
+        let Some(d) = self.devices.get(&dev_id).cloned() else {
+            return Err("terminal does not exist".into());
+        };
+        if !self.device_comp(&d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+            return Err("device is not a terminal".into());
+        }
+        let cur_order = self.strip_terminals(&d.name, &d.hla, &d.loc);
+        let clash = cur_order
+            .iter()
+            .filter(|&&id| id != dev_id)
+            .any(|id| self.devices.get(id).and_then(|o| o.pin_names.values().next()).map(|v| v == new_no).unwrap_or(false));
+        if clash {
+            return Err(format!("terminal number {new_no} is already used on {}", self.designation(&d)));
+        }
+        // Preserve the strip's sequence if renaming would otherwise jump it by number
+        for (idx, id) in cur_order.iter().enumerate() {
+            if let Some(t) = self.devices.get_mut(id) {
+                if t.strip_order.is_none() {
+                    t.strip_order = Some(idx as u32);
+                }
+            }
+        }
+        if let Some(t) = self.devices.get_mut(&dev_id) {
+            if t.pin_names.is_empty() {
+                if let Some(c) = self.library.component(&t.component, t.comp_version) {
+                    for p in &c.pins {
+                        t.pin_names.insert(p.no, new_no.to_string());
+                    }
+                }
+            } else {
+                for v in t.pin_names.values_mut() {
+                    *v = new_no.to_string();
+                }
+            }
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// Move terminal `dev_id` to 0-based index `to_index` within its strip without renaming any terminal (G33).
+    pub fn reorder_terminal_in_strip(&mut self, dev_id: Id, to_index: usize) -> bool {
+        let Some(d) = self.devices.get(&dev_id).cloned() else { return false };
+        let mut order = self.strip_terminals(&d.name, &d.hla, &d.loc);
+        let Some(cur) = order.iter().position(|&id| id == dev_id) else { return false };
+        let target = to_index.min(order.len().saturating_sub(1));
+        if cur == target {
+            return false;
+        }
+        order.remove(cur);
+        order.insert(target, dev_id);
+        for (idx, id) in order.into_iter().enumerate() {
+            if let Some(t) = self.devices.get_mut(&id) {
+                t.strip_order = Some(idx as u32);
+            }
+        }
+        self.touch();
+        true
+    }
+
+    /// Renumber every terminal of a strip sequentially starting at `start`, following its current strip order (G33).
+    pub fn renumber_terminal_strip(&mut self, strip_designation: &str, start: u32) -> usize {
+        let order = self.strip_terminals_by_designation(strip_designation);
+        for (idx, id) in order.iter().enumerate() {
+            let no = (start + idx as u32).to_string();
+            if let Some(t) = self.devices.get_mut(id) {
+                t.strip_order = Some(idx as u32);
+                if t.pin_names.is_empty() {
+                    if let Some(c) = self.library.component(&t.component, t.comp_version) {
+                        for p in &c.pins {
+                            t.pin_names.insert(p.no, no.clone());
+                        }
+                    }
+                } else {
+                    for v in t.pin_names.values_mut() {
+                        *v = no.clone();
+                    }
+                }
+            }
+        }
+        if !order.is_empty() {
+            self.touch();
+        }
+        order.len()
+    }
+
     pub fn delete_wire(&mut self, wid: Id) {
         if let Some(w) = self.wires.remove(&wid) {
             for n in [w.a, w.b] {
@@ -1788,6 +2391,12 @@ impl Project {
         }
         self.touch();
     }
+}
+
+pub fn terminal_natural_key(s: &str) -> (String, u64, String) {
+    let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
+    let j = s[i..].find(|c: char| !c.is_ascii_digit()).map(|k| i + k).unwrap_or(s.len());
+    (s[..i].to_string(), s[i..j].parse::<u64>().unwrap_or(0), s[j..].to_string())
 }
 
 pub fn pin_key(sheet: Id, p: [f32; 2]) -> (Id, i64, i64) {

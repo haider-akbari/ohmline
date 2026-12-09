@@ -7,21 +7,32 @@ use eframe::egui;
 use std::collections::BTreeSet;
 
 impl App {
-    /// Components the device may be switched to: same kind, and every symbol slot the device
-    /// already uses exists with the same symbol (the reference only offers compatible types).
+    /// Components the device may be switched to: same kind, and every *placed* symbol slot the
+    /// device currently has on a sheet exists with a compatible symbol (or same connection-node count).
     fn compatible_components(&self, dev: &Device) -> Vec<(String, u32, String)> {
         let Some(cur) = self.project.device_comp(dev) else { return vec![] };
-        let used: Vec<(u32, String)> = self
+        let placed: Vec<(u32, String)> = self
             .project
             .device_gates(dev.id)
             .iter()
+            .filter(|g| g.sheet.is_some())
             .filter_map(|g| cur.gate(g.gate_no).map(|gd| (g.gate_no, gd.symbol.clone())))
             .collect();
         let mut v: Vec<(String, u32, String)> = self
             .lib
             .current_components()
             .filter(|c| c.kind == cur.kind)
-            .filter(|c| used.iter().all(|(no, sym)| c.gate(*no).map(|g| &g.symbol == sym).unwrap_or(false)))
+            .filter(|c| {
+                placed.iter().all(|(no, sym)| {
+                    let Some(ng) = c.gate(*no) else { return false };
+                    if &ng.symbol == sym {
+                        return true;
+                    }
+                    let old_cnt = self.project.library.symbol(sym).or_else(|| self.lib.symbol(sym)).map(|s| s.nodes.len());
+                    let new_cnt = self.lib.symbol(&ng.symbol).or_else(|| self.project.library.symbol(&ng.symbol)).map(|s| s.nodes.len());
+                    matches!((old_cnt, new_cnt), (Some(a), Some(b)) if a == b)
+                })
+            })
             .map(|c| (c.name.clone(), c.version, c.part_number.clone()))
             .collect();
         v.sort();
@@ -29,6 +40,20 @@ impl App {
     }
 
     fn change_component(&mut self, dev_id: Id, name: &str, version: u32) {
+        if let Some(comp) = self.lib.component(name, version).cloned() {
+            let impacts = engine::preview_component_change(&self.project, &self.lib, dev_id, &comp);
+            if !impacts.is_empty() {
+                self.pending_pin_warn = Some(PendingPinWarning {
+                    action: PendingPinAction::ChangeComponent { dev_id, name: name.to_string(), version },
+                    impacts,
+                });
+                return;
+            }
+        }
+        self.apply_change_component(dev_id, name, version);
+    }
+
+    pub(crate) fn apply_change_component(&mut self, dev_id: Id, name: &str, version: u32) {
         if !self.project.import_component(&self.lib, name, version) {
             return;
         }
@@ -49,6 +74,7 @@ impl App {
             d.component = name.to_string();
             d.comp_version = version;
         }
+        self.project.touch();
         let msg = format!("I - Component of {} changed to {name}", self.project.devices.get(&dev_id).map(|d| self.project.designation(d)).unwrap_or_default());
         self.log(msg);
     }
@@ -187,7 +213,9 @@ impl App {
                 });
                 if let Some((n, v)) = change_to {
                     self.change_component(id, &n, v);
-                    changed = true;
+                    if self.pending_pin_warn.is_none() {
+                        changed = true;
+                    }
                 }
                 if open_editor {
                     self.editor.open_for(&self.lib, Some(&comp.name));
@@ -356,7 +384,8 @@ impl App {
     }
 
     pub(crate) fn open_new_sheet_dialog(&mut self, at: Option<Id>) {
-        let at = at.or(Some(self.cur_sheet));
+        let cur = (self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some()).then_some(self.cur_sheet);
+        let at = at.or(cur).or_else(|| self.project.sheets.last().map(|s| s.id));
         let base = at.and_then(|a| self.project.sheet(a)).cloned();
         let n = self.project.sheets.iter().filter_map(|s| s.name.parse::<u32>().ok()).max().map(|m| m + 1).unwrap_or(1);
         self.new_sheet = Some(NewSheetDraft {
@@ -364,6 +393,8 @@ impl App {
             title: "Circuit diagram".into(),
             hla: base.as_ref().map(|s| s.hla.clone()).unwrap_or_default(),
             loc: base.as_ref().map(|s| s.loc.clone()).unwrap_or_default(),
+            paper: base.as_ref().and_then(|s| s.paper),
+            characteristic: base.as_ref().map(|s| s.characteristic.clone()).unwrap_or_default(),
             cover: false,
             at,
             before: false,
@@ -377,6 +408,7 @@ impl App {
             let mut ok = false;
             let mut cancel = false;
             let at_name = d.at.and_then(|a| self.project.sheet(a)).map(|s| s.name.clone()).unwrap_or_default();
+            let def_paper = self.project.frame.paper;
             crate::dialog::Dialog::new("Insert New Sheet").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
                 egui::Grid::new("ns").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                     ui.label("Name:");
@@ -392,7 +424,29 @@ impl App {
                     ui.text_edit_singleline(&mut d.title);
                     ui.end_row();
                     ui.label("Format:");
-                    ui.label("A3 landscape (8 columns × 6 rows)");
+                    let fmt_label = match d.paper {
+                        None => format!("{} (project default)", def_paper.name()),
+                        Some(p) => p.name().to_string(),
+                    };
+                    egui::ComboBox::from_id_salt("ns_fmt").selected_text(fmt_label).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.paper, None, format!("{} (project default)", def_paper.name()));
+                        for p in Paper::ALL {
+                            ui.selectable_value(&mut d.paper, Some(p), p.name());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Characteristic:");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut d.characteristic).hint_text("<no entry>").desired_width(130.0));
+                        egui::ComboBox::from_id_salt("ns_char").selected_text("").width(22.0).show_ui(ui, |ui| {
+                            for ch in ["", "Circuit diagram", "Overview", "Power", "Control", "Panel", "Terminal plan"] {
+                                let lbl = if ch.is_empty() { "<no entry>" } else { ch };
+                                if ui.selectable_label(d.characteristic == ch, lbl).clicked() {
+                                    d.characteristic = ch.to_string();
+                                }
+                            }
+                        });
+                    });
                     ui.end_row();
                     ui.label("Type:");
                     ui.horizontal(|ui| {
@@ -426,6 +480,8 @@ impl App {
                 let mut s = self.project.sheets.pop().unwrap();
                 s.hla = d.hla.clone();
                 s.loc = d.loc.clone();
+                s.paper = d.paper;
+                s.characteristic = d.characteristic.clone();
                 let idx = d.at.map(|a| self.project.sheet_index(a)).filter(|i| *i != usize::MAX).map(|i| if d.before { i } else { i + 1 }).unwrap_or(self.project.sheets.len());
                 self.project.sheets.insert(idx.min(self.project.sheets.len()), s);
                 self.project.touch();
@@ -492,13 +548,13 @@ impl App {
                             if pat.is_empty() {
                                 return true;
                             }
-                            let p = pat.to_lowercase().replace('*', "");
-                            v.to_lowercase().contains(&p)
+                            crate::model::text_matches(v, pat)
                         };
                         for d in list {
                             let comp = self.project.device_comp(d).map(|c| c.name.clone()).unwrap_or_default();
                             let mut name = d.name.clone();
-                            if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                            let is_term = self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
+                            if is_term {
                                 name = format!("{}:{}", name, d.pin_names.values().next().cloned().unwrap_or_default());
                             }
                             let vals = [name.clone(), d.hla.clone(), d.loc.clone(), comp.clone(), d.function.clone()];
@@ -515,13 +571,22 @@ impl App {
                                 }
                             }
                             for (col, v) in vals.iter().enumerate() {
-                                if col == 3 || (col == 0 && name != d.name) {
+                                if col == 3 || (col == 0 && is_term) {
                                     ui.label(v);
                                     continue;
                                 }
-                                let mut s = v.clone();
-                                if ui.add_sized([110.0, 18.0], egui::TextEdit::singleline(&mut s)).changed() {
-                                    edit = Some((d.id, col, s));
+                                let cell_id = ui.make_persistent_id(("devtable_cell", d.id, col));
+                                let mut s: String = ui.data(|m| m.get_temp(cell_id)).unwrap_or_else(|| v.clone());
+                                let resp = ui.add_sized([110.0, 18.0], egui::TextEdit::singleline(&mut s).id(cell_id));
+                                if resp.has_focus() {
+                                    ui.data_mut(|m| m.insert_temp(cell_id, s.clone()));
+                                } else if resp.lost_focus() {
+                                    ui.data_mut(|m| m.remove::<String>(cell_id));
+                                    if &s != v {
+                                        edit = Some((d.id, col, s));
+                                    }
+                                } else {
+                                    ui.data_mut(|m| m.remove::<String>(cell_id));
                                 }
                             }
                             let placed = self.project.device_gates(d.id).iter().find(|g| g.sheet.is_some()).map(|g| engine::gate_ref(&self.project, g, None)).unwrap_or_else(|| "not placed".into());
@@ -546,15 +611,49 @@ impl App {
                     self.checkpoint();
                     self.devtable_cp = true;
                 }
-                if let Some(d) = self.project.devices.get_mut(&id) {
-                    match col {
-                        0 => d.name = s,
-                        1 => d.hla = s,
-                        2 => d.loc = s,
-                        _ => d.function = s,
+                match col {
+                    0 => {
+                        if let Some(d) = self.project.devices.get(&id).cloned() {
+                            let s = s.trim().to_string();
+                            if !s.is_empty() && s != d.name {
+                                let clash = self.project.devices.values().any(|o| {
+                                    o.id != id
+                                        && o.name == s
+                                        && o.hla == d.hla
+                                        && o.loc == d.loc
+                                        && self.project.device_comp(o).map(|c| c.kind == CompKind::Device).unwrap_or(false)
+                                });
+                                if clash {
+                                    let letter = self.project.device_comp(&d).map(|c| c.letter_code.clone()).unwrap_or_else(|| "A".into());
+                                    let next = self.project.next_device_name(&letter, &d.hla, &d.loc);
+                                    if let Some(dm) = self.project.devices.get_mut(&id) {
+                                        dm.name = next.clone();
+                                    }
+                                    self.log(format!("W - Designation -{s} already used there; renamed to -{next}"));
+                                } else if let Some(dm) = self.project.devices.get_mut(&id) {
+                                    dm.name = s;
+                                }
+                                self.project.touch();
+                            }
+                        }
+                    }
+                    1 => {
+                        if let Some(loc) = self.project.devices.get(&id).map(|d| d.loc.clone()) {
+                            self.project.assign_area(id, s.trim(), &loc);
+                        }
+                    }
+                    2 => {
+                        if let Some(hla) = self.project.devices.get(&id).map(|d| d.hla.clone()) {
+                            self.project.assign_area(id, &hla, s.trim());
+                        }
+                    }
+                    _ => {
+                        if let Some(d) = self.project.devices.get_mut(&id) {
+                            d.function = s;
+                        }
+                        self.project.touch();
                     }
                 }
-                self.project.touch();
             }
             if let Some(id) = goto {
                 if let Some(g) = self.project.device_gates(id).into_iter().find(|g| g.sheet.is_some()).cloned() {
