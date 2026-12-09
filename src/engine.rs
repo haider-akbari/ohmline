@@ -317,7 +317,8 @@ pub fn gate_ref(p: &Project, g: &GateInst, from_sheet: Option<Id>) -> String {
         s += &p.settings.sep_loc;
         s += &sheet.loc;
     }
-    format!("{s}/{}.{}{}", sheet.name, p.frame.row_of(g.y), p.frame.column_of(g.x))
+    let sf = p.sheet_frame(sid);
+    format!("{s}/{}.{}{}", sheet.name, sf.row_of(g.y), sf.column_of(g.x))
 }
 
 /// Reference to master for a slave gate (text type 16).
@@ -475,6 +476,249 @@ pub fn clear_wire_numbers(p: &mut Project) {
     p.touch();
 }
 
+// ───────────────────── component swap / library update impact (G31 / G48) ─────────────────────
+
+/// Impact on one pin or connection point when replacing a device's component or updating from library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinImpact {
+    pub device: Id,
+    pub designation: String,
+    pub pin_name: String,
+    pub detail: String,
+}
+
+impl PinImpact {
+    #[allow(dead_code)]
+    pub fn summary(&self) -> String {
+        format!("{}: pin {}: {}", self.designation, self.pin_name, self.detail)
+    }
+}
+
+/// Simulate switching `dev_id` to `new_comp` (using symbols from `lib`) and report every
+/// pin whose signal changes, loses connection, or whose connection point moves (G31 / G48).
+pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp: &ComponentDef) -> Vec<PinImpact> {
+    let Some(dev) = p.devices.get(&dev_id) else { return vec![] };
+    let Some(old_comp) = p.device_comp(dev) else { return vec![] };
+    let designation = p.designation(dev);
+    let d_old = compute(p);
+
+    let mut p_sim = p.clone();
+    // Ensure new component & symbols exist in p_sim.library
+    if let Some(pos) = p_sim.library.components.iter().position(|c| c.name == new_comp.name && c.version == new_comp.version) {
+        p_sim.library.components[pos] = new_comp.clone();
+    } else {
+        p_sim.library.components.push(new_comp.clone());
+    }
+    for g in &new_comp.gates {
+        if let Some(s) = lib.symbol(&g.symbol) {
+            if let Some(pos) = p_sim.library.symbols.iter().position(|x| x.name == g.symbol) {
+                p_sim.library.symbols[pos] = s.clone();
+            } else {
+                p_sim.library.symbols.push(s.clone());
+            }
+        }
+    }
+    let have: BTreeSet<u32> = p_sim.device_gates(dev_id).iter().map(|g| g.gate_no).collect();
+    for g in &new_comp.gates {
+        if !have.contains(&g.no) {
+            let gid = p_sim.alloc();
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() });
+        }
+    }
+    if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
+        dm.component = new_comp.name.clone();
+        dm.comp_version = new_comp.version;
+    }
+    let d_new = compute(&p_sim);
+
+    let sig_map = |proj: &Project, der: &Derived, comp: &ComponentDef| -> BTreeMap<String, (Vec<String>, Vec<(Id, [f32; 2])>)> {
+        let dv = &proj.devices[&dev_id];
+        let mut out: BTreeMap<String, (Vec<String>, Vec<(Id, [f32; 2])>)> = BTreeMap::new();
+        for pin in &comp.pins {
+            let pname = dv.pin_names.get(&pin.no).cloned().unwrap_or_else(|| pin.name.clone());
+            out.entry(pname).or_default();
+        }
+        for (i, pp) in der.pins.iter().enumerate() {
+            if pp.device != dev_id {
+                continue;
+            }
+            let pname = proj.pin_name(dv, pp.pin_no);
+            let entry = out.entry(pname).or_default();
+            if der.pin_connected[i] {
+                let s = der.potentials[der.pot_of_pin[i]].signal.clone();
+                if !entry.0.contains(&s) {
+                    entry.0.push(s);
+                }
+            }
+            entry.1.push((pp.sheet, pp.pos));
+        }
+        out
+    };
+
+    let old_map = sig_map(p, &d_old, old_comp);
+    let new_map = sig_map(&p_sim, &d_new, new_comp);
+    let mut all_pins: BTreeSet<String> = old_map.keys().cloned().collect();
+    all_pins.extend(new_map.keys().cloned());
+
+    let fmt_sig = |sigs: &[String]| -> String {
+        if sigs.is_empty() {
+            "unconnected".into()
+        } else {
+            sigs.join(", ")
+        }
+    };
+    let same_pos = |a: &[(Id, [f32; 2])], b: &[(Id, [f32; 2])]| -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        a.iter().zip(b.iter()).all(|((s1, p1), (s2, p2))| s1 == s2 && (p1[0] - p2[0]).abs() < 0.05 && (p1[1] - p2[1]).abs() < 0.05)
+    };
+
+    let mut impacts = vec![];
+    for pname in all_pins {
+        match (old_map.get(&pname), new_map.get(&pname)) {
+            (Some((os, op)), Some((ns, np))) => {
+                let sig_changed = os != ns;
+                let pos_changed = !op.is_empty() && !same_pos(op, np);
+                if sig_changed || pos_changed {
+                    let mut parts = vec![];
+                    if sig_changed {
+                        parts.push(format!("signal {} → {}", fmt_sig(os), fmt_sig(ns)));
+                    }
+                    if pos_changed {
+                        if let (Some((_, p0)), Some((_, p1))) = (op.first(), np.first()) {
+                            parts.push(format!("connection point ({:.0},{:.0}) → ({:.0},{:.0})", p0[0], p0[1], p1[0], p1[1]));
+                        } else {
+                            parts.push("connection point removed".into());
+                        }
+                    }
+                    impacts.push(PinImpact { device: dev_id, designation: designation.clone(), pin_name: pname, detail: parts.join("; ") });
+                }
+            }
+            (Some((os, op)), None) => {
+                if !os.is_empty() || !op.is_empty() {
+                    impacts.push(PinImpact {
+                        device: dev_id,
+                        designation: designation.clone(),
+                        pin_name: pname,
+                        detail: format!("pin removed (was {})", fmt_sig(os)),
+                    });
+                }
+            }
+            (None, Some((ns, _))) => {
+                if !ns.is_empty() {
+                    impacts.push(PinImpact {
+                        device: dev_id,
+                        designation: designation.clone(),
+                        pin_name: pname,
+                        detail: format!("new pin lands on signal {}", fmt_sig(ns)),
+                    });
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    impacts
+}
+
+/// Preview pin/signal impacts across the whole project before `Update Project from Library` (G48).
+pub fn preview_library_update(p: &Project, lib: &Library) -> Vec<PinImpact> {
+    let mut out = vec![];
+    for dev in p.devices.values() {
+        let Some(cur) = lib.current_component(&dev.component) else { continue };
+        let sym_changed = cur.gates.iter().any(|g| match (p.library.symbol(&g.symbol), lib.symbol(&g.symbol)) {
+            (Some(ps), Some(ls)) => ps != ls,
+            _ => false,
+        });
+        if cur.version <= dev.comp_version && !sym_changed {
+            continue;
+        }
+        let old_gates: Vec<u32> = p.device_gates(dev.id).iter().map(|g| g.gate_no).collect();
+        if old_gates.iter().any(|g| cur.gate(*g).is_none()) {
+            continue;
+        }
+        out.extend(preview_component_change(p, lib, dev.id, cur));
+    }
+    out
+}
+
+/// One pin or wire segment belonging to a matching signal / wire net (QT p. 62; G46).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignalOccurrence {
+    pub signal: String,
+    pub sheet: Id,
+    pub pos: [f32; 2],
+    pub gate: Option<Id>,
+    pub wire: Option<Id>,
+    pub label: String,
+}
+
+/// Find every pin and wire segment matching `query` (wildcard or substring on signal / wire number; G46).
+pub fn find_signal_occurrences(p: &Project, d: &Derived, query: &str) -> Vec<SignalOccurrence> {
+    let q = query.trim();
+    if q.is_empty() {
+        return vec![];
+    }
+    let mut out = vec![];
+    let mut matching_pots = std::collections::BTreeSet::new();
+    for (pi, pot) in d.potentials.iter().enumerate() {
+        if !pot.signal.is_empty() && crate::model::text_matches(&pot.signal, q) {
+            matching_pots.insert(pi);
+        }
+    }
+    // Connected pins on matching potentials
+    for (i, pp) in d.pins.iter().enumerate() {
+        let Some(&pi) = d.pot_of_pin.get(i) else { continue };
+        if !matching_pots.contains(&pi) {
+            continue;
+        }
+        let sig = &d.potentials[pi].signal;
+        let Some(dev) = p.devices.get(&pp.device) else { continue };
+        let sf = p.sheet_frame(pp.sheet);
+        let sh_name = p.sheet(pp.sheet).map(|s| s.name.as_str()).unwrap_or("?");
+        let place = format!("/{}.{}{}", sh_name, sf.row_of(pp.pos[1]), sf.column_of(pp.pos[0]));
+        let lbl = if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+            format!("{} — signal ref {}  {place}", sig, dev.name)
+        } else {
+            format!("{} — pin {}{}{}  {place}", sig, p.designation(dev), p.settings.sep_pin, p.pin_name(dev, pp.pin_no))
+        };
+        out.push(SignalOccurrence {
+            signal: sig.clone(),
+            sheet: pp.sheet,
+            pos: pp.pos,
+            gate: Some(pp.gate),
+            wire: None,
+            label: lbl,
+        });
+    }
+    // Drawn wire segments on matching potentials or with a matching wire number
+    for w in p.wires.values() {
+        let wn = d.wirenet_of_wire.get(&w.id).and_then(|&wi| d.wirenets.get(wi));
+        let pot_sig = wn.and_then(|net| d.potentials.get(net.potential)).map(|pot| pot.signal.as_str()).unwrap_or("");
+        let pot_match = wn.map(|net| matching_pots.contains(&net.potential)).unwrap_or(false);
+        let num_match = !w.number.is_empty() && crate::model::text_matches(&w.number, q);
+        if !pot_match && !num_match {
+            continue;
+        }
+        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
+        let mid = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0];
+        let sf = p.sheet_frame(w.sheet);
+        let sh_name = p.sheet(w.sheet).map(|s| s.name.as_str()).unwrap_or("?");
+        let place = format!("/{}.{}{}", sh_name, sf.row_of(mid[1]), sf.column_of(mid[0]));
+        let sig_txt = if !pot_sig.is_empty() { pot_sig } else { w.number.as_str() };
+        let num_part = if w.number.is_empty() { String::new() } else { format!(" #{}", w.number) };
+        out.push(SignalOccurrence {
+            signal: sig_txt.to_string(),
+            sheet: w.sheet,
+            pos: mid,
+            gate: None,
+            wire: Some(w.id),
+            label: format!("{sig_txt} — line{num_part}  {place}"),
+        });
+    }
+    out
+}
+
 // ───────────────────────────── checks ─────────────────────────────
 
 fn run_checks(p: &Project, d: &mut Derived) {
@@ -532,9 +776,10 @@ fn run_checks(p: &Project, d: &mut Derived) {
         let deg = d.node_degree.get(&n.id).copied().unwrap_or(0);
         let wires_here = p.wires.values().filter(|w| w.a == n.id || w.b == n.id).count();
         if wires_here == 1 && deg <= 1 {
+            let sf = p.sheet_frame(n.sheet);
             out.push(Check {
                 severity: Severity::Warning,
-                text: format!("Open wire end at column {} of sheet {}", p.frame.column_of(n.x), p.sheet(n.sheet).map(|s| s.name.as_str()).unwrap_or("?")),
+                text: format!("Open wire end at column {} of sheet {}", sf.column_of(n.x), p.sheet(n.sheet).map(|s| s.name.as_str()).unwrap_or("?")),
                 sheet: Some(n.sheet),
                 at: Some([n.x, n.y]),
             });
@@ -582,6 +827,39 @@ fn run_checks(p: &Project, d: &mut Derived) {
     for (s, n) in sig_count {
         if n == 1 {
             out.push(Check { severity: Severity::Info, text: format!("Signal reference {s} has no counterpart"), sheet: None, at: None });
+        }
+    }
+    // net loops (G20): when allow_net_loops is false, flag wire nets whose segment graph has a cycle
+    if !p.settings.allow_net_loops {
+        for wn in &d.wirenets {
+            let mut nodes = std::collections::BTreeSet::new();
+            let mut edges = 0usize;
+            let mut first_sheet = None;
+            let mut first_at = None;
+            for wid in &wn.wires {
+                if let Some(w) = p.wires.get(wid) {
+                    nodes.insert(w.a);
+                    nodes.insert(w.b);
+                    edges += 1;
+                    if first_sheet.is_none() {
+                        first_sheet = Some(w.sheet);
+                        first_at = p.nodes.get(&w.a).map(|n| [n.x, n.y]);
+                    }
+                }
+            }
+            if !nodes.is_empty() && edges >= nodes.len() {
+                let net_num = wn
+                    .wires
+                    .iter()
+                    .find_map(|wid| p.wires.get(wid).map(|w| w.number.as_str()).filter(|s| !s.is_empty()))
+                    .unwrap_or("?");
+                out.push(Check {
+                    severity: Severity::Warning,
+                    text: format!("Connection net {net_num} contains a loop"),
+                    sheet: first_sheet,
+                    at: first_at,
+                });
+            }
         }
     }
     out.sort_by(|a, b| a.severity.cmp(&b.severity));
@@ -1184,5 +1462,284 @@ mod tests {
         // a new name another sheet uses is refused
         let s0 = id(&p, "0");
         assert!(p.renumber_plan(&[s0], 10).is_err());
+    }
+
+    #[test]
+    fn g56_move_whole_sheet_selection_preserves_connectivity_and_reroutes() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let d_before = compute(&p);
+        let rows_before = crate::reports::wires(&p, &d_before).rows;
+
+        // 1. Move every object on sheet 2 together by (+12, +8) mm
+        let gates: Vec<Id> = p.gates.values().filter(|g| g.sheet == Some(s2)).map(|g| g.id).collect();
+        let wires: Vec<Id> = p.wires.values().filter(|w| w.sheet == s2).map(|w| w.id).collect();
+        let texts: Vec<Id> = p.texts.values().filter(|t| t.sheet == s2).map(|t| t.id).collect();
+        let fields: Vec<Id> = p.fields.values().filter(|f| f.sheet == s2).map(|f| f.id).collect();
+        let s1_id = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let s1_gate = p.gates.values().find(|g| g.device == s1_id).unwrap().id;
+        let (x0, y0) = (p.gates[&s1_gate].x, p.gates[&s1_gate].y);
+        assert!(p.move_selection(s2, &gates, &wires, &texts, &fields, [12.0, 8.0], p.settings.grid_mm));
+        assert_eq!((p.gates[&s1_gate].x, p.gates[&s1_gate].y), (x0 + 12.0, y0 + 8.0));
+        let d_after = compute(&p);
+        assert_eq!(crate::reports::wires(&p, &d_after).rows, rows_before);
+
+        // 2. Partial selection move (-S1 and -S2 together) keeps wires to unselected objects connected:
+        // every potential groups the exact same set of device:pin endpoints before and after.
+        let pot_pin_sets = |proj: &Project, der: &Derived| -> BTreeSet<BTreeSet<String>> {
+            let mut by_pot: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+            for (i, pp) in der.pins.iter().enumerate() {
+                if der.pin_connected[i] {
+                    let dv = &proj.devices[&pp.device];
+                    by_pot.entry(der.pot_of_pin[i]).or_default().insert(format!("{}:{}", proj.designation(dv), proj.pin_name(dv, pp.pin_no)));
+                }
+            }
+            by_pot.into_values().filter(|s| s.len() >= 2).collect()
+        };
+        let s2_dev = p.devices.values().find(|d| d.name == "S2").unwrap().id;
+        let s2_gate = p.gates.values().find(|g| g.device == s2_dev).unwrap().id;
+        assert!(p.move_selection(s2, &[s1_gate, s2_gate], &[], &[], &[], [8.0, 0.0], p.settings.grid_mm));
+        let d_sub = compute(&p);
+        assert_eq!(pot_pin_sets(&p, &d_sub), pot_pin_sets(&p, &d_before));
+    }
+
+    #[test]
+    fn b2_b3_field_inherits_empty_hla_and_master_sheet_governs_device() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s1 = p.sheets[sh(&p, "1")].id;
+        let s2 = p.sheets[sh(&p, "2")].id;
+
+        // B2: +DESK on sheet 2 has empty hla -> inherits sheet 2's =A1 while keeping +DESK
+        p.set_sheet_area(s2, "A1", "CAB");
+        let p2 = p.devices.values().find(|d| d.name == "P2").unwrap();
+        assert_eq!((p2.hla.as_str(), p2.loc.as_str()), ("A1", "DESK"));
+
+        // B3: -K1 has its master coil on sheet 2 and contacts on sheet 1; changing sheet 1's
+        // =/+ must NOT steal -K1 away from sheet 2.
+        p.set_sheet_area(s1, "PWR", "MAIN");
+        let k1 = p.devices.values().find(|d| d.name == "K1").unwrap();
+        assert_eq!((k1.hla.as_str(), k1.loc.as_str()), ("A1", "CAB"));
+    }
+
+    #[test]
+    fn g31_g48_pin_impact_warns_when_reversed_pin_map_moves_signal() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let s1_id = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let old_comp = p.device_comp(&p.devices[&s1_id]).unwrap().clone();
+
+        // Compatible swap with identical pin map -> zero pin impacts
+        assert!(preview_component_change(&p, &lib, s1_id, &old_comp).is_empty());
+
+        // Reversed node->pin map on the NC push-button moves 24V from pin 11 to pin 12
+        let mut rev_comp = old_comp.clone();
+        rev_comp.version += 1;
+        rev_comp.gates[0].map = vec![(1, 2), (2, 1)];
+        let impacts = preview_component_change(&p, &lib, s1_id, &rev_comp);
+        assert!(!impacts.is_empty(), "reversed pin map must produce pin impacts");
+        assert!(impacts.iter().any(|i| i.pin_name == "11" && i.detail.contains("24V")));
+        assert!(impacts.iter().any(|i| i.pin_name == "12" && i.detail.contains("24V")));
+
+        // Library update preview detects the same impact across the project
+        let mut lib2 = lib.clone();
+        lib2.components.push(rev_comp);
+        let lib_impacts = preview_library_update(&p, &lib2);
+        assert!(lib_impacts.iter().any(|i| i.device == s1_id && i.detail.contains("24V")));
+    }
+
+    #[test]
+    fn g33_g43_terminal_strip_reorder_rename_renumber_and_plan_config() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let x1_terms = p.strip_terminals_by_designation("-X1");
+        assert_eq!(x1_terms.len(), 3);
+
+        // Reorder 3rd terminal to index 1 without renaming
+        let t3 = x1_terms[2];
+        assert!(p.reorder_terminal_in_strip(t3, 1));
+        let d = compute(&p);
+        let pages = crate::listpages::terminal_pages(&p, &d);
+        let nums: Vec<&str> = pages.iter().find(|pg| pg.strip == "-X1").unwrap().cols.iter().map(|c| c.number.as_str()).collect();
+        assert_eq!(nums, ["1", "3", "2"]);
+
+        // Rename terminal "3" -> "19" in the plan and verify schematic gate text updates
+        assert!(p.set_terminal_number(t3, "19").is_ok());
+        let d = compute(&p);
+        let g3 = p.device_gates(t3)[0];
+        let texts = crate::render::gate_texts(&p, &d, g3);
+        assert!(texts.iter().any(|gt| gt.ttype == TextType::PinName && gt.text == "19"));
+
+        // Renumber strip starting at 10 in its current order -> 10, 11, 12
+        assert_eq!(p.renumber_terminal_strip("-X1", 10), 3);
+        let d = compute(&p);
+        let pages = crate::listpages::terminal_pages(&p, &d);
+        let nums: Vec<&str> = pages.iter().find(|pg| pg.strip == "-X1").unwrap().cols.iter().map(|c| c.number.as_str()).collect();
+        assert_eq!(nums, ["10", "11", "12"]);
+
+        // G43: filter terminal plan to -X2 only, custom prefix + start = 101, and jumper detection
+        p.settings.terminal_plan_strips = vec!["-X2".into()];
+        p.settings.terminal_plan_prefix = String::new();
+        p.settings.terminal_plan_start = 101;
+        let d = compute(&p);
+        crate::reports::update_report_sheets(&mut p, &d, ReportKind::Terminals);
+        let tp_sheets: Vec<&Sheet> = p.sheets.iter().filter(|s| s.report == Some(ReportKind::Terminals)).collect();
+        assert_eq!(tp_sheets.len(), 1);
+        assert_eq!((tp_sheets[0].name.as_str(), tp_sheets[0].title.as_str()), ("101", "-X2"));
+    }
+
+    #[test]
+    fn g5_g20_g23_wire_marker_settings_and_net_loop_check() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        // Default: use_default_wire is false ("connect only graphically") -> no H07V-K marker in PDF
+        let pdf_off = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
+        assert!(!pdf_off.contains("H07V-K"));
+
+        // Turn on use_default_wire -> mid-wire H07V-K marker appears on drawn wires
+        p.settings.use_default_wire = true;
+        let pdf_on = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
+        assert!(pdf_on.contains("H07V-K"));
+
+        // G20: net loop ERC warning when a wire net contains a cycle and allow_net_loops is false
+        let s1 = p.sheets[sh(&p, "1")].id;
+        p.add_wire_path(s1, &[[300.0, 40.0], [320.0, 40.0], [320.0, 60.0], [300.0, 60.0], [300.0, 40.0]]);
+        p.settings.allow_net_loops = false;
+        let d_loop = compute(&p);
+        assert!(d_loop.checks.iter().any(|c| c.text.contains("contains a loop")));
+        p.settings.allow_net_loops = true;
+        let d_allowed = compute(&p);
+        assert!(!d_allowed.checks.iter().any(|c| c.text.contains("contains a loop")));
+    }
+
+    #[test]
+    fn g14_per_sheet_format_and_characteristic_apply_to_frame_and_pdf() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s_a4 = p.add_sheet("99", "Compact Diagram", DocType::Schematic);
+        if let Some(sh_mut) = p.sheets.iter_mut().find(|s| s.id == s_a4) {
+            sh_mut.paper = Some(Paper::A4);
+            sh_mut.characteristic = "Circuit diagram".into();
+        }
+        assert_eq!(p.sheet_frame(s_a4).size(), [297.0, 210.0]);
+        let expanded = crate::render::expand_frame_text(&p, p.sheet(s_a4).unwrap(), "{format} | {characteristic}");
+        assert_eq!(expanded, "DINA4 | Circuit diagram");
+        let d = compute(&p);
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&p, &d, &[s_a4])).to_string();
+        // A4 landscape MediaBox is 841.89 x 595.28 pt
+        assert!(pdf.contains("/MediaBox [0 0 841.89 595.28]"));
+    }
+
+    #[test]
+    fn g40_g10_custom_symbol_authoring_and_component_picture_roundtrip() {
+        let lib = crate::seed::library();
+        let mut p = Project::new("Authoring");
+        let s1 = p.add_sheet("1", "Valve", DocType::Schematic);
+        let mut my_lib = lib.clone();
+        let sym = SymbolDef {
+            name: "VALVE_COIL".into(),
+            version: 1,
+            class: "Actuators".into(),
+            description: "Valve solenoid coil".into(),
+            kind: SymKind::Normal,
+            bounds: Some(([-6.0, -8.0], [6.0, 8.0])),
+            nodes: vec![
+                SymNode { no: 1, x: 0.0, y: -8.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 8.0, dir: PinDir::Down },
+            ],
+            graphics: vec![Graphic::Rect { a: [-4.0, -4.0], b: [4.0, 4.0], fill: false }],
+            texts: vec![TextSlot { x: 6.0, y: 0.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Left, node: None }],
+        };
+        my_lib.save_symbol(sym.clone());
+        assert_eq!(sym.bbox(), ([-6.0, -8.0], [6.0, 8.0]));
+
+        let pic = EmbeddedImage::from_rgba(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]).unwrap();
+        let comp = ComponentDef {
+            name: "VLV-24DC".into(),
+            version: 1,
+            status: VersionStatus::Current,
+            kind: CompKind::Device,
+            part_number: "VLV-001".into(),
+            supplier: "Hydra".into(),
+            description: "Solenoid valve 24V DC".into(),
+            class_path: vec!["Actuators".into(), "Valves".into()],
+            letter_code: "Y".into(),
+            price: 42.0,
+            attributes: Default::default(),
+            pins: vec![PinDef { no: 1, name: "A1".into() }, PinDef { no: 2, name: "A2".into() }],
+            gates: vec![GateDef { no: 1, symbol: "VALVE_COIL".into(), map: vec![(1, 1), (2, 2)], slaves: vec![] }],
+            image_path: "vlv.png".into(),
+            picture: Some(pic.clone()),
+        };
+        my_lib.components.push(comp);
+        p.import_component(&my_lib, "VLV-24DC", 1);
+        let dev = p.create_device("VLV-24DC", 1).unwrap();
+        let gid = p.device_gates(dev)[0].id;
+        if let Some(g) = p.gates.get_mut(&gid) {
+            (g.sheet, g.x, g.y) = (Some(s1), 80.0, 80.0);
+        }
+
+        let json = serde_json::to_string(&p).unwrap();
+        let reloaded: Project = serde_json::from_str(&json).unwrap();
+        let rc = reloaded.device_comp(&reloaded.devices[&dev]).unwrap();
+        assert_eq!(rc.picture.as_ref().unwrap().to_rgba().unwrap().len(), 16);
+        assert_eq!(reloaded.library.symbol("VALVE_COIL").unwrap().nodes[0].dir, PinDir::Up);
+    }
+
+    #[test]
+    fn g46_find_signal_lists_pins_and_wire_segments_across_sheets() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        let occs = find_signal_occurrences(&p, &d, "24V");
+        assert!(occs.iter().any(|o| o.gate.is_some() && o.signal == "24V"));
+        assert!(occs.iter().any(|o| o.wire.is_some() && o.signal == "24V"));
+        assert!(occs.iter().all(|o| o.label.contains('/')));
+    }
+
+    #[test]
+    fn g19_g35_g45_g47_pdf_options_unicode_translations_and_sheet_images() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s1 = p.sheets[sh(&p, "1")].id;
+
+        // G45: translation table resolves text IDs (#400 / {tid:400}) and translates titles & BOM descriptions
+        p.translations.insert("400".into(), BTreeMap::from([("en".into(), "Power supply".into()), ("de".into(), "Einspeisung 400V".into())]));
+        p.translations.insert("Power circuit conveyor motor".into(), BTreeMap::from([("de".into(), "Hauptstromkreis".into())]));
+        p.translations.insert(
+            "Contactor 3-pole 9 A AC-3, coil 24 V DC, 1 NO + 1 NC".into(),
+            BTreeMap::from([("de".into(), "Leistungsschütz 9A, 24V DC".into())]),
+        );
+        p.settings.language = "de".into();
+        assert_eq!(p.tr("#400"), "Einspeisung 400V");
+        let tid = p.alloc();
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into() });
+
+        // G47: place a raster image on sheet 1
+        let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
+        let iid = p.alloc();
+        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img });
+
+        let d = compute(&p);
+        let bom_table = crate::reports::bom(&p);
+        assert!(bom_table.rows.iter().any(|r| r[3] == "Leistungsschütz 9A, 24V DC"));
+
+        // G19 + G35 + G47: export monochrome PDF/A-1b and verify XMP, OutputIntent, XObject image, and ToUnicode CMap for '水' (U+6C34)
+        let pdf_bytes = crate::render::export_pdf_sheets_with_options(
+            &p,
+            &d,
+            &[s1],
+            crate::render::PdfOptions { color_mode: crate::render::PdfColorMode::Monochrome, pdf_a: true },
+        );
+        let pdf_str = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf_str.contains("Einspeisung 400V"));
+        assert!(pdf_str.contains("Hauptstromkreis"));
+        assert!(pdf_str.contains("<0001> <6C34>"), "ToUnicode CMap must map CID 1 to U+6C34 ('水')");
+        assert!(pdf_str.contains("/Subtype /Image"));
+        assert!(pdf_str.contains("/GTS_PDFA1"));
+        assert!(pdf_str.contains("pdfaid:conformance"));
+        assert!(!pdf_str.contains(" RG\n"), "Monochrome mode must use DeviceGray stroke operators, not RGB");
     }
 }

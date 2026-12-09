@@ -48,6 +48,23 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
         chain.texts.insert(id, FreeText { id, sheet, x: 40.0, y: 100.0, h: 3.0, text: "2.5 mm² / 10 Ω / 25 °C / 水".into() });
         fs::write(dir.join("closure-chain.csv"), rows.to_csv())?;
         fs::write(dir.join("closure-chain.pdf"), render::export_pdf(&chain, &engine::compute(&chain)))?;
+
+        // Also emit a monochrome PDF/A-1b + embedded image + translated text fixture (G19, G35, G45, G47)
+        chain.translations.insert("400".into(), std::collections::BTreeMap::from([("de".into(), "Einspeisung 400V".into())]));
+        chain.settings.language = "de".into();
+        let tid2 = chain.alloc();
+        chain.texts.insert(tid2, FreeText { id: tid2, sheet, x: 40.0, y: 110.0, h: 3.0, text: "{tid:400}".into() });
+        if let Some(img) = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]) {
+            let iid = chain.alloc();
+            chain.images.insert(iid, SheetImage { id: iid, sheet, x: 150.0, y: 80.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img });
+        }
+        let pdf_a = render::export_pdf_sheets_with_options(
+            &chain,
+            &engine::compute(&chain),
+            &[sheet],
+            render::PdfOptions { color_mode: render::PdfColorMode::Monochrome, pdf_a: true },
+        );
+        fs::write(dir.join("closure-pdfa.pdf"), pdf_a)?;
     }
     Ok(())
 }

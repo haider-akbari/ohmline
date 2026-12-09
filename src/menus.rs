@@ -40,8 +40,9 @@ pub(crate) fn check(ui: &mut egui::Ui, label: &str, shortcut: &str, on: &mut boo
 
 impl App {
     pub(crate) fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let gate = matches!(self.sel, Some(Sel::Gate(_)));
-        let any = self.sel.is_some();
+        let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
+        let gate = has_sheet && matches!(self.sel, Some(Sel::Gate(_)));
+        let any = has_sheet && self.sel.is_some();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
                 if item(ui, "New", "Ctrl+N", true) {
@@ -150,10 +151,10 @@ impl App {
                 ui.separator();
                 item(ui, "Contour...", "", false);
                 ui.separator();
-                if item(ui, "Select all", "Ctrl+A", true) {
+                if item(ui, "Select all", "Ctrl+A", has_sheet) {
                     self.select_all();
                 }
-                if item(ui, "Select next object", "N", true) {
+                if item(ui, "Select next object", "N", has_sheet) {
                     self.select_next();
                 }
                 ui.separator();
@@ -170,13 +171,13 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| {
-                if item(ui, "Zoom", "Z", true) {
+                if item(ui, "Zoom", "Z", has_sheet) {
                     self.tool = Tool::Zoom { start: None };
                 }
-                if item(ui, "Fit To Window", "O", true) {
+                if item(ui, "Fit To Window", "O", has_sheet) {
                     self.need_fit = true;
                 }
-                if item(ui, "Adjust Zoom", "J", true) {
+                if item(ui, "Adjust Zoom", "J", has_sheet) {
                     self.adjust_zoom();
                 }
                 if item(ui, "Full Screen", "F11", true) {
@@ -267,49 +268,55 @@ impl App {
                     self.open_new_sheet_dialog(None);
                 }
                 item(ui, "Shared Sheet", "", false);
-                if item(ui, "Field", "", true) {
+                if item(ui, "Field", "", has_sheet) {
                     self.tool = Tool::Field { start: None };
                 }
                 if item(ui, "Terminal Plan...", "", true) {
-                    self.insert_report_sheets(ReportKind::Terminals);
+                    self.open_terminal_plan_dialog();
                 }
                 ui.separator();
-                if item(ui, "Last Symbol", "D", self.last_comp.is_some()) {
+                if item(ui, "Last Symbol", "D", has_sheet && self.last_comp.is_some()) {
                     if let Some((n, v)) = self.last_comp.clone() {
                         self.start_place_comp(&n, v);
                     }
                 }
                 item(ui, "Block...", "", false);
                 item(ui, "Dynamic Symbol", "", false);
-                ui.add_enabled_ui(false, |ui| {
-                    ui.menu_button("Graphic", |_ui| {});
+                ui.add_enabled_ui(has_sheet, |ui| {
+                    ui.menu_button("Graphic", |ui| {
+                        if item(ui, "Image (PNG)...", "", true) {
+                            self.insert_image_from_file();
+                        }
+                    });
                 });
                 item(ui, "Dimension", "M", false);
                 item(ui, "Running Dimension", "", false);
-                if item(ui, "Text...", "T", true) {
+                if item(ui, "Text...", "T", has_sheet) {
                     self.tool = Tool::Text;
                 }
                 item(ui, "Contour...", "", false);
                 item(ui, "Attribute Text...", "", false);
                 item(ui, "Variant Text...", "", false);
                 ui.separator();
-                if item(ui, "Connection", "C", true) {
+                if item(ui, "Connection", "C", has_sheet) {
                     self.tool = Tool::Wire(vec![]);
                 }
                 item(ui, "Curve Connection", "B", false);
                 item(ui, "Multi-Connection", "", false);
                 item(ui, "Reconnect Connection", "", false);
                 item(ui, "Connect Open End", "", false);
-                ui.menu_button("Autoconnect", |ui| {
-                    if item(ui, "Inside Area", "", true) {
-                        self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
-                    }
-                    if item(ui, "Inside Area Vertical", "", true) {
-                        self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
-                    }
-                    if item(ui, "Inside Area Horizontal", "", true) {
-                        self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
-                    }
+                ui.add_enabled_ui(has_sheet, |ui| {
+                    ui.menu_button("Autoconnect", |ui| {
+                        if item(ui, "Inside Area", "", true) {
+                            self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
+                        }
+                        if item(ui, "Inside Area Vertical", "", true) {
+                            self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
+                        }
+                        if item(ui, "Inside Area Horizontal", "", true) {
+                            self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
+                        }
+                    });
                 });
                 item(ui, "Default Wire", "", false);
                 item(ui, "Default Hose/Tube", "", false);
@@ -318,10 +325,10 @@ impl App {
                 item(ui, "Node", "", false);
                 item(ui, "Template Symbol", "/", false);
                 ui.separator();
-                if item(ui, "Signal Reference (outgoing)", "", true) {
+                if item(ui, "Signal Reference (outgoing)", "", has_sheet) {
                     self.start_place_comp("SIG-OUT", 1);
                 }
-                if item(ui, "Signal Reference (incoming)", "", true) {
+                if item(ui, "Signal Reference (incoming)", "", has_sheet) {
                     self.start_place_comp("SIG-IN", 1);
                 }
                 ui.separator();
@@ -343,12 +350,14 @@ impl App {
                 if item(ui, "Text Properties...", "", matches!(self.sel, Some(Sel::Text(_)))) {
                     self.open_props_for_sel();
                 }
-                item(ui, "Graphic Properties...", "", false);
-                if item(ui, "Sheet Properties...", "", true) {
+                if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
+                    self.open_props_for_sel();
+                }
+                if item(ui, "Sheet Properties...", "", has_sheet) {
                     self.checkpoint();
                     self.props = Some(Props::Sheet(self.cur_sheet));
                 }
-                if item(ui, "Properties of Selected Sheets...", "", true) {
+                if item(ui, "Properties of Selected Sheets...", "", has_sheet || !self.sheet_sel.is_empty()) {
                     self.open_multi_sheet_props();
                 }
                 if item(ui, "Field Properties...", "", matches!(self.sel, Some(Sel::Field(_)))) {
@@ -391,7 +400,11 @@ impl App {
                             ("Modifications", ReportKind::Changes),
                         ] {
                             if item(ui, label, "", true) {
-                                self.insert_report_sheets(k);
+                                if k == ReportKind::Terminals {
+                                    self.open_terminal_plan_dialog();
+                                } else {
+                                    self.insert_report_sheets(k);
+                                }
                             }
                         }
                         item(ui, "Cables", "", false);
@@ -421,6 +434,9 @@ impl App {
                 ui.separator();
                 if item(ui, "Update Project from Library", "", true) {
                     self.update_from_library();
+                }
+                if item(ui, "Translations...", "", true) {
+                    self.show_translations = true;
                 }
                 ui.separator();
                 item(ui, "Reload Settings...", "", false);
@@ -489,6 +505,31 @@ impl App {
                 });
             });
             ui.menu_button("Window", |ui| {
+                if item(ui, "Close", "Ctrl+F4", has_sheet) {
+                    self.close_sheet(self.cur_sheet);
+                }
+                if item(ui, "Close All", "", !self.open_sheets.is_empty()) {
+                    self.close_all_sheets();
+                }
+                if !self.open_sheets.is_empty() {
+                    ui.separator();
+                    let open_list: Vec<(Id, String, String)> = self
+                        .open_sheets
+                        .iter()
+                        .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
+                        .collect();
+                    let mut pick = None;
+                    for (idx, (id, name, title)) in open_list.into_iter().enumerate() {
+                        let mark = if id == self.cur_sheet { "✔ " } else { "   " };
+                        if item(ui, &format!("{mark}{} Sheet {name} – {title}", idx + 1), "", true) {
+                            pick = Some(id);
+                        }
+                    }
+                    if let Some(id) = pick {
+                        self.goto_sheet(id);
+                    }
+                }
+                ui.separator();
                 ui.radio_value(&mut self.left_tab, LeftTab::Sheet, "Sheets");
                 ui.radio_value(&mut self.left_tab, LeftTab::Devices, "Devices");
                 ui.radio_value(&mut self.left_tab, LeftTab::PanelPlaced, "Panel - Placed");
@@ -535,6 +576,9 @@ impl App {
     /// symbol (observed on sheet 9 of the reference project). Commands Ohmline doesn't have yet
     /// stay greyed, as the original greys unavailable ones.
     pub(crate) fn e3_context_menu(&mut self, resp: &egui::Response) {
+        if resp.long_touched() {
+            return;
+        }
         resp.context_menu(|ui| {
             let gate = matches!(self.sel, Some(Sel::Gate(_)));
             let wire = matches!(self.sel, Some(Sel::Wire(_)));
@@ -680,6 +724,9 @@ impl App {
                 self.open_props_for_sel();
             }
             if item(ui, "Device Properties...", "", gate) {
+                self.open_props_for_sel();
+            }
+            if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
                 self.open_props_for_sel();
             }
             item(ui, "Symbol Properties...", "", false);

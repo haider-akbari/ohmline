@@ -33,6 +33,8 @@ enum Icon {
 enum SheetCmd {
     NewSheet(Option<Id>),
     Open(Id),
+    Close(Id),
+    CloseOthers(Id),
     Pdf,
     Delete,
     Props(Id),
@@ -106,6 +108,9 @@ fn click_mods(ui: &egui::Ui) -> egui::Modifiers {
 
 /// Right-click menu of a =/+ folder in the Devices tree.
 fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Option<DevCmd>) {
+    if r.long_touched() {
+        return;
+    }
     r.context_menu(|ui| {
         if item(ui, "Device Table...", "", true) {
             *cmd = Some(DevCmd::Table);
@@ -253,8 +258,8 @@ impl App {
         ui.painter().text(hr.min + vec2(5.0, 9.0), Align2::LEFT_CENTER, "Sheets", FontId::proportional(12.0), Color32::from_rgb(20, 20, 20));
         let mut cmd: Option<SheetCmd> = None;
         let mut clicked: Option<Id> = None;
-        let mut dbl: Option<Id> = None;
-        let mut opened: Option<Id> = None;
+        let mut dbl: Option<(Id, bool)> = None;
+        let mut toggled_open: Option<Id> = None;
         let n_sel = self.sheet_sel.len();
         let has_hi = self.hi_net.is_some() || !self.hi_gates.is_empty();
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
@@ -488,7 +493,7 @@ impl App {
                     let cb = Rect::from_min_size(pos2(ix - 3.0, cy - 5.5), vec2(11.0, 11.0));
                     p.rect_filled(cb, 0.0, Color32::WHITE);
                     p.rect_stroke(cb, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
-                    if *id == self.cur_sheet {
+                    if self.open_sheets.contains(id) {
                         let red = Stroke::new(1.6, Color32::from_rgb(220, 20, 20));
                         p.line_segment([pos2(cb.min.x + 2.0, cy), pos2(cb.min.x + 4.5, cy + 2.5)], red);
                         p.line_segment([pos2(cb.min.x + 4.5, cy + 2.5), pos2(cb.max.x - 2.0, cy - 3.0)], red);
@@ -542,8 +547,11 @@ impl App {
                     }
                 }
             }
+            // B7: touch long-press should not trigger context menus inadvertently on tree rows
+            let is_long_touch = resp.long_touched();
             match &n.kind {
                 K::Project => {
+                    if !is_long_touch {
                     resp.context_menu(|ui| {
                         ui.menu_button("New Sub-Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
@@ -554,8 +562,9 @@ impl App {
                             cmd = Some(SheetCmd::Purge);
                         }
                         ui.separator();
-                        if item(ui, "Open", "", true) {
-                            cmd = Some(SheetCmd::Open(self.cur_sheet));
+                        let first_sheet = self.project.sheets.first().map(|s| s.id);
+                        if item(ui, "Open", "", first_sheet.is_some()) {
+                            cmd = first_sheet.map(SheetCmd::Open);
                         }
                         item(ui, "Open read only", "", false);
                         item(ui, "Open Referenced Sheets Read-Only", "", false);
@@ -590,8 +599,9 @@ impl App {
                         if item(ui, "Project Properties...", "", true) {
                             cmd = Some(SheetCmd::ProjectProps);
                         }
-                        if item(ui, "Sheet Properties...", "", true) {
-                            cmd = Some(if n_sel > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(self.cur_sheet) });
+                        let prop_sheet = if self.cur_sheet != 0 { Some(self.cur_sheet) } else { first_sheet };
+                        if item(ui, "Sheet Properties...", "", n_sel > 1 || prop_sheet.is_some()) {
+                            cmd = if n_sel > 1 { Some(SheetCmd::MultiProps) } else { prop_sheet.map(SheetCmd::Props) };
                         }
                         if item(ui, "Device Table...", "", true) {
                             cmd = Some(SheetCmd::DeviceTable);
@@ -604,6 +614,7 @@ impl App {
                         item(ui, "Search Configuration...", "", false);
                         item(ui, "Load Search Configuration...", "", false);
                     });
+                    }
                 }
                 K::Folder(key, first) => {
                     if resp.clicked() {
@@ -623,6 +634,7 @@ impl App {
                     };
                     let with_sel: Vec<Id> = sheets.iter().map(|s| s.id).filter(|id| members.contains(id) || self.sheet_sel.contains(id)).collect();
                     members.sort_by_key(|id| visible.iter().position(|v| v == id));
+                    if !is_long_touch {
                     resp.context_menu(|ui| {
                         ui.menu_button("New Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
@@ -685,34 +697,48 @@ impl App {
                         item(ui, "Search Configuration...", "", false);
                         item(ui, "Load Search Configuration...", "", false);
                     });
+                    }
                 }
                 K::Sheet(id) => {
                     let id = *id;
                     if let Some(s) = self.project.sheet(id) {
                         let _ = resp.clone().on_hover_text(format!("{}  –  {}", s.name, s.title));
                     }
+                    if resp.secondary_clicked() && !is_long_touch && !self.sheet_sel.contains(&id) {
+                        self.sheet_sel = [id].into_iter().collect();
+                        self.sheet_anchor = Some(id);
+                    }
                     if resp.double_clicked() {
-                        dbl = Some(id);
+                        dbl = Some((id, click_mods(ui).shift));
                     } else if resp.clicked() {
                         if on_check {
-                            opened = Some(id);
+                            toggled_open = Some(id);
                         } else {
                             clicked = Some(id);
                         }
                         new_folder_sel = Some(None);
                     }
+                    if !is_long_touch {
                     resp.context_menu(|ui| {
+                        let sel_count = self.sheet_sel.len().max(1);
+                        let is_open = self.open_sheets.contains(&id);
                         if item(ui, "New Sheet...", "", true) {
                             cmd = Some(SheetCmd::NewSheet(Some(id)));
                         }
                         item(ui, "Insert File...", "", false);
                         ui.separator();
-                        // an open sheet offers Close, a closed one Open (as in the original);
-                        // Ohmline always shows one sheet, so the open one cannot be closed
-                        if id == self.cur_sheet {
+                        if is_open {
+                            if id != self.cur_sheet && item(ui, "Activate", "", true) {
+                                cmd = Some(SheetCmd::Open(id));
+                            }
                             item(ui, "Open Referenced Sheets Read-Only", "", false);
                             ui.separator();
-                            ui.add_enabled(false, egui::Button::new("Close")).on_disabled_hover_text("Ohmline always keeps one sheet open – open another sheet instead");
+                            if item(ui, "Close", "Ctrl+F4", true) {
+                                cmd = Some(SheetCmd::Close(id));
+                            }
+                            if item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
+                                cmd = Some(SheetCmd::CloseOthers(id));
+                            }
                         } else {
                             if item(ui, "Open", "", true) {
                                 cmd = Some(SheetCmd::Open(id));
@@ -734,7 +760,7 @@ impl App {
                         item(ui, "Cut", "Shift+Delete", false);
                         item(ui, "Cut External", "", false);
                         item(ui, "Copy", "Ctrl+C", false);
-                        if item(ui, &format!("Delete{}", if n_sel > 1 { format!(" ({n_sel} sheets)") } else { String::new() }), "Delete", true) {
+                        if item(ui, &format!("Delete{}", if sel_count > 1 { format!(" ({sel_count} sheets)") } else { String::new() }), "Delete", self.project.sheets.len() > 1) {
                             cmd = Some(SheetCmd::Delete);
                         }
                         item(ui, "Lock Objects", "Ctrl+L", false);
@@ -752,7 +778,7 @@ impl App {
                         item(ui, "Allow for Cabling Table", "", false);
                         ui.separator();
                         if item(ui, "Sheet Properties...", "", true) {
-                            cmd = Some(if n_sel > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
+                            cmd = Some(if sel_count > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
                         }
                         if item(ui, "Device Table...", "", true) {
                             cmd = Some(SheetCmd::DeviceTable);
@@ -762,6 +788,7 @@ impl App {
                         item(ui, "Search Configuration...", "", false);
                         item(ui, "Load Search Configuration...", "", false);
                     });
+                    }
                 }
             }
         }
@@ -812,11 +839,21 @@ impl App {
                 }
             });
         }
-        // the check box opens the sheet; a double-click opens it too (as in the original)
-        if let Some(id) = opened.or(dbl) {
-            // the open sheet then shows grey (selection moves to the drawing)
+        // the check box toggles open/close (G7); a double-click opens/activates (Shift+dbl closes others)
+        if let Some(id) = toggled_open {
+            if self.open_sheets.contains(&id) {
+                self.close_sheet(id);
+            } else {
+                self.sheet_sel.clear();
+                self.goto_sheet(id);
+            }
+        } else if let Some((id, shift_close_others)) = dbl {
             self.sheet_sel.clear();
-            self.goto_sheet(id);
+            if shift_close_others {
+                self.close_other_sheets(id);
+            } else {
+                self.goto_sheet(id);
+            }
         }
         if let Some(id) = clicked {
             // the Preview window shows the clicked sheet
@@ -843,9 +880,17 @@ impl App {
         match cmd {
             Some(SheetCmd::NewSheet(at)) => self.open_new_sheet_dialog(at),
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
+            Some(SheetCmd::Close(id)) => self.close_sheet(id),
+            Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
             Some(SheetCmd::Pdf) => self.export_pdf(),
             Some(SheetCmd::Delete) => {
-                let ids: Vec<Id> = if self.sheet_sel.len() > 1 { self.sheet_sel.iter().copied().collect() } else { vec![self.cur_sheet] };
+                let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
+                    self.sheet_sel.iter().copied().collect()
+                } else if self.cur_sheet != 0 {
+                    vec![self.cur_sheet]
+                } else {
+                    vec![]
+                };
                 for id in ids {
                     if self.project.sheets.len() > 1 {
                         self.cur_sheet = id;
@@ -853,6 +898,7 @@ impl App {
                     }
                 }
                 self.sheet_sel.clear();
+                self.ensure_sheet();
             }
             Some(SheetCmd::Props(id)) => {
                 self.checkpoint();
@@ -974,8 +1020,10 @@ impl App {
                     self.device_node(ui, *id, &format!("{}{}", sep.sep_dev, name), 48.0, &mut cmd);
                 }
                 for (_, (strip, terms)) in strips.iter_mut() {
-                    terms.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
-                    self.strip_node(ui, strip, if hla == "{FFFF}" { "" } else { hla.as_str() }, &loc, terms, 48.0, &mut cmd);
+                    let h_str = if hla == "{FFFF}" { "" } else { hla.as_str() };
+                    let ordered = self.project.strip_terminals(strip, h_str, &loc);
+                    terms.sort_by_key(|(_, id)| ordered.iter().position(|x| x == id).unwrap_or(usize::MAX));
+                    self.strip_node(ui, strip, h_str, &loc, terms, 48.0, &mut cmd);
                 }
             }
         }
@@ -1145,6 +1193,7 @@ impl App {
             *cmd = Some(DevCmd::Place(g.id));
         }
         let n_open = self.dev_tree_sel.iter().filter(|x| self.project.gates.get(x).map(|g| g.sheet.is_none()).unwrap_or(false)).count();
+        if !r.long_touched() {
         r.context_menu(|ui| {
             if item(ui, "Place", "", g.sheet.is_none()) {
                 *cmd = Some(DevCmd::Place(g.id));
@@ -1166,6 +1215,7 @@ impl App {
                 *cmd = Some(DevCmd::Table);
             }
         });
+        }
         if open {
             let mut seen = vec![];
             for (node, pin) in &gd.map {
@@ -1335,6 +1385,10 @@ impl App {
 
     /// Place One-by-One: the marked unplaced symbols follow the cursor in turn.
     fn dev_cmd_one_by_one(&mut self) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+            self.log("W - Open a schematic sheet first before placing symbols");
+            return;
+        }
         let mut q: std::collections::VecDeque<Id> = self.dev_tree_sel.iter().copied().filter(|g| self.project.gates.get(g).map(|x| x.sheet.is_none()).unwrap_or(false)).collect();
         if let Some(first) = q.pop_front() {
             let n = q.len() + 1;
@@ -1346,6 +1400,9 @@ impl App {
 
     /// Device menu in the Devices tree (observed in the original).
     fn device_menu(&self, r: &egui::Response, id: Id, gates: &[GateInst], cmd: &mut Option<DevCmd>) {
+        if r.long_touched() {
+            return;
+        }
         r.context_menu(|ui| {
             // a device with unplaced symbols offers to place them (G12)
             let unplaced: Vec<Id> = gates.iter().filter(|g| g.sheet.is_none()).map(|g| g.id).collect();
@@ -1432,6 +1489,7 @@ impl App {
         }
         let next = self.project.next_terminal_no_at(strip, hla, loc);
         let (s, h, l) = (strip.to_string(), hla.to_string(), loc.to_string());
+        if !r.long_touched() {
         r.context_menu(|ui| {
             if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", first.is_some()) {
                 *cmd = first.map(DevCmd::NewTerminal);
@@ -1467,6 +1525,7 @@ impl App {
             item(ui, "Search Configuration...", "", false);
             item(ui, "Load Search Configuration...", "", false);
         });
+        }
         if !open {
             return;
         }
@@ -1499,6 +1558,7 @@ impl App {
                 });
             }
             // terminal menu (observed)
+            if !r.long_touched() {
             r.context_menu(|ui| {
                 if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", true) {
                     *cmd = Some(DevCmd::NewTerminal(*id));
@@ -1542,6 +1602,7 @@ impl App {
                 item(ui, "Search Configuration...", "", false);
                 item(ui, "Load Search Configuration...", "", false);
             });
+            }
             if topen {
                 for gg in &gates {
                     self.symbol_node(ui, dev, comp, gg, ind + 32.0, cmd);
@@ -1619,6 +1680,10 @@ impl App {
                 }
             }
             DevCmd::Place(g) => {
+                if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+                    self.log("W - Open a schematic sheet first before placing symbols");
+                    return;
+                }
                 self.place_queue.clear();
                 self.tool = Tool::PlaceGate { gate: g, rot: 0 };
                 self.dnd = true;
@@ -1661,7 +1726,7 @@ impl App {
                 let n = self.hi_gates.len();
                 self.log(format!("I - {n} symbols highlighted (Shift+F3 resets)"));
             }
-            DevCmd::TermReport => self.open_report(3),
+            DevCmd::TermReport => self.open_terminal_plan_dialog(),
             DevCmd::NewTerminal(t) => self.start_terminal_placement(t),
             DevCmd::PurgeStrip(s, h, l) => {
                 self.checkpoint();
@@ -1689,6 +1754,7 @@ impl App {
                 ids.sort();
                 for (i, (_, _, _, d)) in ids.iter().enumerate() {
                     if let Some(dev) = self.project.devices.get_mut(d) {
+                        dev.strip_order = Some(i as u32);
                         for v in dev.pin_names.values_mut() {
                             *v = (i + 1).to_string();
                         }

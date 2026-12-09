@@ -20,7 +20,7 @@ fn label(x: f32, y: f32, h: f32, t: &str) -> Graphic {
     Graphic::Label { p: [x, y], h, text: t.into(), align: Align::Center }
 }
 fn node(no: u32, x: f32, y: f32) -> SymNode {
-    SymNode { no, x, y }
+    SymNode { no, x, y, dir: PinDir::Any }
 }
 fn txt(tt: TextType, x: f32, y: f32, h: f32, align: Align) -> TextSlot {
     TextSlot { ttype: tt, x, y, h, align, node: None, text: String::new() }
@@ -30,7 +30,7 @@ fn pin_txt(node: u32, x: f32, y: f32) -> TextSlot {
 }
 
 fn sym(name: &str, class: &str, desc: &str, kind: SymKind, graphics: Vec<Graphic>, nodes: Vec<SymNode>, texts: Vec<TextSlot>) -> SymbolDef {
-    SymbolDef { name: name.into(), version: 1, class: class.into(), description: desc.into(), kind, graphics, nodes, texts }
+    SymbolDef { name: name.into(), version: 1, class: class.into(), description: desc.into(), kind, graphics, nodes, texts, bounds: None }
 }
 
 fn no_contact(x: f32) -> Vec<Graphic> {
@@ -279,6 +279,8 @@ fn comp(
         attributes: attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<_, _>>(),
         pins: pins.iter().enumerate().map(|(i, n)| PinDef { no: i as u32 + 1, name: n.to_string() }).collect(),
         gates,
+        image_path: String::new(),
+        picture: None,
     }
 }
 

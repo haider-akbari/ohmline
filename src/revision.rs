@@ -24,6 +24,8 @@ pub struct Snapshot {
     pub wires: BTreeMap<Id, Wire>,
     pub texts: BTreeMap<Id, FreeText>,
     pub fields: BTreeMap<Id, Field>,
+    #[serde(default)]
+    pub images: BTreeMap<Id, SheetImage>,
 }
 
 impl Snapshot {
@@ -36,6 +38,7 @@ impl Snapshot {
             wires: p.wires.clone(),
             texts: p.texts.clone(),
             fields: p.fields.clone(),
+            images: p.images.clone(),
         }
     }
 }
@@ -149,6 +152,9 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
         if o.pin_names != d.pin_names {
             diffs.push("pin/terminal numbers changed".into());
         }
+        if o.strip_order != d.strip_order {
+            diffs.push("terminal strip order changed".into());
+        }
         if diffs.is_empty() {
             continue;
         }
@@ -248,6 +254,18 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     for o in old.fields.values() {
         if !p.fields.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
             push(Some(o.sheet), "Field".into(), format!("field ={} +{} deleted", o.hla, o.loc), Some(o.lo));
+        }
+    }
+    for im in p.images.values() {
+        match old.images.get(&im.id) {
+            None => push(Some(im.sheet), "Image".into(), format!("image '{}' added", im.name), Some([im.x, im.y])),
+            Some(o) if o != im => push(Some(im.sheet), "Image".into(), format!("image '{}' modified", im.name), Some([im.x, im.y])),
+            _ => {}
+        }
+    }
+    for o in old.images.values() {
+        if !p.images.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
+            push(Some(o.sheet), "Image".into(), format!("image '{}' deleted", o.name), Some([o.x, o.y]));
         }
     }
     out

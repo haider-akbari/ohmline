@@ -205,4 +205,27 @@ impl App {
         }
         self.log(format!("I - {} report list(s) updated", kinds.len()));
     }
+
+    pub(crate) fn open_terminal_plan_dialog(&mut self) {
+        let mut available: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for d in self.project.devices.values() {
+            if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                available.insert(self.project.designation(d));
+            }
+        }
+        let cur = &self.project.settings.terminal_plan_strips;
+        let all_strips = cur.is_empty();
+        let strips = if all_strips {
+            available
+        } else {
+            cur.iter().cloned().collect()
+        };
+        self.term_plan_dialog = Some(TermPlanDialog {
+            strips,
+            all_strips,
+            prefix: self.project.settings.terminal_plan_prefix.clone(),
+            start: self.project.settings.terminal_plan_start.max(1),
+            jumpers: self.project.settings.terminal_plan_jumpers,
+        });
+    }
 }
