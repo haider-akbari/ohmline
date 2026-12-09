@@ -448,6 +448,7 @@ impl App {
             hla: base.as_ref().map(|s| s.hla.clone()).unwrap_or_default(),
             loc: base.as_ref().map(|s| s.loc.clone()).unwrap_or_default(),
             paper: base.as_ref().and_then(|s| s.paper),
+            frame_name: base.as_ref().and_then(|s| s.frame_name.clone()),
             characteristic: base.as_ref().map(|s| s.characteristic.clone()).unwrap_or_default(),
             cover: false,
             at,
@@ -463,6 +464,8 @@ impl App {
             let mut cancel = false;
             let at_name = d.at.and_then(|a| self.project.sheet(a)).map(|s| s.name.clone()).unwrap_or_default();
             let def_paper = self.project.frame.paper;
+            let def_frame_name = self.project.frame.name.clone();
+            let avail_frames = self.available_frame_names();
             crate::dialog::Dialog::new("Insert New Sheet").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
                 egui::Grid::new("ns").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                     ui.label("Name:");
@@ -476,6 +479,18 @@ impl App {
                     ui.end_row();
                     ui.label("Title:");
                     ui.text_edit_singleline(&mut d.title);
+                    ui.end_row();
+                    ui.label("Plot frame:");
+                    let fr_lbl = match d.frame_name.as_deref() {
+                        None => format!("{def_frame_name} (project default)"),
+                        Some(n) => n.to_string(),
+                    };
+                    egui::ComboBox::from_id_salt("ns_frame").selected_text(fr_lbl).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.frame_name, None, format!("{def_frame_name} (project default)"));
+                        for fname in &avail_frames {
+                            ui.selectable_value(&mut d.frame_name, Some(fname.clone()), fname);
+                        }
+                    });
                     ui.end_row();
                     ui.label("Format:");
                     let fmt_label = match d.paper {
@@ -530,11 +545,22 @@ impl App {
             }
             if ok {
                 self.checkpoint();
+                if let Some(fname) = &d.frame_name {
+                    if let Some(fdef) = self.resolve_frame_by_name(fname) {
+                        if fdef.template == FrameTemplate::Utility {
+                            for (k, v) in utility_attributes() {
+                                self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+                            }
+                        }
+                        self.project.library.save_frame(fdef);
+                    }
+                }
                 let id = self.project.add_sheet(&d.name, &d.title, if d.cover { DocType::Cover } else { DocType::Schematic });
                 let mut s = self.project.sheets.pop().unwrap();
                 s.hla = d.hla.clone();
                 s.loc = d.loc.clone();
                 s.paper = d.paper;
+                s.frame_name = d.frame_name.clone();
                 s.characteristic = d.characteristic.clone();
                 let idx = d.at.map(|a| self.project.sheet_index(a)).filter(|i| *i != usize::MAX).map(|i| if d.before { i } else { i + 1 }).unwrap_or(self.project.sheets.len());
                 self.project.sheets.insert(idx.min(self.project.sheets.len()), s);

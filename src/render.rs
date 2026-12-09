@@ -51,6 +51,12 @@ const LW: f32 = 0.25;
 
 pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let f = p.sheet_frame(sheet.id);
+    draw_frame_with_mode(p, sheet, &f, true, pen);
+}
+
+/// Render a plot frame `f` for `sheet` (used both by live sheet/PDF rendering and by the Plot Frame Editor preview).
+/// When `expand_placeholders` is `false`, `{sheet}`, `{title}`, `{attr:...}` etc. are shown literally as `{...}` tags.
+pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_placeholders: bool, pen: &mut dyn Pen) {
     let cb = f.col_bounds();
     let rb = f.row_bounds();
     let (lo, hi) = (f.frame_lo(), f.frame_hi());
@@ -88,7 +94,11 @@ pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
         let note_bottom = ty - 12.5;
         pen.line([sx, lo[1]], [sx, ty], 0.3, FRAME_INK);
         pen.line([lo[0], note_bottom], [sx, note_bottom], 0.18, FRAME_INK);
-        let note = expand_frame_text(p, sheet, &p.attributes.get("Disclaimer").cloned().unwrap_or_default());
+        let note = if expand_placeholders {
+            expand_frame_text(p, sheet, &p.attributes.get("Disclaimer").cloned().unwrap_or_default())
+        } else {
+            "{attr:Disclaimer}".into()
+        };
         let lines: Vec<&str> = note.lines().filter(|l| !l.trim().is_empty()).collect();
         let step = 4.6;
         let x_first = (lo[0] + sx) / 2.0 - step * (lines.len() as f32 - 1.0) / 2.0;
@@ -102,10 +112,14 @@ pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
         }
     }
     if sheet.doc_type == DocType::Cover {
-        draw_cells(p, sheet, &f.cover_cells, [0.0, 0.0], 1.0, pen);
-    } else {
-        draw_title_block(p, sheet, pen);
+        draw_cells_mode(p, sheet, &f.cover_cells, [0.0, 0.0], 1.0, expand_placeholders, pen);
+    } else if f.title_h > 0.0 {
+        let y0 = f.title_y();
+        pen.line([lo[0], y0], [hi[0], y0], 0.35, FRAME_INK);
+        let (o, k) = f.title_origin();
+        draw_cells_mode(p, sheet, &f.cells, o, k, expand_placeholders, pen);
     }
+    draw_frame_extras(p, sheet, f, expand_placeholders, pen);
 }
 
 /// Fill a title-block placeholder text from the project and sheet.
@@ -203,6 +217,7 @@ pub fn doc_type_name(sheet: &Sheet) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 fn draw_title_block(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let f = p.sheet_frame(sheet.id);
     if f.title_h <= 0.0 {
@@ -212,7 +227,174 @@ fn draw_title_block(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let y0 = f.title_y();
     pen.line([lo[0], y0], [hi[0], y0], 0.35, FRAME_INK);
     let (o, k) = f.title_origin();
-    draw_cells(p, sheet, &f.cells, o, k, pen);
+    draw_cells_mode(p, sheet, &f.cells, o, k, true, pen);
+}
+
+fn draw_styled_seg(pen: &mut dyn Pen, a: [f32; 2], b: [f32; 2], w: f32, style: LineStyle, col: Rgb) {
+    match style {
+        LineStyle::Solid => pen.line(a, b, w, col),
+        LineStyle::Dashed => pen.dashed(a, b, w, col),
+        LineStyle::Dotted => dotted(pen, a, b, w, col),
+        LineStyle::DashDot => dash_dot(pen, a, b, w, col),
+    }
+}
+
+fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen: &mut dyn Pen) {
+    let su = (sx + sy) * 0.5;
+    let map = |p: [f32; 2]| [ox + p[0] * sx, oy + p[1] * sy];
+    match g {
+        FrameGraphic::Line { a, b, width, style, color, .. } => {
+            let col = color.unwrap_or(FRAME_INK);
+            let lw = (width * su).clamp(0.08, 5.0);
+            draw_styled_seg(pen, map(*a), map(*b), lw, *style, col);
+        }
+        FrameGraphic::Rect { a, b, width, style, color, fill, .. } => {
+            let col = color.unwrap_or(FRAME_INK);
+            let lw = (width * su).clamp(0.08, 5.0);
+            let (ma, mb) = (map(*a), map(*b));
+            let lo = [ma[0].min(mb[0]), ma[1].min(mb[1])];
+            let hi = [ma[0].max(mb[0]), ma[1].max(mb[1])];
+            if *style == LineStyle::Solid {
+                pen.rect(lo, hi, lw, col, *fill);
+            } else {
+                if let Some(fc) = fill {
+                    pen.rect(lo, hi, 0.0, *fc, Some(*fc));
+                }
+                let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo];
+                for seg in corners.windows(2) {
+                    draw_styled_seg(pen, seg[0], seg[1], lw, *style, col);
+                }
+            }
+        }
+        FrameGraphic::Circle { c, r, width, style, color, fill, .. } => {
+            let col = color.unwrap_or(FRAME_INK);
+            let lw = (width * su).clamp(0.08, 5.0);
+            let mc = map(*c);
+            let mr = (*r * su).max(0.1);
+            if *style == LineStyle::Solid && (sx - sy).abs() < 1e-3 {
+                pen.circle(mc, mr, lw, col, *fill);
+            } else {
+                let steps = 32usize;
+                let pts: Vec<[f32; 2]> = (0..steps)
+                    .map(|i| {
+                        let ang = std::f32::consts::TAU * (i as f32 / steps as f32);
+                        map([c[0] + r * ang.cos(), c[1] + r * ang.sin()])
+                    })
+                    .collect();
+                if let Some(fc) = fill {
+                    pen.poly(&pts, true, 0.0, *fc, Some(*fc));
+                }
+                for i in 0..steps {
+                    draw_styled_seg(pen, pts[i], pts[(i + 1) % steps], lw, *style, col);
+                }
+            }
+        }
+        FrameGraphic::Poly { pts, closed, width, style, color, fill, .. } => {
+            if pts.len() < 2 {
+                return;
+            }
+            let col = color.unwrap_or(FRAME_INK);
+            let lw = (width * su).clamp(0.08, 5.0);
+            let mpts: Vec<[f32; 2]> = pts.iter().copied().map(map).collect();
+            if *style == LineStyle::Solid {
+                pen.poly(&mpts, *closed, lw, col, *fill);
+            } else {
+                if *closed {
+                    if let Some(fc) = fill {
+                        pen.poly(&mpts, true, 0.0, *fc, Some(*fc));
+                    }
+                }
+                let cnt = if *closed { mpts.len() } else { mpts.len() - 1 };
+                for i in 0..cnt {
+                    draw_styled_seg(pen, mpts[i], mpts[(i + 1) % mpts.len()], lw, *style, col);
+                }
+            }
+        }
+    }
+}
+
+fn draw_frame_text_item(
+    p: &Project,
+    sheet: &Sheet,
+    t: &FrameText,
+    ox: f32,
+    oy: f32,
+    sx: f32,
+    sy: f32,
+    expand_placeholders: bool,
+    pen: &mut dyn Pen,
+) {
+    let su = (sx + sy) * 0.5;
+    let pos = [ox + t.x * sx, oy + t.y * sy];
+    let size = (t.size * su).clamp(0.8, 50.0);
+    let ink = t.color.unwrap_or(INK);
+    let content = if !expand_placeholders {
+        t.text.clone()
+    } else if t.text.contains('{') {
+        expand_frame_text(p, sheet, &t.text)
+    } else {
+        p.tr(&t.text)
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    if lines.iter().all(|l| l.trim().is_empty()) {
+        return;
+    }
+    let step = size * 1.35;
+    for (idx, line) in lines.iter().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let lp = if t.vertical {
+            [pos[0] + step * idx as f32, pos[1]]
+        } else {
+            [pos[0], pos[1] + step * idx as f32]
+        };
+        pen.text(lp, size, line, t.align, t.vertical, ink, false);
+    }
+}
+
+/// Draw custom frame images, DXF groups, vector primitives, and free/attribute texts matching `sheet.doc_type`.
+fn draw_frame_extras(p: &Project, sheet: &Sheet, f: &FrameDef, expand_placeholders: bool, pen: &mut dyn Pen) {
+    // 1. Embedded raster images (logos, stamps, diagrams)
+    for im in &f.images {
+        if !im.scope.matches(sheet.doc_type) {
+            continue;
+        }
+        let a = [im.x.min(im.x + im.w), im.y.min(im.y + im.h)];
+        let b = [im.x.max(im.x + im.w), im.y.max(im.y + im.h)];
+        pen.image(a, b, &im.image);
+    }
+    // 2. Imported DXF vector groups
+    for dg in &f.dxf_groups {
+        if !dg.scope.matches(sheet.doc_type) {
+            continue;
+        }
+        let nat = dg.natural_size();
+        let sx = dg.w / nat[0].max(0.1);
+        let sy = dg.h / nat[1].max(0.1);
+        for g in &dg.graphics {
+            if g.scope().matches(sheet.doc_type) {
+                draw_frame_graphic(g, dg.x, dg.y, sx, sy, pen);
+            }
+        }
+        for t in &dg.texts {
+            if t.scope.matches(sheet.doc_type) {
+                draw_frame_text_item(p, sheet, t, dg.x, dg.y, sx, sy, expand_placeholders, pen);
+            }
+        }
+    }
+    // 3. Custom vector graphics
+    for g in &f.graphics {
+        if g.scope().matches(sheet.doc_type) {
+            draw_frame_graphic(g, 0.0, 0.0, 1.0, 1.0, pen);
+        }
+    }
+    // 4. Standalone texts and placed `{...}` attributes
+    for t in &f.texts {
+        if t.scope.matches(sheet.doc_type) {
+            draw_frame_text_item(p, sheet, t, 0.0, 0.0, 1.0, 1.0, expand_placeholders, pen);
+        }
+    }
 }
 
 /// First-angle projection symbol (truncated cone seen from the side and from the end).
@@ -227,8 +409,16 @@ fn draw_projection_symbol(c: [f32; 2], h: f32, pen: &mut dyn Pen) {
     pen.line([e[0] - 4.5 * s, e[1]], [e[0] + 4.5 * s, e[1]], 0.13, INK);
 }
 
-/// Draw frame cells at `origin` (x scaled by `k`), filling their texts from the project.
-fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2], k: f32, pen: &mut dyn Pen) {
+/// Draw frame cells at `origin` (x scaled by `k`), filling their texts from the project (or showing raw `{...}` placeholders).
+fn draw_cells_mode(
+    p: &Project,
+    sheet: &Sheet,
+    cells: &[FrameCell],
+    origin: [f32; 2],
+    k: f32,
+    expand_placeholders: bool,
+    pen: &mut dyn Pen,
+) {
     for c in cells {
         let a = [origin[0] + c.x * k, origin[1] + c.y];
         let b = [origin[0] + (c.x + c.w) * k, origin[1] + c.y + c.h];
@@ -250,6 +440,10 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
         }
         // U14: a logo cell shows the image from Project Settings, else the company name
         if let Some(key) = c.value.trim().strip_prefix("{logo:").and_then(|k| k.strip_suffix('}')) {
+            if !expand_placeholders {
+                pen.text([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], c.size.clamp(0.8, 20.0), c.value.trim(), Align::Center, false, ink, true);
+                continue;
+            }
             // "{logo:Client?}": nothing when no logo is set; otherwise the company name stands in
             let (key, fallback) = match key.strip_suffix('?') {
                 Some(k) => (k, false),
@@ -273,8 +467,12 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
             draw_projection_symbol([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], (b[1] - a[1]).min(12.0), pen);
             continue;
         }
-        let expanded = expand_frame_text(p, sheet, &c.value);
-        let text = if c.value.contains('{') { expanded } else { p.tr(&expanded) };
+        let text = if !expand_placeholders {
+            c.value.clone()
+        } else {
+            let expanded = expand_frame_text(p, sheet, &c.value);
+            if c.value.contains('{') { expanded } else { p.tr(&expanded) }
+        };
         // blank lines keep their space (as in the subject box), but a box of blanks draws nothing
         let lines: Vec<&str> = text.lines().collect();
         if lines.iter().all(|l| l.trim().is_empty()) {

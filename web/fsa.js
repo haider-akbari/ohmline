@@ -10,7 +10,8 @@ const STORE = "handles";
 const LIB_KEY = "library";
 const OHMLIB = [{ description: "Ohmline component library", accept: { "application/json": [".ohmlib"] } }];
 const OHM = [{ description: "Ohmline project", accept: { "application/json": [".ohm"] } }];
-const PNG = [{ description: "PNG image", accept: { "image/png": [".png"] } }];
+const PNG = [{ description: "Image (PNG / JPEG)", accept: { "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"] } }];
+const DXF = [{ description: "AutoCAD DXF drawing", accept: { "application/dxf": [".dxf"], "text/plain": [".dxf"] } }];
 
 let libHandle = null;
 let projHandle = null;
@@ -176,6 +177,15 @@ export async function ohm_pick_png() {
     const [h] = await window.showOpenFilePicker({ id: "png", types: PNG });
     const f = await h.getFile();
     return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) };
+  });
+}
+
+/// {name, text} or null.
+export async function ohm_pick_dxf() {
+  return guard(async () => {
+    const [h] = await window.showOpenFilePicker({ id: "dxf", types: DXF });
+    const f = await h.getFile();
+    return { name: f.name, text: await f.text() };
   });
 }
 
