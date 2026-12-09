@@ -20,3 +20,46 @@ Status: **open** → **fixed** (with commit/test) or **won't fix** (with reason)
 | U10 | Selection | Open wire ends can be selected one at a time but are not picked up by a selection rectangle. | Rubber-band selection includes open wire ends inside the rectangle. | open | `input.rs` frame selection (G56 covered gates, wires, texts, fields, images) |
 | U11 | Signal reference | When placing or assigning a signal reference, a slave signal cannot be picked. | Every signal can be chosen, including slave signals. | open | Needs the exact steps (place from the database or assign afterwards). `SignalRef` component kind |
 | U12 | Signal reference | Two signal references cannot be connected in parallel. | Two signal references can be wired in parallel to the same net. | open | Check whether the connection tool's collision or net rules refuse it. `input.rs`, `engine.rs` |
+| U13 | Canvas zoom | Double-clicking the mouse wheel (middle button) does nothing. | A middle-button double-click zooms to extents (fit the whole sheet). | open | `input.rs` canvas pointer handling. Same as the existing fit command. |
+| U14 | Sheet templates | Only the built-in IEC frame and cover sheet exist. | A cover sheet and A1 and A3 plot frames modelled on the user's reference drawing set. See [U14 spec](#u14-cover-sheet-and-a1--a3-frames) below. | open | `model.rs` `Paper`, `sheet_frame`; `render.rs` frame and title block (screen and PDF); `framedit.rs` |
+
+## U14: cover sheet and A1 / A3 frames
+
+Reference: a drawing set the user supplied on 2026-12-09 (8 pages, PDF + DXF). The files are not
+stored in this repository because the drawing is marked confidential. Ask the user for them
+again when implementing. Build these as **generic templates**: field values come from the project
+and sheet properties, and the company name, logo and address are settings, not hard-coded text.
+
+**A1 landscape frame (841 × 594 mm)**, used for schematics (single-line and key-line diagrams):
+- Zone grid along the border: columns **1–16** across, rows **A–M** down (no I), labelled on all four sides.
+- Vertical rights notice in the left margin, set as a sheet property.
+- Title block along the full bottom edge, from left to right:
+  1. Revision table: Index / Date / Description / Name, about 3 rows, newest at the top.
+  2. Date / Ed. / Appr. names, plus Original / Replacement of / Replaced by.
+  3. Project, in two lines (project name + site).
+  4. Company logo.
+  5. Drawing title, in two lines (e.g. "33 kV SINGLE LINE DIAGRAM" / "PANELS H01 TO H06").
+  6. Job No. and Drawing No.
+  7. FUNC (=), LOCN (+), SCALE (e.g. NTS), Page code (e.g. "SLD2") and Page x / y.
+
+**A3 landscape frame (420 × 297 mm)**, used for tables (BOM, control & trip matrix):
+- Zone grid: columns **1–10**, rows **A–F**.
+- Same title block content, scaled down.
+
+**Cover sheet (A3 landscape)**:
+- Left panel (dark): logo, company name and tagline, drawing set type, project title (large), drawing set title, a boxed Drawing No., decorative symbols, and the company's address, tel, email and website at the bottom.
+- Right panel, top strip: Job No. (+ short number) | Revision (highlighted) | Suitability | Sheet x / y and the sheet name.
+- Three cards:
+  - **Project**: project, description, system voltage.
+  - **ICP / Customer**: name, client ref., contact, address, logo image.
+  - **Site & Network**: site name, site address, grid ref., DNO, IDNO, DNO/IDNO ref.
+- **Revision history** table (Rev / Date / Description / Drn. / App.), filled from the project's revisions.
+- **Document control**: drawn, checked, approved, created, last edited, replacement of, replaced by.
+- **General notes**: numbered, multi-line project text.
+- Confidentiality footer; status strip at the bottom (e.g. "Original").
+
+**Shared rules:**
+- Every field is a project or sheet property, editable once for all sheets (see U2).
+- "Page x / y" and the sheet code fill in automatically.
+- The frames render the same on screen and in PDF export.
+- The user picks the frame per sheet (A1 or A3), extending the per-sheet paper choice from G14.
