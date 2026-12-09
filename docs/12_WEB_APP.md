@@ -3,6 +3,19 @@
 The web app is the same program as the desktop build, compiled to WebAssembly. It runs in
 **Chrome or Edge** with nothing to install: open the page and start working.
 
+## One codebase for web and desktop
+
+Both builds compile from the same `src/`, so work done while testing the web app also applies to
+the desktop app: editor, rendering, engine, reports, dialogs and menus. Only file access differs:
+
+- Put new code in the shared modules as usual. It must not call `std::fs`, `rfd` or
+  `std::process` directly, because those don't exist in the browser.
+- When a feature needs files, add both versions side by side: the desktop one behind
+  `#[cfg(not(target_arch = "wasm32"))]`, and the web one through `src/web.rs` + `web/fsa.js`
+  behind `#[cfg(target_arch = "wasm32")]`.
+- CI (`.github/workflows/web.yml`) builds the web app and builds and tests the desktop app on
+  Windows for every push and pull request, so a change that breaks either build shows up red.
+
 ## Component database stays on the PC
 
 The browser never uploads the library. Ohmline uses the browser's File System Access API:

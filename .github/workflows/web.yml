@@ -1,4 +1,4 @@
-name: Web app
+name: Build (web + desktop)
 
 on:
   push:
@@ -10,6 +10,16 @@ permissions:
   contents: read
 
 jobs:
+  # The web app and the desktop app share one codebase: every change is checked on both.
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and test the desktop app
+        run: cargo test --bins --examples
+
   build:
     runs-on: ubuntu-latest
     steps:
