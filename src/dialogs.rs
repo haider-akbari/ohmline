@@ -404,6 +404,20 @@ impl App {
                     ui.end_row();
                 });
                 ui.separator();
+                // U2: the project-wide title block names (the same on every sheet)
+                ui.label(egui::RichText::new("Project (all sheets)").strong());
+                egui::Grid::new("msheetp").num_columns(2).show(ui, |ui| {
+                    for k in ["Checked by", "Approved by"] {
+                        ui.label(k);
+                        let mut v = self.project.attributes.get(k).cloned().unwrap_or_default();
+                        if ui.text_edit_singleline(&mut v).changed() {
+                            self.project.attributes.insert(k.to_string(), v);
+                            self.project.touch();
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
                 ui.label(egui::RichText::new("Devices drawn on these sheets with a sheet's old = and + take the new ones.").weak());
             }
             Props::Field(id) => {
@@ -421,6 +435,31 @@ impl App {
                     ui.end_row();
                     ui.label("Size (mm)");
                     ui.label(format!("{:.0} × {:.0}", (f2.hi[0] - f2.lo[0]).abs(), (f2.hi[1] - f2.lo[1]).abs()));
+                    ui.end_row();
+                    // U9: colour, line style and width of the outline
+                    ui.label("Colour");
+                    ui.horizontal(|ui| {
+                        let mut c = f2.color.unwrap_or(crate::render::FIELD_INK);
+                        if ui.color_edit_button_srgb(&mut c).changed() {
+                            f2.color = Some(c);
+                        }
+                        if f2.color.is_some() && ui.small_button("Standard").clicked() {
+                            f2.color = None;
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Line style");
+                    egui::ComboBox::from_id_salt("field_style").selected_text(f2.style.label()).show_ui(ui, |ui| {
+                        for s in LineStyle::ALL {
+                            ui.selectable_value(&mut f2.style, s, s.label());
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Line width (mm)");
+                    let mut w = if f2.width > 0.0 { f2.width } else { 0.25 };
+                    if ui.add(egui::DragValue::new(&mut w).speed(0.05).range(0.1..=2.0).max_decimals(2)).changed() {
+                        f2.width = w;
+                    }
                     ui.end_row();
                 });
                 ui.label("Devices placed inside this field take its assignment and location.");

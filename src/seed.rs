@@ -649,7 +649,7 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     // fields: the motor sits in the field (+FIELD), the stop lamp on the operator desk (+DESK)
     for (sheet, lo, hi, loc, text) in [(s1, [92.0, 152.0], [152.0, 196.0], "FIELD", "Conveyor"), (s2, [180.0, 156.0], [236.0, 196.0], "DESK", "Operator desk")] {
         let id = p.alloc();
-        p.fields.insert(id, Field { id, sheet, lo, hi, hla: String::new(), loc: loc.into(), text: text.into() });
+        p.fields.insert(id, Field { id, sheet, lo, hi, hla: String::new(), loc: loc.into(), text: text.into(), color: None, style: LineStyle::default(), width: 0.0 });
     }
     // lists as sheets: parts list and terminal plan
     p.touch();

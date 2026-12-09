@@ -313,6 +313,8 @@ pub struct App {
     pub(crate) new_sheet: Option<NewSheetDraft>,
     /// symbols marked in the device tree (Ctrl/Shift+click) for "Place One-by-One"
     pub(crate) dev_tree_sel: Vec<Id>,
+    /// U5: a device the Devices tree opens its folders for and scrolls to on its next draw.
+    pub(crate) reveal_dev: Option<Id>,
     /// Devices selected in the Devices tree (Ctrl+click adds).
     pub(crate) dev_sel: std::collections::BTreeSet<Id>,
     /// Devices being dragged in the Devices tree.
@@ -517,6 +519,7 @@ impl App {
             devtable_filter: Default::default(),
             new_sheet: None,
             dev_tree_sel: vec![],
+            reveal_dev: None,
             dev_sel: Default::default(),
             dev_drag: None,
             folder_edit: None,
@@ -829,6 +832,38 @@ impl App {
                 Ok(b) => self.place_image(&path, &b),
                 Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
             }
+        }
+    }
+
+    /// U14: pick a PNG as the frame's company or client logo.
+    pub(crate) fn pick_logo(&mut self, key: &str) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::pick_png(crate::web::PngTarget::Logo(key.to_string()));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() else { return };
+            match std::fs::read(&path) {
+                Ok(b) => self.set_logo(key, &path.display().to_string(), &b),
+                Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
+            }
+        }
+    }
+
+    pub(crate) fn set_logo(&mut self, key: &str, name: &str, bytes: &[u8]) {
+        match image::load_from_memory(bytes) {
+            Ok(im) => {
+                // keep the project small: logos are scaled down to at most 600 px wide
+                let im = if im.width() > 600 { im.resize(600, 600, image::imageops::FilterType::Triangle) } else { im };
+                let rgba = im.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                if let Some(e) = EmbeddedImage::from_rgba(w, h, rgba.as_raw()) {
+                    self.checkpoint();
+                    self.project.logos.insert(key.to_string(), e);
+                    self.project.touch();
+                    self.log(format!("I - {key} logo set from {name}"));
+                }
+            }
+            Err(e) => self.log(format!("E - Could not decode PNG {name}: {e}")),
         }
     }
 
@@ -1690,6 +1725,14 @@ impl App {
         self.sheet_tab_bar(ui);
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = resp.rect;
+        // U7: working on the sheet takes keyboard focus away from any toolbar widget
+        if resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started() || resp.secondary_clicked() {
+            if let Some(f) = ui.memory(|m| m.focused()) {
+                if f != resp.id {
+                    ui.memory_mut(|m| m.surrender_focus(f));
+                }
+            }
+        }
         if self.focus_canvas {
             resp.request_focus();
             self.focus_canvas = false;
@@ -1730,6 +1773,10 @@ impl App {
                 self.zoom = (self.zoom * (scroll * 0.0018).exp()).clamp(0.4, 60.0);
                 self.pan = hp - rect.min - vec2(before[0] * self.zoom, before[1] * self.zoom);
             }
+        }
+        // U13: a double-click of the mouse wheel zooms to extents (the whole sheet)
+        if resp.double_clicked_by(egui::PointerButton::Middle) {
+            self.need_fit = true;
         }
         // right drag pans; middle drag frames a zoom window (reference mouse behaviour)
         if resp.dragged_by(egui::PointerButton::Secondary) {
@@ -2062,6 +2109,7 @@ impl App {
                 Incoming::ProjectSaveAborted => self.after_save = None,
                 Incoming::Png { target, name, bytes } => match target {
                     crate::web::PngTarget::Sheet => self.place_image(std::path::Path::new(&name), &bytes),
+                    crate::web::PngTarget::Logo(key) => self.set_logo(&key, &name, &bytes),
                     crate::web::PngTarget::ComponentPicture => {
                         let im = image::load_from_memory(&bytes).map(|i| i.to_rgba8());
                         match (im, self.editor.draft.as_mut()) {

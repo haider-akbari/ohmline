@@ -68,8 +68,13 @@ impl<'a> Dialog<'a> {
             .frame(frame)
             .pivot(Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center());
+        // U6: a dialog never grows past the visible window
+        let screen = ctx.content_rect();
+        let max_h = (screen.height() - 24.0).max(160.0);
+        let max_w = (screen.width() - 24.0).max(200.0);
+        w = w.constrain_to(screen).max_height(max_h).max_width(max_w);
         if let Some(s) = default_size {
-            w = w.default_size(s);
+            w = w.default_size(vec2(s.x.min(max_w), s.y.min(max_h - TITLE_H)));
         }
         if let Some(dw) = default_width {
             w = w.default_width(dw);
@@ -100,14 +105,22 @@ impl<'a> Dialog<'a> {
             if xresp.clicked() {
                 close = true;
             }
-            // ── body ──
-            let inner = Frame::new()
-                .inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 })
-                .show(ui, |ui| {
-                    dialog_spacing(ui);
-                    add_contents(ui)
-                })
-                .inner;
+            // ── body ── (U6: scrolls when it is taller than the window; resizable dialogs
+            // lay out to their own size and scroll inside)
+            let body = |ui: &mut egui::Ui| {
+                Frame::new()
+                    .inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 })
+                    .show(ui, |ui| {
+                        dialog_spacing(ui);
+                        add_contents(ui)
+                    })
+                    .inner
+            };
+            let inner = if resizable {
+                body(ui)
+            } else {
+                egui::ScrollArea::vertical().id_salt(id.with("body")).max_height(max_h - TITLE_H - 8.0).auto_shrink([true, true]).show(ui, body).inner
+            };
             let used = ui.min_rect().width();
             ui.data_mut(|d| d.insert_temp(width_key, used));
             inner

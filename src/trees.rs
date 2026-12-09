@@ -39,6 +39,8 @@ enum SheetCmd {
     Delete,
     Props(Id),
     MultiProps,
+    /// U2: select every sheet and edit their common properties at once
+    AllProps,
     ProjectProps,
     Purge,
     ResetHighlight,
@@ -386,6 +388,7 @@ impl App {
         let fsel_id = ui.make_persistent_id("sheet_tree_folder_sel");
         let sel_folder: Option<String> = ui.data(|d| d.get_temp(fsel_id));
         let mut new_folder_sel: Option<Option<String>> = None;
+        let mut select_all = false;
         // "has more siblings below" per depth, to continue vertical lines through deeper rows
         let mut more: Vec<bool> = vec![false; 8];
         // sheets in the order the tree shows them (Shift+click ranges, drag and drop)
@@ -551,6 +554,10 @@ impl App {
             let is_long_touch = resp.long_touched();
             match &n.kind {
                 K::Project => {
+                    // U2: clicking the project selects every sheet (then Sheet Properties edits all)
+                    if resp.clicked() || resp.secondary_clicked() {
+                        select_all = true;
+                    }
                     if !is_long_touch {
                     resp.context_menu(|ui| {
                         ui.menu_button("New Sub-Object", |ui| {
@@ -602,6 +609,9 @@ impl App {
                         let prop_sheet = if self.cur_sheet != 0 { Some(self.cur_sheet) } else { first_sheet };
                         if item(ui, "Sheet Properties...", "", n_sel > 1 || prop_sheet.is_some()) {
                             cmd = if n_sel > 1 { Some(SheetCmd::MultiProps) } else { prop_sheet.map(SheetCmd::Props) };
+                        }
+                        if item(ui, "Properties of All Sheets...", "", !self.project.sheets.is_empty()) {
+                            cmd = Some(SheetCmd::AllProps);
                         }
                         if item(ui, "Device Table...", "", true) {
                             cmd = Some(SheetCmd::DeviceTable);
@@ -686,6 +696,9 @@ impl App {
                             cmd = Some(if members.len() > 1 { SheetCmd::PropsOf(members.clone()) } else { first.map(SheetCmd::Props).unwrap_or(SheetCmd::PropsOf(vec![])) });
                         }
                         item(ui, "Structure Node Properties...", "", false);
+                        if item(ui, "Properties of All Sheets...", "", !self.project.sheets.is_empty()) {
+                            cmd = Some(SheetCmd::AllProps);
+                        }
                         if item(ui, "Device Table...", "", true) {
                             cmd = Some(SheetCmd::DeviceTable);
                         }
@@ -830,6 +843,9 @@ impl App {
                 }
             }
         }
+        if select_all {
+            self.sheet_sel = self.project.sheets.iter().map(|s| s.id).collect();
+        }
         if let Some(f) = new_folder_sel {
             ui.data_mut(|d| {
                 if let Some(k) = f {
@@ -905,6 +921,10 @@ impl App {
                 self.props = Some(Props::Sheet(id));
             }
             Some(SheetCmd::MultiProps) => self.open_multi_sheet_props(),
+            Some(SheetCmd::AllProps) => {
+                self.sheet_sel = self.project.sheets.iter().map(|s| s.id).collect();
+                self.open_multi_sheet_props();
+            }
             Some(SheetCmd::PropsOf(ids)) => {
                 if !ids.is_empty() {
                     self.sheet_sel = ids.into_iter().collect();
@@ -961,8 +981,24 @@ impl App {
     /// +location folders ("<Location>" for none) holding the devices directly, sorted, and the
     /// terminal strips after them. A device opens into its symbols "SYMBOL (pins)" with their
     /// placement; a strip opens into its terminals.
+    /// U5: switch the left pane to the Devices tab, open the folders down to the device of
+    /// symbol `gate`, expand its symbols and scroll it into view.
+    pub(crate) fn reveal_device(&mut self, gate: Id) {
+        let Some(dev) = self.project.gates.get(&gate).map(|g| g.device) else { return };
+        self.left_tab = LeftTab::Devices;
+        self.reveal_dev = Some(dev);
+        self.tree_pick = Some(TreePick::Device(dev));
+    }
+
     pub(crate) fn device_tree(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
+        if let Some(d) = self.reveal_dev.and_then(|id| self.project.devices.get(&id)) {
+            let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
+            for k in [format!("h{hkey}"), format!("h{hkey}l{}", d.loc), format!("dev{}", d.id)] {
+                let id = ui.make_persistent_id(("ptree", k.as_str()));
+                ui.data_mut(|m| m.insert_temp(id, true));
+            }
+        }
         header(ui, &["Devices", "Placement"]);
         let sep = self.project.settings.clone();
         // =HLA → +LOC → (devices, strips)
@@ -1053,6 +1089,7 @@ impl App {
                 }
             }
         }
+        self.reveal_dev = None;
         self.apply_dev_cmd(cmd);
     }
 
@@ -1135,6 +1172,9 @@ impl App {
         let (key, open) = open_state(ui, &format!("dev{id}"));
         let sel_here = self.tree_pick == Some(TreePick::Device(id)) || self.dev_sel.contains(&id);
         let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here).on_hover_text(format!("{}  {}", comp.part_number, comp.description));
+        if self.reveal_dev == Some(id) {
+            r.scroll_to_me(Some(egui::Align::Center));
+        }
         // as in the original: the +/- box or a double-click opens/closes the device, a click on
         // the name selects it (the Preview window shows its symbol)
         let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);

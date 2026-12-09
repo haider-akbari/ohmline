@@ -10,7 +10,7 @@ use crate::model::*;
 use crate::reports;
 use eframe::egui;
 
-const PLACEHOLDERS: &str = "{project} {order} {title} {sheet} {page} {pages} {hla} {loc} {date} {issue} {drawn_by} {doctype} {format} {attr:Name}";
+const PLACEHOLDERS: &str = "{project} {order} {title} {sheet} {page} {pages} {hla} {loc} {date} {issue} {drawn_by} {doctype} {format} {attr:Name} {title1} {title2} {notes} {revision} {logo:Company} {logo:Client}";
 
 impl App {
     pub(crate) fn frame_editor(&mut self, ctx: &egui::Context) {
@@ -23,6 +23,8 @@ impl App {
         let attrs_before = self.project.attributes.clone();
         let mut frame = before.clone();
         let mut attrs = attrs_before.clone();
+        let mut logo_pick: Option<&str> = None;
+        let mut logo_clear: Option<&str> = None;
         crate::dialog::Dialog::new("Plot Frame Editor").open(&mut open).default_size([760.0, 560.0]).resizable(true).show(ctx, |ui| {
             ui.label("The plot frame is shared by every sheet. Changes show at once on the sheet behind this window.");
             ui.separator();
@@ -46,6 +48,41 @@ impl App {
                 ui.label("(the Disclaimer attribute, written upwards)");
                 ui.end_row();
             });
+            // U14: frame template and logos
+            ui.horizontal(|ui| {
+                ui.label("Template");
+                let mut t = frame.template;
+                egui::ComboBox::from_id_salt("frame_tpl").width(260.0).selected_text(t.label()).show_ui(ui, |ui| {
+                    for x in FrameTemplate::ALL {
+                        ui.selectable_value(&mut t, x, x.label());
+                    }
+                });
+                if t != frame.template {
+                    frame = match t {
+                        FrameTemplate::Classic => FrameDef { paper: frame.paper, ..FrameDef::default() },
+                        FrameTemplate::Utility => FrameDef::utility(),
+                    };
+                    if t == FrameTemplate::Utility {
+                        for (k, v) in utility_attributes() {
+                            attrs.entry(k.to_string()).or_insert_with(|| v.to_string());
+                        }
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                for key in ["Company", "Client"] {
+                    let has = self.project.logos.contains_key(key);
+                    ui.label(format!("{key} logo:"));
+                    if ui.button(if has { "Replace..." } else { "Load PNG..." }).clicked() {
+                        logo_pick = Some(key);
+                    }
+                    if ui.add_enabled(has, egui::Button::new("Clear")).clicked() {
+                        logo_clear = Some(key);
+                    }
+                    ui.add_space(12.0);
+                }
+            });
+            ui.label(egui::RichText::new("Each sheet picks its paper (A1 / A3...) in Sheet Properties. A title \"LINE 1 | LINE 2\" is drawn in two lines ({title1} {title2}); General notes are numbered ({notes}, one per line or separated by ;).").small());
             ui.separator();
             let cover_id = ui.make_persistent_id("frame_edit_cover");
             let mut cover: bool = ui.data(|d| d.get_temp(cover_id)).unwrap_or(false);
@@ -102,7 +139,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.button("Add cell").clicked() {
                     let (x, y) = if cover { (30.0, 30.0) } else { (title_w, 0.0) };
-                    cells.push(FrameCell { x, y, w: 40.0, h: title_h.max(4.0), label: "Label".into(), value: "".into(), size: 2.2, center: false });
+                    cells.push(FrameCell { x, y, w: 40.0, h: title_h.max(4.0), label: "Label".into(), value: "".into(), size: 2.2, center: false, fill: None, ink: None });
                 }
                 if ui.button("Reset to the standard frame").clicked() {
                     reset = true;
@@ -141,12 +178,20 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(id, name));
             });
         });
+        if let Some(k) = logo_pick {
+            self.pick_logo(k);
+        }
+        if let Some(k) = logo_clear {
+            self.checkpoint();
+            self.project.logos.remove(k);
+            self.project.touch();
+        }
         if frame != before || attrs != attrs_before {
             if !self.frame_cp {
                 self.checkpoint();
                 self.frame_cp = true;
             }
-            let size_changed = frame.paper != before.paper || frame.title_h != before.title_h;
+            let size_changed = frame.paper != before.paper || frame.title_h != before.title_h || frame.template != before.template;
             self.project.frame = frame;
             self.project.attributes = attrs;
             self.project.touch();

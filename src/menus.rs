@@ -746,6 +746,51 @@ impl App {
             if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
                 self.open_props_for_sel();
             }
+            // U9: a selected field's outline colour and line style
+            if let Some(Sel::Field(fid)) = self.sel {
+                if item(ui, "Field Properties...", "", true) {
+                    self.open_props_for_sel();
+                }
+                ui.menu_button("Field Line Style", |ui| {
+                    let cur = self.project.fields.get(&fid).map(|f| f.style).unwrap_or_default();
+                    for s in LineStyle::ALL {
+                        if ui.radio(cur == s, s.label()).clicked() {
+                            self.checkpoint();
+                            for id in self.selected_fields() {
+                                if let Some(f) = self.project.fields.get_mut(&id) {
+                                    f.style = s;
+                                }
+                            }
+                            self.project.touch();
+                            ui.close();
+                        }
+                    }
+                });
+                ui.menu_button("Field Colour", |ui| {
+                    let colours: [(&str, Option<[u8; 3]>); 7] = [
+                        ("Standard (green)", None),
+                        ("Black", Some([0, 0, 0])),
+                        ("Red", Some([200, 0, 0])),
+                        ("Blue", Some([0, 70, 200])),
+                        ("Orange", Some([230, 120, 0])),
+                        ("Magenta", Some([190, 0, 190])),
+                        ("Grey", Some([120, 120, 120])),
+                    ];
+                    let cur = self.project.fields.get(&fid).and_then(|f| f.color);
+                    for (name, c) in colours {
+                        if ui.radio(cur == c, name).clicked() {
+                            self.checkpoint();
+                            for id in self.selected_fields() {
+                                if let Some(f) = self.project.fields.get_mut(&id) {
+                                    f.color = c;
+                                }
+                            }
+                            self.project.touch();
+                            ui.close();
+                        }
+                    }
+                });
+            }
             item(ui, "Symbol Properties...", "", false);
         });
     }

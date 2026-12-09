@@ -1742,4 +1742,53 @@ mod tests {
         assert!(pdf_str.contains("pdfaid:conformance"));
         assert!(!pdf_str.contains(" RG\n"), "Monochrome mode must use DeviceGray stroke operators, not RGB");
     }
+
+    #[test]
+    fn straight_multi_click_wire_merges_into_one_and_open_ends_box_select() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let sheet = p.sheets[0].id;
+        let ids = p.add_wire_path(sheet, &[[300.0, 40.0], [310.0, 40.0], [320.0, 40.0], [330.0, 40.0]]);
+        assert_eq!(ids.len(), 3);
+        p.merge_collinear(sheet);
+        let n = p.wires.values().filter(|w| w.sheet == sheet && {
+            let a = &p.nodes[&w.a];
+            (a.y - 40.0).abs() < 0.01 && a.x >= 299.0
+        }).count();
+        assert_eq!(n, 1, "a straight run is one wire");
+        let hit = p.wires_with_open_end_in(sheet, [325.0, 35.0], [335.0, 45.0]);
+        assert_eq!(hit.len(), 1);
+    }
+
+    #[test]
+    fn utility_frame_scales_to_a1_and_renders_cover_and_title_block() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.apply_frame_template(FrameTemplate::Utility);
+        assert!(p.attributes.contains_key("DNO"));
+        let s0 = p.sheets[0].id;
+        let s1 = p.sheets[1].id;
+        p.sheets[0].doc_type = DocType::Cover;
+        p.sheets[0].paper = Some(Paper::A3);
+        p.sheets[1].paper = Some(Paper::A1);
+        p.sheets[1].title = "33 kV SINGLE LINE DIAGRAM | PANELS H01 TO H06".into();
+        let f1 = p.sheet_frame(s1);
+        assert_eq!((f1.columns, f1.rows), (16, 12));
+        assert_eq!(f1.row_label(8), "J", "no I");
+        assert_eq!(f1.row_label(11), "M");
+        let w = f1.frame_hi()[0] - f1.frame_lo()[0];
+        assert!((f1.title_w() - w).abs() < 0.5, "title block spans the frame");
+        let f0 = p.sheet_frame(s0);
+        assert_eq!((f0.columns, f0.rows), (10, 6));
+        let sh = p.sheets[1].clone();
+        assert_eq!(crate::render::expand_frame_text(&p, &sh, "{title1}/{title2}"), "33 kV SINGLE LINE DIAGRAM/PANELS H01 TO H06");
+        p.attributes.insert("General notes".into(), "First; Second".into());
+        assert_eq!(crate::render::expand_frame_text(&p, &sh, "{notes}"), "1. First\n2. Second");
+        let d = compute(&p);
+        let pdf = crate::render::export_pdf(&p, &d);
+        assert!(pdf.len() > 1000);
+        if let Ok(out) = std::env::var("OHM_PDF_OUT") {
+            std::fs::write(out, &pdf).unwrap();
+        }
+    }
 }

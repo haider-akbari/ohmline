@@ -92,6 +92,13 @@ impl App {
                 let hlas: BTreeSet<String> = self.project.devices.values().map(|d| d.hla.clone()).chain(self.project.sheets.iter().map(|s| s.hla.clone())).filter(|s| !s.is_empty()).collect();
                 let locs: BTreeSet<String> = self.project.devices.values().map(|d| d.loc.clone()).chain(self.project.sheets.iter().map(|s| s.loc.clone())).filter(|s| !s.is_empty()).collect();
                 let compat = self.compatible_components(&dev);
+                let signals: BTreeSet<String> = self
+                    .project
+                    .devices
+                    .values()
+                    .filter(|o| o.id != id && !o.name.is_empty() && self.project.device_comp(o).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false))
+                    .map(|o| o.name.clone())
+                    .collect();
                 let mut change_to: Option<(String, u32)> = None;
                 let mut open_editor = false;
                 let d = self.project.devices.get_mut(&id).unwrap();
@@ -101,8 +108,33 @@ impl App {
                         CompKind::Terminal => "Terminal strip:",
                         CompKind::Device => "Device designation:",
                     };
-                    ui.label(label);
-                    changed |= ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(260.0)).changed();
+                    // U3: the tick box in front of a field shows that part on the drawing
+                    ui.horizontal(|ui| {
+                        let mut show = !d.hide_name;
+                        if ui.checkbox(&mut show, "").on_hover_text("Show on the drawing").changed() {
+                            d.hide_name = !show;
+                            changed = true;
+                        }
+                        ui.label(label);
+                    });
+                    if comp.kind == CompKind::SignalRef {
+                        // U11: pick an existing signal (any outgoing or incoming reference) so
+                        // this one becomes its partner
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            changed |= ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(240.0)).changed();
+                            egui::ComboBox::from_id_salt("devp_sig").width(18.0).selected_text("").show_ui(ui, |ui| {
+                                for v in &signals {
+                                    if ui.selectable_label(&d.name == v, v).clicked() {
+                                        d.name = v.clone();
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        });
+                    } else {
+                        changed |= ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(260.0)).changed();
+                    }
                     ui.end_row();
                     if comp.kind == CompKind::Terminal {
                         ui.label("Terminal number:");
@@ -115,8 +147,18 @@ impl App {
                         }
                         ui.end_row();
                     }
-                    for (label, field, list, salt) in [("Higher level assignment:", &mut d.hla, &hlas, "hla"), ("Location:", &mut d.loc, &locs, "loc")] {
-                        ui.label(label);
+                    for (label, field, list, salt, hide) in [
+                        ("Higher level assignment:", &mut d.hla, &hlas, "hla", &mut d.hide_hla),
+                        ("Location:", &mut d.loc, &locs, "loc", &mut d.hide_loc),
+                    ] {
+                        ui.horizontal(|ui| {
+                            let mut show = !*hide;
+                            if ui.checkbox(&mut show, "").on_hover_text("Show on the drawing").changed() {
+                                *hide = !show;
+                                changed = true;
+                            }
+                            ui.label(label);
+                        });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             changed |= ui.add(egui::TextEdit::singleline(field).hint_text("<no entry>").desired_width(240.0)).changed();
@@ -162,11 +204,23 @@ impl App {
                 let mut keys: BTreeSet<String> = comp.attributes.keys().cloned().collect();
                 keys.extend(d.attributes.keys().cloned());
                 egui::Grid::new("devp_attr").striped(true).num_columns(2).min_col_width(140.0).show(ui, |ui| {
-                    ui.strong("Name");
+                    ui.strong("Show  Name").on_hover_text("Ticked attributes are drawn on the schematic");
                     ui.strong("Entry");
                     ui.end_row();
                     for k in keys {
-                        ui.label(&k);
+                        // U4: ticked attributes are drawn on the schematic
+                        ui.horizontal(|ui| {
+                            let mut show = d.shown_attrs.contains(&k);
+                            if ui.checkbox(&mut show, "").on_hover_text("Show on the schematic").changed() {
+                                if show {
+                                    d.shown_attrs.insert(k.clone());
+                                } else {
+                                    d.shown_attrs.remove(&k);
+                                }
+                                changed = true;
+                            }
+                            ui.label(&k);
+                        });
                         let default = comp.attributes.get(&k).cloned().unwrap_or_default();
                         let mut v = d.attributes.get(&k).cloned().unwrap_or_else(|| default.clone());
                         if ui.add(egui::TextEdit::singleline(&mut v).hint_text("<no entry>").desired_width(240.0)).changed() {
