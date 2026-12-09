@@ -189,6 +189,7 @@ pub(crate) struct WireDrag {
     pub(crate) moved: bool,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) struct Shot {
     path: PathBuf,
     frame: u32,
@@ -210,6 +211,7 @@ pub struct App {
     /// PDF export options while the dialog is open (G19): `(range, show_after, opts)`.
     pub(crate) pdf_dialog: Option<(u8, bool, render::PdfOptions)>,
     /// a PDF just written, waiting for "Show the exported PDF file?"
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) pdf_written: Option<std::path::PathBuf>,
     /// The window may close: nothing unsaved, or the user answered.
     pub(crate) close_ok: bool,
@@ -336,6 +338,25 @@ pub struct App {
     /// Translations dictionary editor window (G45) + draft `(lang, key, val)` inputs.
     pub(crate) show_translations: bool,
     pub(crate) tr_draft: (String, String, String),
+    /// Web build: the component-database link question shown on load.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) lib_prompt: Option<LibPrompt>,
+    /// Web build: a file command waiting for the asynchronous save to finish.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) after_save: Option<FileAct>,
+    /// Web build: the tab title and dirty flag last handed to the page.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) web_state: (String, bool),
+}
+
+/// Web build: what the "Component database" question on load offers.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum LibPrompt {
+    /// First visit: no library file linked yet.
+    Link,
+    /// A remembered library file whose access the browser wants re-allowed with a click.
+    Reconnect(String),
 }
 
 /// Insert New Sheet dialog fields.
@@ -511,6 +532,12 @@ impl App {
             term_plan_dialog: None,
             show_translations: false,
             tr_draft: ("de".into(), String::new(), String::new()),
+            #[cfg(target_arch = "wasm32")]
+            lib_prompt: None,
+            #[cfg(target_arch = "wasm32")]
+            after_save: None,
+            #[cfg(target_arch = "wasm32")]
+            web_state: (String::new(), false),
         }
     }
 
@@ -628,12 +655,23 @@ impl App {
     // ───────────── file operations ─────────────
 
     pub(crate) fn save(&mut self, as_new: bool) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            match serde_json::to_string_pretty(&self.project) {
+                Ok(s) => crate::web::project_save(s, as_new, format!("{}.ohm", self.project.name), self.project.rev),
+                Err(e) => self.log(format!("E - Save failed: {e}")),
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let path = if as_new || self.path.is_none() {
             rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).set_file_name(format!("{}.ohm", self.project.name)).save_file()
         } else {
             self.path.clone()
         };
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(path) = path else { return };
+        #[cfg(not(target_arch = "wasm32"))]
         match serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string()).and_then(|s| write_safely(&path, s.as_bytes())) {
             Ok(()) => {
                 self.log(format!("I - Project saved to {}", path.display()));
@@ -690,7 +728,13 @@ impl App {
             (Some(0), _) => {
                 self.pending_file = None;
                 self.save(false);
+                // web: the save finishes later; the command runs once it has (`poll_web`)
+                #[cfg(target_arch = "wasm32")]
+                {
+                    self.after_save = Some(act);
+                }
                 // a cancelled or failed save keeps the work and the question's command undone
+                #[cfg(not(target_arch = "wasm32"))]
                 if !self.dirty() {
                     self.run_file_cmd(act, ctx);
                 }
@@ -708,8 +752,19 @@ impl App {
     }
 
     pub(crate) fn open(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).pick_file() else { return };
-        match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::project_open();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).pick_file() else { return };
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
+            self.load_project_text(path, text);
+        }
+    }
+
+    /// Replace the project with the one read from `path` (G15: no sheet open afterwards).
+    pub(crate) fn load_project_text(&mut self, path: PathBuf, text: Result<String, String>) {
+        match text.and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
             Ok(mut p) => {
                 p.upgrade_frame();
                 self.project = p;
@@ -744,6 +799,8 @@ impl App {
         self.undo.clear();
         self.redo.clear();
         self.path = None;
+        #[cfg(target_arch = "wasm32")]
+        crate::web::project_forget();
         self.cur_sheet = self.project.sheets[1].id;
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
@@ -763,15 +820,25 @@ impl App {
             self.log("W - Open a sheet first before inserting an image");
             return;
         }
-        let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() else { return };
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) => {
-                self.log(format!("E - Could not read image {}: {e}", path.display()));
-                return;
+        #[cfg(target_arch = "wasm32")]
+        crate::web::pick_png(crate::web::PngTarget::Sheet);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() else { return };
+            match std::fs::read(&path) {
+                Ok(b) => self.place_image(&path, &b),
+                Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
             }
-        };
-        let dyn_im = match image::load_from_memory(&bytes) {
+        }
+    }
+
+    /// Place PNG `bytes` (read from `path`) onto the current sheet.
+    pub(crate) fn place_image(&mut self, path: &std::path::Path, bytes: &[u8]) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.log("W - Open a sheet first before inserting an image");
+            return;
+        }
+        let dyn_im = match image::load_from_memory(bytes) {
             Ok(im) => im,
             Err(e) => {
                 self.log(format!("E - Could not decode PNG {}: {e}", path.display()));
@@ -814,8 +881,19 @@ impl App {
             2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
             _ => self.project.sheets.iter().map(|s| s.id).collect(),
         };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+            let name = format!("{}.pdf", self.project.name);
+            crate::web::download(&name, "application/pdf", &bytes, show);
+            self.log(format!("I - {} sheet(s) exported to {name}", which.len()));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
+        #[cfg(not(target_arch = "wasm32"))]
         let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+        #[cfg(not(target_arch = "wasm32"))]
         match write_safely(&path, &bytes) {
             Ok(()) => {
                 let mode_lbl = match opts.color_mode {
@@ -888,6 +966,7 @@ impl App {
                 _ => self.pdf_dialog = Some((range, show, opts)),
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.pdf_written.clone() {
             let mut open = true;
             let mut answer = None;
@@ -910,15 +989,26 @@ impl App {
 
     pub(crate) fn export_csv(&mut self) {
         self.refresh();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let files = self.all_reports().iter().map(|t| (format!("{} - {}.csv", self.project.name, t.title), t.to_csv())).collect();
+            crate::web::write_folder(files);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+        #[cfg(not(target_arch = "wasm32"))]
         let tables = self.all_reports();
+        #[cfg(not(target_arch = "wasm32"))]
         let mut n = 0;
+        #[cfg(not(target_arch = "wasm32"))]
         for t in tables {
             let file = dir.join(format!("{} - {}.csv", self.project.name, t.title));
             if std::fs::write(&file, t.to_csv()).is_ok() {
                 n += 1;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
         self.log(format!("I - {n} reports written as CSV to {}", dir.display()));
     }
 
@@ -933,6 +1023,15 @@ impl App {
     }
 
     pub(crate) fn save_library(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            match serde_json::to_string_pretty(&self.lib) {
+                Ok(s) => crate::web::lib_save(s, false),
+                Err(e) => self.log(format!("E - Library save failed: {e}")),
+            }
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string())) {
             Ok(()) => self.log(format!("I - Library saved to {}", self.lib_path.display())),
             Err(e) => self.log(format!("E - Library save failed: {e}")),
@@ -1922,9 +2021,127 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+/// Web build: results of the browser's asynchronous file requests, and the question on load.
+#[cfg(target_arch = "wasm32")]
+impl App {
+    pub(crate) fn poll_web(&mut self, ctx: &egui::Context) {
+        use crate::web::Incoming;
+        for m in crate::web::drain() {
+            match m {
+                Incoming::LibLoaded { name, text } => match serde_json::from_str::<Library>(&text) {
+                    Ok(l) => {
+                        self.log(format!(
+                            "I - Component database {name} linked from this PC: {} components, {} symbols",
+                            l.components.len(),
+                            l.symbols.len()
+                        ));
+                        self.lib = l;
+                        self.lib_path = PathBuf::from(name);
+                        self.lib_prompt = None;
+                    }
+                    Err(e) => self.log(format!("E - {name} is not an Ohmline library: {e}")),
+                },
+                Incoming::LibNeedsReconnect { name } => self.lib_prompt = Some(LibPrompt::Reconnect(name)),
+                Incoming::LibNone => self.lib_prompt = Some(LibPrompt::Link),
+                Incoming::LibSaved { name } => {
+                    self.lib_path = PathBuf::from(&name);
+                    self.lib_prompt = None;
+                    self.log(format!("I - Library saved to {name} on this PC"));
+                }
+                Incoming::ProjectOpened { name, text } => self.load_project_text(PathBuf::from(name), Ok(text)),
+                Incoming::ProjectSaved { name, rev } => {
+                    self.log(format!("I - Project saved to {name}"));
+                    self.path = Some(PathBuf::from(name));
+                    self.saved_rev = rev;
+                    if let Some(act) = self.after_save.take() {
+                        if !self.dirty() {
+                            self.run_file_cmd(act, ctx);
+                        }
+                    }
+                }
+                Incoming::ProjectSaveAborted => self.after_save = None,
+                Incoming::Png { target, name, bytes } => match target {
+                    crate::web::PngTarget::Sheet => self.place_image(std::path::Path::new(&name), &bytes),
+                    crate::web::PngTarget::ComponentPicture => {
+                        let im = image::load_from_memory(&bytes).map(|i| i.to_rgba8());
+                        match (im, self.editor.draft.as_mut()) {
+                            (Ok(rgba), Some(d)) => {
+                                let (w, h) = rgba.dimensions();
+                                d.picture = EmbeddedImage::from_rgba(w, h, rgba.as_raw());
+                                d.image_path = name;
+                            }
+                            (Err(e), _) => self.log(format!("E - Could not decode PNG {name}: {e}")),
+                            _ => {}
+                        }
+                    }
+                },
+                Incoming::Info(t) => self.log(t),
+                Incoming::Error(e) => self.log(format!("E - {e}")),
+            }
+        }
+    }
+
+    /// "Component database" question on load: link a library file on this PC, or allow
+    /// access to the remembered one again.
+    pub(crate) fn lib_prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = self.lib_prompt.clone() else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Component database").open(&mut open).show(ctx, |ui| {
+            ui.add_space(6.0);
+            match &prompt {
+                LibPrompt::Reconnect(name) => {
+                    ui.label(format!("Reconnect the component database '{name}' on this PC?"));
+                    ui.label(egui::RichText::new("The browser asks once per visit to allow access to the file.").small());
+                    ui.add_space(10.0);
+                    answer = crate::dialog::buttons(ui, &[("Reconnect", true), ("Choose Other File...", true), ("Use Built-in", true)]);
+                }
+                LibPrompt::Link => {
+                    ui.label("Link the component database (library.ohmlib) stored on this PC.");
+                    ui.label(
+                        egui::RichText::new("It stays on your PC; Ohmline remembers the file and links it again on every visit.").small(),
+                    );
+                    ui.add_space(10.0);
+                    answer = crate::dialog::buttons(ui, &[("Open Library File...", true), ("Save Built-in as File...", true), ("Later", true)]);
+                }
+            }
+        });
+        match (prompt, answer, open) {
+            (LibPrompt::Reconnect(_), Some(0), _) => crate::web::lib_reconnect(),
+            (_, Some(0), _) | (LibPrompt::Reconnect(_), Some(1), _) => crate::web::lib_pick(),
+            (LibPrompt::Link, Some(1), _) => self.save_library_as(),
+            (_, Some(_), _) | (_, None, false) => {}
+            _ => return,
+        }
+        self.lib_prompt = None;
+    }
+
+    /// File ▸ Component Database ▸ Save As...: write the library to a new file and link it.
+    pub(crate) fn save_library_as(&mut self) {
+        match serde_json::to_string_pretty(&self.lib) {
+            Ok(s) => crate::web::lib_save(s, true),
+            Err(e) => self.log(format!("E - Library save failed: {e}")),
+        }
+    }
+
+    /// File ▸ Component Database ▸ Unlink: forget the file, go back to the built-in library.
+    pub(crate) fn unlink_library(&mut self) {
+        crate::web::lib_forget();
+        self.lib = seed::library();
+        self.lib_path = PathBuf::from("library.ohmlib");
+        self.log(format!(
+            "I - Component database unlinked; built-in library: {} components, {} symbols",
+            self.lib.components.len(),
+            self.lib.symbols.len()
+        ));
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        self.poll_web(&ctx);
         self.handle_keys(&ctx);
         self.refresh();
         let sheet_part = self
@@ -1947,6 +2164,15 @@ impl eframe::App for App {
             if self.project.rev != self.saved_rev { "*" } else { "" },
             sheet_part
         );
+        #[cfg(target_arch = "wasm32")]
+        {
+            let st = (title.clone(), self.dirty());
+            if st != self.web_state {
+                crate::web::set_state(&st.0, st.1);
+                self.web_state = st;
+            }
+            self.lib_prompt_dialog(&ctx);
+        }
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
@@ -1982,6 +2208,7 @@ impl eframe::App for App {
         self.folder_props_dialog(&ctx);
 
         // --screenshot: draw ~120 frames, save the window picture, exit
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(shot) = self.shot.as_mut() {
             shot.frame += 1;
             ctx.request_repaint();
@@ -2019,6 +2246,7 @@ pub(crate) enum FileAct {
 /// Write `bytes` to `path` without ever leaving a half-written project there (G27): write a
 /// temporary file next to it, flush it to disk, then replace the old file in one step. If
 /// anything fails, the previous file is untouched.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_safely(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut tmp = path.as_os_str().to_owned();
@@ -2037,6 +2265,7 @@ pub(crate) fn write_safely(path: &std::path::Path, bytes: &[u8]) -> Result<(), S
     res.map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
@@ -2104,6 +2333,7 @@ mod tests {
 }
 
 /// Open a file with the program Windows (or the desktop) associates with it.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_with_system(path: &std::path::Path) {
     #[cfg(windows)]
     let r = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();

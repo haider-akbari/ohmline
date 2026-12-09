@@ -93,6 +93,9 @@ impl App {
                     ui.separator();
                     if ui.button("Export this table as CSV…").clicked() {
                         let t = &tables[tab];
+                        #[cfg(target_arch = "wasm32")]
+                        crate::web::download(&format!("{}.csv", t.title), "text/csv", t.to_csv().as_bytes(), false);
+                        #[cfg(not(target_arch = "wasm32"))]
                         if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{}.csv", t.title)).save_file() {
                             let _ = std::fs::write(&path, t.to_csv());
                         }

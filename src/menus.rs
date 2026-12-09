@@ -60,6 +60,21 @@ impl App {
                 if item(ui, "Save As...", "F12", true) {
                     self.save(true);
                 }
+                #[cfg(target_arch = "wasm32")]
+                ui.menu_button("Component Database", |ui| {
+                    if item(ui, "Open Library File on this PC...", "", true) {
+                        crate::web::lib_pick();
+                    }
+                    if item(ui, "Save Library", "", true) {
+                        self.save_library();
+                    }
+                    if item(ui, "Save Library As...", "", true) {
+                        self.save_library_as();
+                    }
+                    if item(ui, "Unlink (use built-in library)", "", true) {
+                        self.unlink_library();
+                    }
+                });
                 ui.separator();
                 ui.menu_button("Import", |ui| {
                     item(ui, "Drawing...", "", false);
@@ -85,7 +100,9 @@ impl App {
                 item(ui, "Print Setup...", "", false);
                 ui.separator();
                 item(ui, "<Recent Files>", "", false);
+                #[cfg(not(target_arch = "wasm32"))]
                 ui.separator();
+                #[cfg(not(target_arch = "wasm32"))]
                 if item(ui, "Exit", "Alt+F4", true) {
                     self.file_cmd(crate::app::FileAct::Exit, &ui.ctx().clone());
                 }

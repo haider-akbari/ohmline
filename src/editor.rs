@@ -220,6 +220,11 @@ impl CompEditor {
                     } else {
                         ui.label("none");
                     }
+                    #[cfg(target_arch = "wasm32")]
+                    if ui.button("Load PNG…").clicked() {
+                        crate::web::pick_png(crate::web::PngTarget::ComponentPicture);
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
                     if ui.button("Load PNG…").clicked() {
                         if let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() {
                             if let Ok(bytes) = std::fs::read(&path) {

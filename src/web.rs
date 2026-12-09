@@ -1,0 +1,205 @@
+//! Web build (WebAssembly) file access. Browsers answer file pickers asynchronously, so every
+//! request here starts a task and returns at once; its result lands in a queue that
+//! `App::poll_web` drains at the start of each frame. The JS side is `web/fsa.js`.
+
+use eframe::egui;
+use std::cell::RefCell;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::spawn_local;
+
+#[wasm_bindgen(module = "/web/fsa.js")]
+extern "C" {
+    fn ohm_supported() -> bool;
+    #[wasm_bindgen(catch)]
+    async fn ohm_lib_restore() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_lib_reconnect() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_lib_pick() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_lib_save(text: String, as_new: bool) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_lib_forget() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_proj_open() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_proj_save(text: String, as_new: bool, suggested: String) -> Result<JsValue, JsValue>;
+    fn ohm_proj_forget();
+    #[wasm_bindgen(catch)]
+    async fn ohm_pick_png() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_write_folder(files: String) -> Result<JsValue, JsValue>;
+    fn ohm_download(name: &str, mime: &str, bytes: &[u8], show: bool);
+    fn ohm_set_state(title: &str, dirty: bool);
+    fn ohm_today_ms() -> f64;
+}
+
+/// Where a picked PNG goes.
+pub enum PngTarget {
+    Sheet,
+    ComponentPicture,
+}
+
+/// Results of finished requests, applied by `App::poll_web`.
+pub enum Incoming {
+    /// The linked library file was read.
+    LibLoaded { name: String, text: String },
+    /// A library is remembered but the browser wants a click to allow access again.
+    LibNeedsReconnect { name: String },
+    /// No library is linked yet (first visit).
+    LibNone,
+    LibSaved { name: String },
+    ProjectOpened { name: String, text: String },
+    /// The project at revision `rev` was written to `name`.
+    ProjectSaved { name: String, rev: u64 },
+    /// A project save was cancelled or failed.
+    ProjectSaveAborted,
+    Png { target: PngTarget, name: String, bytes: Vec<u8> },
+    Info(String),
+    Error(String),
+}
+
+thread_local! {
+    static QUEUE: RefCell<Vec<Incoming>> = const { RefCell::new(Vec::new()) };
+    static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
+}
+
+fn push(m: Incoming) {
+    QUEUE.with(|q| q.borrow_mut().push(m));
+    CTX.with(|c| {
+        if let Some(c) = c.borrow().as_ref() {
+            c.request_repaint();
+        }
+    });
+}
+
+pub fn drain() -> Vec<Incoming> {
+    QUEUE.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+fn get_str(v: &JsValue, key: &str) -> String {
+    js_sys::Reflect::get(v, &key.into()).ok().and_then(|s| s.as_string()).unwrap_or_default()
+}
+
+fn err_text(e: JsValue) -> String {
+    e.as_string()
+        .or_else(|| js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()))
+        .unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// Runs `fut`; a JS error becomes an `Error` message, `null` (cancelled) is passed on.
+fn run<F>(what: &'static str, fut: F, done: impl FnOnce(Option<JsValue>) + 'static)
+where
+    F: std::future::Future<Output = Result<JsValue, JsValue>> + 'static,
+{
+    spawn_local(async move {
+        match fut.await {
+            Ok(v) if v.is_null() || v.is_undefined() => done(None),
+            Ok(v) => done(Some(v)),
+            Err(e) => {
+                push(Incoming::Error(format!("{what}: {}", err_text(e))));
+                done(None);
+            }
+        }
+    });
+}
+
+/// Called once at start-up: remember the context and re-link the library on load.
+pub fn start(ctx: &egui::Context) {
+    CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    if !ohm_supported() {
+        push(Incoming::Error(
+            "This browser has no File System Access API: use Chrome or Edge to link the local component database".into(),
+        ));
+        return;
+    }
+    run("Linking the component database", ohm_lib_restore(), |v| {
+        let Some(v) = v else { return };
+        match get_str(&v, "state").as_str() {
+            "ok" => push(Incoming::LibLoaded { name: get_str(&v, "name"), text: get_str(&v, "text") }),
+            "prompt" => push(Incoming::LibNeedsReconnect { name: get_str(&v, "name") }),
+            _ => push(Incoming::LibNone),
+        }
+    });
+}
+
+fn lib_loaded(v: Option<JsValue>) {
+    if let Some(v) = v {
+        push(Incoming::LibLoaded { name: get_str(&v, "name"), text: get_str(&v, "text") });
+    }
+}
+
+pub fn lib_reconnect() {
+    run("Reconnecting the component database", ohm_lib_reconnect(), lib_loaded);
+}
+
+pub fn lib_pick() {
+    run("Opening the component database", ohm_lib_pick(), lib_loaded);
+}
+
+pub fn lib_save(text: String, as_new: bool) {
+    run("Saving the component database", ohm_lib_save(text, as_new), |v| {
+        if let Some(name) = v.and_then(|v| v.as_string()) {
+            push(Incoming::LibSaved { name });
+        }
+    });
+}
+
+pub fn lib_forget() {
+    run("Unlinking the component database", ohm_lib_forget(), |_| {});
+}
+
+pub fn project_open() {
+    run("Opening the project", ohm_proj_open(), |v| {
+        if let Some(v) = v {
+            push(Incoming::ProjectOpened { name: get_str(&v, "name"), text: get_str(&v, "text") });
+        }
+    });
+}
+
+pub fn project_save(text: String, as_new: bool, suggested: String, rev: u64) {
+    run("Saving the project", ohm_proj_save(text, as_new, suggested), move |v| match v.and_then(|v| v.as_string()) {
+        Some(name) => push(Incoming::ProjectSaved { name, rev }),
+        None => push(Incoming::ProjectSaveAborted),
+    });
+}
+
+/// The next save asks for a file name (New / Close).
+pub fn project_forget() {
+    ohm_proj_forget();
+}
+
+pub fn pick_png(target: PngTarget) {
+    run("Loading the image", ohm_pick_png(), move |v| {
+        let Some(v) = v else { return };
+        let bytes = js_sys::Reflect::get(&v, &"bytes".into())
+            .ok()
+            .map(|b| js_sys::Uint8Array::new(&b).to_vec())
+            .unwrap_or_default();
+        push(Incoming::Png { target, name: get_str(&v, "name"), bytes });
+    });
+}
+
+/// Write `(file name, text)` pairs into a folder the user picks.
+pub fn write_folder(files: Vec<(String, String)>) {
+    let json = serde_json::to_string(&files).unwrap_or_else(|_| "[]".into());
+    run("Writing the files", ohm_write_folder(json), |v| {
+        if let Some(v) = v {
+            let n = js_sys::Reflect::get(&v, &"count".into()).ok().and_then(|c| c.as_f64()).unwrap_or(0.0);
+            push(Incoming::Info(format!("I - {n} reports written as CSV to folder '{}'", get_str(&v, "name"))));
+        }
+    });
+}
+
+pub fn download(name: &str, mime: &str, bytes: &[u8], show: bool) {
+    ohm_download(name, mime, bytes, show);
+}
+
+pub fn set_state(title: &str, dirty: bool) {
+    ohm_set_state(title, dirty);
+}
+
+/// Seconds since 1970 from the browser clock (`SystemTime::now` is unavailable in wasm).
+pub fn now_secs() -> i64 {
+    (ohm_today_ms() / 1000.0) as i64
+}
