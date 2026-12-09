@@ -49,7 +49,8 @@ tools/build-web.sh --serve                         # builds dist/ and serves htt
 
 `dist/` holds static files only. Host them on any HTTPS server (the browser allows file access
 only on HTTPS or `localhost`). The `Web app` GitHub workflow builds `dist/` on every push and can
-publish it to GitHub Pages (see `.github/workflows/web.yml`).
+publish it to GitHub Pages from `main`. In Settings ▸ Pages, set **Source** to **GitHub Actions**:
+with "Deploy from a branch", GitHub publishes the raw repository and the site answers 404.
 
 ## Code layout
 

@@ -38,10 +38,10 @@ jobs:
         with:
           path: dist
 
-  # Publishes to GitHub Pages from main. Enable Pages (Settings > Pages > Source: GitHub Actions)
-  # and set the repository variable DEPLOY_PAGES=true to turn this on.
+  # Publishes dist/ to GitHub Pages from main.
+  # Needs Settings > Pages > Build and deployment > Source: "GitHub Actions".
   deploy:
-    if: github.ref == 'refs/heads/main' && vars.DEPLOY_PAGES == 'true'
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
