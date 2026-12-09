@@ -61,7 +61,7 @@ Each item: **expected** (E³ behaviour and its source) · **now** (Ohmline) · *
 |---|---|---|
 | G4 | Clicked points kept as clicked; one-shot vs continuous drawing (W4, QT pp. 35–36) | **FIXED** — orthogonal routing default (`wire_orthogonal`, Shift toggles per leg) + `wire_continuous` toggle in Electric Settings & toolbar |
 | G5 / G23 | Mid-wire wire-type marker (`H07V-K 1.5mm²-BK`) when "connect and use default wire" is set (W4, P14) | **FIXED** — drawn on canvas & PDF when `use_default_wire` is on; omitted when off (`g5_g20_g23_*`) |
-| G11 | Double-click on symbol graphics or text opens nothing (W6) | **FIXED** — double-click selects without opening Device Properties (`input.rs`) |
+| G11 | Double-click on symbol graphics or text opens nothing (W6) | **FIXED**, then **reversed by U1** (2026-12-09): double-click now opens Device Properties (`input.rs`) |
 | G9 | Wheel zoom: W7 saw none in fitted view; QT p. 11 describes Ctrl+wheel | **To check** with the user; unchanged |
 | G20 | Separate snap (1.5 mm) and grid (4 mm), placement/prefix and rename settings (P4) | **FIXED** — `snap_mm`, `grid_mm`, `insert_into_wire`, `reconnect_on_delete`, `allow_net_loops`, `use_sheet_field_area`, `rename_with_area`, `shorten_designation` (`g5_g20_g23_*`) |
 | G14 | Insert New Sheet with Characteristic and per-sheet format (P6) | **FIXED** — per-sheet `paper: Option<Paper>`, `characteristic`, First/End/Before/After insertion, per-sheet frame & PDF `MediaBox` (`g14_*`) |

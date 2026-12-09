@@ -38,6 +38,8 @@ extern "C" {
 pub enum PngTarget {
     Sheet,
     ComponentPicture,
+    /// U14: a frame logo ("Company" / "Client")
+    Logo(String),
 }
 
 /// Results of finished requests, applied by `App::poll_web`.

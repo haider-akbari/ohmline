@@ -75,7 +75,10 @@ impl App {
             let names: Vec<String> = self.clipboard.iter().filter_map(|c| self.project.devices.get(&c.dev_key).map(|d| self.project.designation(d))).collect();
             ctx.copy_text(format!("Ohmline symbols: {}", names.join(", ")));
         }
-        if ctx.egui_wants_keyboard_input() {
+        // U7: only a focused text field takes the keys. A button, check box or combo box that
+        // was clicked last keeps egui's keyboard focus, and used to swallow C, R, Del… until
+        // Esc cleared it.
+        if ctx.text_edit_focused() {
             return;
         }
         let m = ctx.input(|i| i.modifiers);
@@ -511,6 +514,15 @@ impl App {
         None
     }
 
+    /// Is there a pin of a signal reference at this point of the current sheet?
+    pub(crate) fn signal_ref_pin_at(&self, p: [f32; 2]) -> bool {
+        self.derived.pins.iter().any(|pp| {
+            pp.sheet == self.cur_sheet
+                && dist2(pp.pos, p) < 0.01
+                && self.project.devices.get(&pp.device).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)
+        })
+    }
+
     /// The net (potential) at a point of the current sheet: a pin, a wire node or a point on a wire.
     pub(crate) fn net_at(&self, p: [f32; 2]) -> Option<usize> {
         let d = &self.derived;
@@ -911,6 +923,15 @@ impl App {
                                     self.label_drag = Some((gid, slot, o, orig, self.project.clone()));
                                 }
                                 Some(Sel::Wire(wid)) => {
+                                    // U8: older drawings may still hold a straight run as several pieces
+                                    let wid = if self.project.merge_collinear(self.cur_sheet) > 0 {
+                                        match self.hit(o) {
+                                            Some(Sel::Wire(w)) => w,
+                                            _ => wid,
+                                        }
+                                    } else {
+                                        wid
+                                    };
                                     self.clear_selection();
                                     self.sel = Some(Sel::Wire(wid));
                                     self.wdrag = Some(WireDrag { grab: WireGrab::Segment(wid), start_mm: o, orig: o, last: [0.0, 0.0], before: self.project.clone(), moved: false });
@@ -970,6 +991,8 @@ impl App {
                         if wd.moved {
                             self.undo.push(wd.before);
                             self.redo.clear();
+                            let sheet = self.cur_sheet;
+                            self.project.merge_collinear(sheet);
                             self.log("I - Connection re-routed");
                         }
                         if let Some(Sel::Wire(w)) = self.sel {
@@ -988,6 +1011,12 @@ impl App {
                 if clicked {
                     if let Some(mm) = press_mm {
                         let h = self.hit(mm);
+                        // U5: Ctrl+click on a symbol also shows its device in the Devices tree
+                        if resp.ctx.input(|i| i.modifiers.command) {
+                            if let Some(Sel::Gate(g) | Sel::Label(g, _)) = h {
+                                self.reveal_device(g);
+                            }
+                        }
                         if ctrl_held {
                             match h {
                                 Some(Sel::Gate(g)) => {
@@ -1057,11 +1086,25 @@ impl App {
                     if let Some(mm) = press_mm {
                         self.clear_selection();
                         self.sel = self.hit(mm);
-                        // G11: double-clicking a placed symbol or its text selects it without
-                        // opening Device Properties (matches E³ W6); free texts, fields and
-                        // placed images still open their inline editor on double-click.
-                        if matches!(self.sel, Some(Sel::Text(_)) | Some(Sel::Field(_)) | Some(Sel::Image(_))) {
+                        // U1 (replaces G11): double-clicking a symbol or its designation opens
+                        // Device Properties; free texts, fields and images open their editors.
+                        if matches!(
+                            self.sel,
+                            Some(Sel::Gate(_)) | Some(Sel::Label(..)) | Some(Sel::Text(_)) | Some(Sel::Field(_)) | Some(Sel::Image(_))
+                        ) {
                             self.open_props_for_sel();
+                        }
+                    }
+                }
+                // a right-click on an object that is not selected selects it, so the context
+                // menu offers what is under the cursor (U9)
+                if resp.secondary_clicked() {
+                    if let Some(mm) = press_mm {
+                        if let Some(h) = self.hit(mm) {
+                            if !self.is_in_selection(h) {
+                                self.clear_selection();
+                                self.sel = Some(h);
+                            }
                         }
                     }
                 }
@@ -1106,7 +1149,9 @@ impl App {
                 // the original refuses a connection whose two ends are already on one net (unless allow_net_loops is set, G20)
                 let same_net = finish && !self.project.settings.allow_net_loops && pts.len() >= 2 && {
                     let (a, b) = (self.net_at(pts[0]), self.net_at(*pts.last().unwrap()));
-                    a.is_some() && a == b
+                    // U12: a signal reference may be wired in parallel with another one of its
+                    // signal (they share the net through the name, not through a wire)
+                    a.is_some() && a == b && !self.signal_ref_pin_at(pts[0]) && !self.signal_ref_pin_at(*pts.last().unwrap())
                 };
                 if same_net {
                     self.log("W - No connection possible to the same net!");
@@ -1122,7 +1167,9 @@ impl App {
                     }
                     self.project.touch();
                     let sheet = self.cur_sheet;
-                    self.settle_wires(sheet, "The connection");
+                    if self.settle_wires(sheet, "The connection") {
+                        self.project.merge_collinear(sheet);
+                    }
                     // show the whole net just connected: dotted boxes round its symbols (G8)
                     self.refresh();
                     let net = pts.first().and_then(|p0| self.net_at(*p0));
@@ -1368,7 +1415,7 @@ impl App {
                         let hi = [a[0].max(b[0]), a[1].max(b[1])];
                         // a new field starts with the area it is drawn in; the person then sets its own
                         let (hla, loc) = self.project.area_at(self.cur_sheet, lo);
-                        self.project.fields.insert(id, Field { id, sheet: self.cur_sheet, lo, hi, hla, loc, text: String::new() });
+                        self.project.fields.insert(id, Field { id, sheet: self.cur_sheet, lo, hi, hla, loc, text: String::new(), color: None, style: LineStyle::default(), width: 0.0 });
                         self.project.touch();
                         self.sel = Some(Sel::Field(id));
                         self.props = Some(Props::Field(id));
@@ -1509,6 +1556,12 @@ impl App {
             })
             .map(|w| w.id)
             .collect();
+        // U10: a wire whose open end lies in the frame is taken too
+        for w in self.project.wires_with_open_end_in(self.cur_sheet, lo, hi) {
+            if !wids.contains(&w) {
+                wids.push(w);
+            }
+        }
         wids.sort();
         let mut tids: Vec<Id> = self
             .project

@@ -2,7 +2,7 @@
 //! Units: millimetres, sheet origin top-left, Y grows downward.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub type Id = u64;
 
@@ -542,6 +542,37 @@ pub struct Field {
     pub loc: String,
     #[serde(default)]
     pub text: String,
+    /// U9: outline colour (RGB); `None` draws the standard field green.
+    #[serde(default)]
+    pub color: Option<[u8; 3]>,
+    /// U9: outline line style.
+    #[serde(default)]
+    pub style: LineStyle,
+    /// U9: outline line width in mm; 0 means the standard 0.25 mm.
+    #[serde(default)]
+    pub width: f32,
+}
+
+/// Line style of an outline (fields, U9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineStyle {
+    #[default]
+    DashDot,
+    Dashed,
+    Dotted,
+    Solid,
+}
+
+impl LineStyle {
+    pub const ALL: [LineStyle; 4] = [LineStyle::DashDot, LineStyle::Dashed, LineStyle::Dotted, LineStyle::Solid];
+    pub fn label(self) -> &'static str {
+        match self {
+            LineStyle::DashDot => "Dash-dot",
+            LineStyle::Dashed => "Dashed",
+            LineStyle::Dotted => "Dotted",
+            LineStyle::Solid => "Solid",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -590,6 +621,33 @@ pub struct FrameCell {
     pub size: f32,
     #[serde(default)]
     pub center: bool,
+    /// U14: background of the box (None = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[u8; 3]>,
+    /// U14: colour of the texts (None = black).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<[u8; 3]>,
+}
+
+/// U14: the layout family of the plot frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameTemplate {
+    /// IEC frame: 8 × 6 zones on A3, title block of the reference A3 drawing.
+    #[default]
+    Classic,
+    /// Utility drawing set: zones 1–16 × A–M on A1 and 1–10 × A–F on A3 (no I), a full-width
+    /// title block and a cover sheet with a dark left panel and project / customer / site cards.
+    Utility,
+}
+
+impl FrameTemplate {
+    pub const ALL: [FrameTemplate; 2] = [FrameTemplate::Classic, FrameTemplate::Utility];
+    pub fn label(self) -> &'static str {
+        match self {
+            FrameTemplate::Classic => "Classic (IEC, 8 × 6 zones on A3)",
+            FrameTemplate::Utility => "Utility (A1 16 × A–M, A3 10 × A–F)",
+        }
+    }
 }
 
 /// The plot frame (sheet format): paper size, reference grid, a note strip on the left, the
@@ -614,6 +672,9 @@ pub struct FrameDef {
     /// Layout generation; older saved frames are brought up to the current layout.
     #[serde(default)]
     pub version: u32,
+    /// U14: Classic or Utility layout.
+    #[serde(default)]
+    pub template: FrameTemplate,
 }
 
 pub const FRAME_VERSION: u32 = 2;
@@ -629,12 +690,19 @@ impl Default for FrameDef {
             strip_w: FrameDef::default_strip(),
             cover_cells: FrameDef::default_cover_cells(),
             version: FRAME_VERSION,
+            template: FrameTemplate::Classic,
         }
     }
 }
 
 fn cell(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, size: f32, center: bool) -> FrameCell {
-    FrameCell { x, y, w, h, label: label.into(), value: value.into(), size, center }
+    FrameCell { x, y, w, h, label: label.into(), value: value.into(), size, center, fill: None, ink: None }
+}
+
+/// A coloured cell (U14 cover sheet).
+#[allow(clippy::too_many_arguments)]
+fn ccell(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, size: f32, center: bool, fill: Option<[u8; 3]>, ink: Option<[u8; 3]>) -> FrameCell {
+    FrameCell { fill, ink, ..cell(x, y, w, h, label, value, size, center) }
 }
 
 impl FrameDef {
@@ -720,6 +788,129 @@ impl FrameDef {
         v
     }
 
+    /// U14: the Utility frame (A3 base; `Project::sheet_frame` scales it to A1).
+    pub fn utility() -> Self {
+        FrameDef {
+            paper: Paper::A1,
+            columns: 16,
+            rows: 12,
+            title_h: 24.0,
+            cells: FrameDef::utility_cells(),
+            strip_w: 10.0,
+            cover_cells: FrameDef::utility_cover_cells(),
+            version: FRAME_VERSION,
+            template: FrameTemplate::Utility,
+        }
+    }
+
+    /// Zones of the Utility frame for a paper size: A1 1–16 × A–M, A3 1–10 × A–F.
+    pub fn utility_grid(paper: Paper) -> (u32, u32) {
+        match paper {
+            Paper::A4 => (6, 4),
+            Paper::A3 => (10, 6),
+            Paper::A2 => (12, 8),
+            Paper::A1 => (16, 12),
+            Paper::A0 => (20, 16),
+        }
+    }
+
+    /// Full-width title block of the Utility frame, laid out for A3 (410.4 mm wide, 24 mm high).
+    pub fn utility_cells() -> Vec<FrameCell> {
+        let c = cell;
+        let mut v = vec![];
+        // 1. revision table: header on top, newest release in the first row
+        let xs = [0.0, 12.0, 32.0, 88.0, 110.0];
+        let labels = ["Index", "Date", "Description", "Name"];
+        let fields = ["index", "date", "text", "user"];
+        for i in 0..4 {
+            let w = xs[i + 1] - xs[i];
+            v.push(c(xs[i], 0.0, w, 4.8, "", labels[i], 1.5, true));
+            for row in 0..3 {
+                v.push(c(xs[i], 4.8 + 6.4 * row as f32, w, 6.4, "", &format!("{{rev{}.{}}}", row + 1, fields[i]), 1.6, false));
+            }
+        }
+        // 2. date / edited / approved and original / replacement of / replaced by
+        for (k, (l, val)) in [("Date", "{date}"), ("Ed.", "{drawn_by}"), ("Appr.", "{attr:Approved by}")].iter().enumerate() {
+            v.push(c(110.0, 8.0 * k as f32, 30.0, 8.0, l, val, 1.6, false));
+        }
+        for (k, (l, val)) in [("Original", "{attr:Original}"), ("Repl. of", "{attr:Replacement of}"), ("Repl. by", "{attr:Replaced by}")].iter().enumerate() {
+            v.push(c(140.0, 8.0 * k as f32, 30.0, 8.0, l, val, 1.6, false));
+        }
+        // 3. project (name + site), 4. logo, 5. drawing title in two lines
+        v.push(c(170.0, 0.0, 65.0, 24.0, "Project:", "{project}\n{attr:Site}", 2.2, true));
+        v.push(c(235.0, 0.0, 40.0, 24.0, "", "{logo:Company}", 3.0, true));
+        v.push(c(275.0, 0.0, 70.0, 24.0, "Title:", "{title1}\n{title2}", 2.6, true));
+        // 6. job and drawing number
+        v.push(c(345.0, 0.0, 35.0, 10.0, "Job No.", "{order}", 2.2, true));
+        v.push(c(345.0, 10.0, 35.0, 14.0, "Drawing No.", "{attr:Drawing number}", 2.4, true));
+        // 7. function, location, scale, page code, page x / y
+        for (k, (l, val)) in [("FUNC", "={hla}"), ("LOCN", "+{loc}"), ("SCALE", "{attr:Scale}"), ("Page code", "{sheet}"), ("Page", "{page} / {pages}")].iter().enumerate() {
+            v.push(c(380.0, 4.8 * k as f32, 30.4, 4.8, l, val, 1.4, false));
+        }
+        v
+    }
+
+    /// Cover sheet of the Utility frame (A3, sheet millimetres).
+    pub fn utility_cover_cells() -> Vec<FrameCell> {
+        let dark = Some([28, 42, 66]);
+        let white = Some([255, 255, 255]);
+        let accent = Some([242, 176, 46]);
+        let soft = Some([236, 240, 246]);
+        let c = ccell;
+        let mut v = vec![];
+        // left panel
+        let (lx, lw) = (4.8, 145.0);
+        v.push(c(lx, 4.8, lw, 287.4, "", "", 2.0, false, dark, white));
+        v.push(c(lx + 10.0, 12.0, lw - 20.0, 30.0, "", "{logo:Company?}", 5.0, true, dark, white));
+        v.push(c(lx + 5.0, 46.0, lw - 10.0, 10.0, "", "{attr:Company}", 5.0, true, dark, white));
+        v.push(c(lx + 5.0, 56.0, lw - 10.0, 7.0, "", "{attr:Company tagline}", 2.4, true, dark, white));
+        v.push(c(lx + 5.0, 78.0, lw - 10.0, 8.0, "", "{attr:Drawing set type}", 3.0, true, dark, accent));
+        v.push(c(lx + 5.0, 88.0, lw - 10.0, 36.0, "", "{project}", 7.0, true, dark, white));
+        v.push(c(lx + 5.0, 124.0, lw - 10.0, 22.0, "", "{attr:Subject}", 3.4, true, dark, white));
+        v.push(c(lx + 20.0, 156.0, lw - 40.0, 16.0, "DRAWING No.", "{attr:Drawing number}", 3.6, true, Some([45, 64, 98]), white));
+        v.push(c(lx + 5.0, 246.0, lw - 10.0, 40.0, "", "{attr:Company address}\nTel: {attr:Company tel}\n{attr:Company email}\n{attr:Company website}", 2.4, true, dark, white));
+        // right panel, top strip
+        let rx = 154.0;
+        v.push(c(rx, 4.8, 75.0, 18.0, "JOB No.", "{order}  {attr:Job short}", 3.2, false, soft, None));
+        v.push(c(rx + 75.0, 4.8, 45.0, 18.0, "REVISION", "{revision}", 4.0, true, accent, None));
+        v.push(c(rx + 120.0, 4.8, 55.0, 18.0, "SUITABILITY", "{attr:Suitability}", 3.0, false, soft, None));
+        v.push(c(rx + 175.0, 4.8, 415.2 - rx - 175.0, 18.0, "SHEET", "{page} / {pages}  {sheet}", 3.0, false, soft, None));
+        // cards
+        let cw = (415.2 - rx - 8.0) / 3.0;
+        v.push(c(rx, 27.0, cw, 82.0, "PROJECT", "{project}\n{attr:Description}\nSystem voltage: {attr:System voltage}", 2.6, false, None, None));
+        v.push(c(rx + cw + 4.0, 27.0, cw, 82.0, "ICP / CUSTOMER", "{attr:Client}\nClient ref.: {attr:Client ref}\nContact: {attr:Client contact}\n{attr:Client address}", 2.4, false, None, None));
+        v.push(c(rx + cw + 9.0, 84.0, cw - 10.0, 22.0, "", "{logo:Client?}", 2.4, true, None, None));
+        v.push(c(rx + 2.0 * (cw + 4.0), 27.0, cw, 82.0, "SITE & NETWORK", "{attr:Site}\n{attr:Site address}\nGrid ref.: {attr:Grid ref}\nDNO: {attr:DNO}\nIDNO: {attr:IDNO}\nDNO/IDNO ref.: {attr:DNO ref}", 2.4, false, None, None));
+        // revision history: header, then 8 releases, newest first
+        let xs = [rx, rx + 16.0, rx + 40.0, rx + 200.0, rx + 230.5, 415.2];
+        let labels = ["REV", "DATE", "DESCRIPTION", "DRN.", "APP."];
+        let fields = ["index", "date", "text", "user", "approved"];
+        v.push(c(rx, 113.0, 415.2 - rx, 6.0, "", "REVISION HISTORY", 2.6, false, dark, white));
+        for i in 0..5 {
+            let w = xs[i + 1] - xs[i];
+            v.push(c(xs[i], 119.0, w, 6.0, "", labels[i], 2.2, true, soft, None));
+            for row in 0..8 {
+                v.push(c(xs[i], 125.0 + 7.0 * row as f32, w, 7.0, "", &format!("{{rev{}.{}}}", row + 1, fields[i]), 2.2, false, None, None));
+            }
+        }
+        // document control and general notes
+        v.push(c(rx, 185.0, 100.0, 80.0, "DOCUMENT CONTROL", "Drawn: {drawn_by}\nChecked: {attr:Checked by}\nApproved: {attr:Approved by}\nCreated: {attr:Created}\nLast edited: {date}\nReplacement of: {attr:Replacement of}\nReplaced by: {attr:Replaced by}", 2.4, false, None, None));
+        v.push(c(rx + 104.0, 185.0, 415.2 - rx - 104.0, 80.0, "GENERAL NOTES", "{notes}", 2.4, false, None, None));
+        // footer and status strip
+        v.push(c(rx, 268.0, 415.2 - rx, 9.0, "", "{attr:Confidentiality}", 1.8, true, None, None));
+        v.push(c(rx, 279.0, 415.2 - rx, 13.2, "", "{attr:Status}", 4.0, true, dark, white));
+        v
+    }
+
+    /// Row letter of zone `i` in this frame (the Utility frame skips I and O, U14).
+    pub fn row_label(&self, i: usize) -> String {
+        if self.template == FrameTemplate::Utility {
+            let letters: Vec<char> = ('A'..='Z').filter(|c| *c != 'I' && *c != 'O').collect();
+            return letters[i % letters.len()].to_string();
+        }
+        Self::row_name(i)
+    }
+
     pub fn size(&self) -> [f32; 2] {
         self.paper.size()
     }
@@ -781,10 +972,10 @@ impl FrameDef {
         let b = self.row_bounds();
         for i in 0..b.len() - 1 {
             if y < b[i + 1] {
-                return Self::row_name(i);
+                return self.row_label(i);
             }
         }
-        Self::row_name(b.len() - 2)
+        self.row_label(b.len() - 2)
     }
 }
 
@@ -806,6 +997,20 @@ pub struct Device {
     /// Optional explicit sort position on a terminal strip (G33); None uses natural terminal number order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_order: Option<u32>,
+    /// U3: parts of the designation left off the drawing (reports still list them).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_name: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_hla: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_loc: bool,
+    /// U4: attributes whose value is drawn next to the device's symbols on the schematic.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub shown_attrs: BTreeSet<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -878,6 +1083,9 @@ pub struct Project {
     /// Project attributes (Company, Customer...), usable in the title block as {attr:Name}.
     #[serde(default)]
     pub attributes: BTreeMap<String, String>,
+    /// U14: logos for the frame ({logo:Company}, {logo:Client}), set in Project Settings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub logos: BTreeMap<String, EmbeddedImage>,
     /// Released states (revision management), oldest first.
     #[serde(default)]
     pub revisions: Vec<crate::revision::Revision>,
@@ -914,6 +1122,7 @@ impl Project {
             fields: BTreeMap::new(),
             frame: FrameDef::default(),
             attributes: default_project_attributes(),
+            logos: BTreeMap::new(),
             revisions: vec![],
             change_marks: vec![],
             images: BTreeMap::new(),
@@ -1222,6 +1431,39 @@ impl Project {
     /// The designation as drawn at `at` on `sheet`: the assignment and location are left out
     /// where they are those of the sheet or field the symbol sits in ("Shorten HLA/location
     /// against sheet/field", P4; G44). The full designation stays in lists and the project.
+    /// The designation as drawn on a sheet: `designation_at` without the parts the user
+    /// unticked in Device Properties (U3).
+    pub fn designation_drawn(&self, dev: &Device, sheet: Option<Id>, at: [f32; 2]) -> String {
+        let full = match sheet {
+            Some(s) => self.designation_at(dev, s, at),
+            None => self.designation(dev),
+        };
+        if !(dev.hide_name || dev.hide_hla || dev.hide_loc) {
+            return full;
+        }
+        let s = &self.settings;
+        let is_sig = self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+        // which = and + parts the full text carries (shortened ones are already gone)
+        let shown_hla = !dev.hla.is_empty() && full.contains(&format!("{}{}", s.sep_hla, dev.hla));
+        let shown_loc = !dev.loc.is_empty() && full.contains(&format!("{}{}", s.sep_loc, dev.loc));
+        let mut out = String::new();
+        if shown_hla && !dev.hide_hla {
+            out += &s.sep_hla;
+            out += &dev.hla;
+        }
+        if shown_loc && !dev.hide_loc {
+            out += &s.sep_loc;
+            out += &dev.loc;
+        }
+        if !dev.hide_name {
+            if !is_sig {
+                out += &s.sep_dev;
+            }
+            out += &dev.name;
+        }
+        out
+    }
+
     pub fn designation_at(&self, dev: &Device, sheet: Id, at: [f32; 2]) -> String {
         if !self.settings.shorten_designation {
             return self.designation(dev);
@@ -1297,7 +1539,49 @@ impl Project {
         if let Some(p) = self.sheet(sheet_id).and_then(|s| s.paper) {
             f.paper = p;
         }
+        if f.template == FrameTemplate::Utility {
+            // U14: zones by paper; the title block spans the frame and grows with the paper
+            let (c, r) = FrameDef::utility_grid(f.paper);
+            f.columns = c;
+            f.rows = r;
+            let avail = f.frame_hi()[0] - f.frame_lo()[0];
+            let kx = avail / f.title_w().max(1.0);
+            let ky = (f.size()[0] / 420.0).sqrt();
+            for c in f.cells.iter_mut() {
+                c.x *= kx;
+                c.w *= kx;
+                c.y *= ky;
+                c.h *= ky;
+                c.size *= ky;
+            }
+            f.title_h *= ky;
+            let kc = f.size()[0] / 420.0;
+            if (kc - 1.0).abs() > 0.01 {
+                for c in f.cover_cells.iter_mut() {
+                    c.x *= kc;
+                    c.w *= kc;
+                    c.y *= kc;
+                    c.h *= kc;
+                    c.size *= kc;
+                }
+            }
+        }
         f
+    }
+
+    /// U14: switch the plot frame to a template, adding the project attributes it uses.
+    pub fn apply_frame_template(&mut self, t: FrameTemplate) {
+        let paper = self.frame.paper;
+        self.frame = match t {
+            FrameTemplate::Classic => FrameDef { paper, ..FrameDef::default() },
+            FrameTemplate::Utility => FrameDef::utility(),
+        };
+        if t == FrameTemplate::Utility {
+            for (k, v) in utility_attributes() {
+                self.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+            }
+        }
+        self.touch();
     }
 
     pub fn device_comp(&self, dev: &Device) -> Option<&ComponentDef> {
@@ -1494,6 +1778,10 @@ impl Project {
             attributes: BTreeMap::new(),
             pin_names: BTreeMap::new(),
             strip_order: None,
+            hide_name: false,
+            hide_hla: false,
+            hide_loc: false,
+            shown_attrs: BTreeSet::new(),
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -2012,6 +2300,84 @@ impl Project {
         crate::engine::pin_points(self).iter().map(|pp| pin_key(pp.sheet, pp.pos)).collect()
     }
 
+    /// U8: join wire segments that continue each other in a straight line into one wire, so a
+    /// connection drawn with several clicks selects and moves as one entity. A joint is only
+    /// removed where exactly two wires meet, both run in the same direction, no pin (device)
+    /// sits on it and both carry the same number, colour and cross-section.
+    pub fn merge_collinear(&mut self, sheet: Id) -> usize {
+        let pins = self.pin_keys();
+        let eps = 0.01;
+        let mut merged = 0;
+        loop {
+            let mut ends: std::collections::HashMap<Id, Vec<Id>> = Default::default();
+            for w in self.wires.values().filter(|w| w.sheet == sheet) {
+                ends.entry(w.a).or_default().push(w.id);
+                ends.entry(w.b).or_default().push(w.id);
+            }
+            let mut ids: Vec<&Id> = ends.keys().collect();
+            ids.sort();
+            let joint = ids.into_iter().find_map(|nid| {
+                let ws = &ends[nid];
+                if ws.len() != 2 {
+                    return None;
+                }
+                let n = self.nodes.get(nid)?;
+                if pins.contains(&pin_key(sheet, [n.x, n.y])) {
+                    return None;
+                }
+                let (w1, w2) = (self.wires.get(&ws[0])?, self.wires.get(&ws[1])?);
+                if w1.number != w2.number || w1.color != w2.color || w1.section != w2.section {
+                    return None;
+                }
+                let far = |w: &Wire| if w.a == *nid { w.b } else { w.a };
+                let (f1, f2) = (self.nodes.get(&far(w1))?, self.nodes.get(&far(w2))?);
+                if f1.id == f2.id {
+                    return None;
+                }
+                let horiz = (f1.y - n.y).abs() < eps && (f2.y - n.y).abs() < eps;
+                let vert = (f1.x - n.x).abs() < eps && (f2.x - n.x).abs() < eps;
+                // the joint must lie between the two far ends, not fold back
+                let between = (f1.x - n.x) * (f2.x - n.x) + (f1.y - n.y) * (f2.y - n.y) < 0.0;
+                ((horiz || vert) && between).then_some((*nid, w1.id, w2.id, f2.id))
+            });
+            let Some((nid, keep, drop, far2)) = joint else { break };
+            self.wires.remove(&drop);
+            if let Some(w) = self.wires.get_mut(&keep) {
+                if w.a == nid {
+                    w.a = far2;
+                } else {
+                    w.b = far2;
+                }
+            }
+            self.nodes.remove(&nid);
+            merged += 1;
+        }
+        if merged > 0 {
+            self.touch();
+        }
+        merged
+    }
+
+    /// Wires on `sheet` with an open end (a node no other wire and no pin touches) inside
+    /// the rectangle `lo`..`hi` (U10).
+    pub fn wires_with_open_end_in(&self, sheet: Id, lo: [f32; 2], hi: [f32; 2]) -> Vec<Id> {
+        let pins = self.pin_keys();
+        let mut deg: std::collections::HashMap<Id, usize> = Default::default();
+        for w in self.wires.values().filter(|w| w.sheet == sheet) {
+            *deg.entry(w.a).or_default() += 1;
+            *deg.entry(w.b).or_default() += 1;
+        }
+        let open_in = |nid: &Id| {
+            deg.get(nid) == Some(&1)
+                && self.nodes.get(nid).is_some_and(|n| {
+                    n.x >= lo[0] - 0.01 && n.x <= hi[0] + 0.01 && n.y >= lo[1] - 0.01 && n.y <= hi[1] + 0.01 && !pins.contains(&pin_key(sheet, [n.x, n.y]))
+                })
+        };
+        let mut out: Vec<Id> = self.wires.values().filter(|w| w.sheet == sheet && (open_in(&w.a) || open_in(&w.b))).map(|w| w.id).collect();
+        out.sort();
+        out
+    }
+
     /// Drop wires that shrank to nothing, joining their two nodes into one.
     pub fn remove_zero_wires(&mut self) {
         loop {
@@ -2452,6 +2818,37 @@ pub fn default_project_attributes() -> BTreeMap<String, String> {
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect()
+}
+
+/// Project attributes the Utility frame and cover sheet use (U14).
+pub fn utility_attributes() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("Site", ""),
+        ("Company tagline", ""),
+        ("Company tel", ""),
+        ("Company email", ""),
+        ("Company website", ""),
+        ("Drawing set type", "ELECTRICAL DRAWING SET"),
+        ("Job short", ""),
+        ("Suitability", ""),
+        ("Description", ""),
+        ("System voltage", ""),
+        ("Client ref", ""),
+        ("Client contact", ""),
+        ("Client address", ""),
+        ("Site address", ""),
+        ("Grid ref", ""),
+        ("DNO", ""),
+        ("IDNO", ""),
+        ("DNO ref", ""),
+        ("Created", ""),
+        ("Original", ""),
+        ("Replacement of", ""),
+        ("Replaced by", ""),
+        ("General notes", ""),
+        ("Confidentiality", "This drawing is confidential and the property of {attr:Company}. It must not be copied or disclosed without written consent."),
+        ("Status", "Original"),
+    ]
 }
 
 impl Project {

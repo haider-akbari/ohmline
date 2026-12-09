@@ -75,13 +75,15 @@ pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
             pen.line([hi[0], y0], [size[0], y0], 0.18, FRAME_INK);
         }
         let cy = (y0 + y1) / 2.0;
-        let n = FrameDef::row_name(i);
+        let n = f.row_label(i);
         pen.text([lo[0] / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
         pen.text([(hi[0] + size[0]) / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
     }
     // note strip on the left: the legal note written upwards
     let sx = f.area_lo()[0];
-    if sx > lo[0] + 0.5 {
+    // the Utility cover sheet has its own left panel instead of the note strip (U14)
+    let strip = !(f.template == FrameTemplate::Utility && sheet.doc_type == DocType::Cover);
+    if strip && sx > lo[0] + 0.5 {
         let ty = if sheet.doc_type == DocType::Cover { hi[1] } else { f.title_y() };
         let note_bottom = ty - 12.5;
         pen.line([sx, lo[1]], [sx, ty], 0.3, FRAME_INK);
@@ -108,6 +110,10 @@ pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
 
 /// Fill a title-block placeholder text from the project and sheet.
 pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
+    expand_depth(p, sheet, s, 0)
+}
+
+fn expand_depth(p: &Project, sheet: &Sheet, s: &str, depth: u8) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(i) = rest.find('{') {
@@ -121,6 +127,15 @@ pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
             "project" => p.tr(&p.name),
             "order" => p.order_no.clone(),
             "title" => p.tr(&sheet.title),
+            // U14: a title "LINE 1 | LINE 2" is drawn in two lines
+            "title1" => p.tr(sheet.title.split('|').next().unwrap_or("").trim()),
+            "title2" => p.tr(sheet.title.split_once('|').map(|x| x.1.trim()).unwrap_or("")),
+            // U14: general notes, one per line or separated by ";", numbered
+            "notes" => {
+                let n = p.attributes.get("General notes").cloned().unwrap_or_default();
+                n.split(['\n', ';']).map(str::trim).filter(|l| !l.is_empty()).enumerate().map(|(i, l)| format!("{}. {}", i + 1, p.tr(l))).collect::<Vec<_>>().join("\n")
+            }
+            k if k.starts_with("logo:") => format!("{{{k}}}"),
             // the title when it adds something to the document type
             "subtitle" => {
                 if sheet.title.trim().eq_ignore_ascii_case(doc_type_name(sheet)) {
@@ -140,7 +155,15 @@ pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
             "format" => sheet.paper.unwrap_or(p.frame.paper).name().to_string(),
             "characteristic" => p.tr(&sheet.characteristic),
             "doctype" => p.tr(doc_type_name(sheet)),
-            k if k.starts_with("attr:") => p.tr(&p.attributes.get(&k[5..]).cloned().unwrap_or_default()),
+            k if k.starts_with("attr:") => {
+                // an attribute may itself use placeholders (e.g. {attr:Company} in a notice)
+                let v = p.tr(&p.attributes.get(&k[5..]).cloned().unwrap_or_default());
+                if depth < 2 && v.contains('{') {
+                    expand_depth(p, sheet, &v, depth + 1)
+                } else {
+                    v
+                }
+            }
             k if k.starts_with("tid:") => p.tr(&format!("#{}", &k[4..])),
             k if k.starts_with("symbol:") => format!("{{{k}}}"),
             // {rev1.index} {rev1.text} {rev1.date} {rev1.user} {rev1.checked} {rev1.approved}:
@@ -209,15 +232,42 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
     for c in cells {
         let a = [origin[0] + c.x * k, origin[1] + c.y];
         let b = [origin[0] + (c.x + c.w) * k, origin[1] + c.y + c.h];
-        pen.rect(a, b, 0.18, FRAME_INK, None);
+        // a coloured box on its own background (cover panel) needs no outline
+        if c.fill.is_some() && c.fill == cells.first().and_then(|f| f.fill) && c.ink.is_some() && !std::ptr::eq(c, &cells[0]) {
+            pen.rect(a, b, 0.0, c.fill.unwrap(), c.fill);
+        } else {
+            pen.rect(a, b, 0.18, FRAME_INK, c.fill);
+        }
+        let ink = c.ink.unwrap_or(INK);
         let mut top = a[1];
         let cell_label = p.tr(&c.label);
         if !cell_label.is_empty() {
             let lh = (c.size * 0.8).clamp(1.3, 3.0);
-            pen.text([a[0] + 1.0, a[1] + lh * 0.9], lh, &cell_label, Align::Left, false, INK, false);
+            pen.text([a[0] + 1.0, a[1] + lh * 0.9], lh, &cell_label, Align::Left, false, ink, false);
             if c.h > lh * 3.0 {
                 top += lh * 1.6;
             }
+        }
+        // U14: a logo cell shows the image from Project Settings, else the company name
+        if let Some(key) = c.value.trim().strip_prefix("{logo:").and_then(|k| k.strip_suffix('}')) {
+            // "{logo:Client?}": nothing when no logo is set; otherwise the company name stands in
+            let (key, fallback) = match key.strip_suffix('?') {
+                Some(k) => (k, false),
+                None => (key, true),
+            };
+            if let Some(img) = p.logos.get(key) {
+                let (bw, bh) = (b[0] - a[0] - 2.0, b[1] - a[1] - 2.0);
+                let asp = img.height as f32 / img.width.max(1) as f32;
+                let (w, h) = if bw * asp <= bh { (bw, bw * asp) } else { (bh / asp, bh) };
+                let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                pen.image([m[0] - w / 2.0, m[1] - h / 2.0], [m[0] + w / 2.0, m[1] + h / 2.0], img);
+                continue;
+            }
+            let name = if fallback && key == "Company" { p.attributes.get("Company").cloned().unwrap_or_default() } else { String::new() };
+            if !name.is_empty() {
+                pen.text([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], c.size.clamp(0.8, 20.0), &p.tr(&name), Align::Center, false, ink, false);
+            }
+            continue;
         }
         if c.value.trim() == "{symbol:projection}" {
             draw_projection_symbol([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], (b[1] - a[1]).min(12.0), pen);
@@ -242,9 +292,9 @@ fn draw_cells(p: &Project, sheet: &Sheet, cells: &[FrameCell], origin: [f32; 2],
             let max_chars = (((b[0] - x_left.max(a[0])) - 1.0) / (size * 0.6)).max(1.0) as usize;
             let clipped: String = if l.chars().count() > max_chars { l.chars().take(max_chars).collect() } else { l.to_string() };
             if c.center && !beside {
-                pen.text([(a[0] + b[0]) / 2.0, y], size, &clipped, Align::Center, false, INK, false);
+                pen.text([(a[0] + b[0]) / 2.0, y], size, &clipped, Align::Center, false, ink, false);
             } else {
-                pen.text([x_left, y], size, &clipped, Align::Left, false, INK, false);
+                pen.text([x_left, y], size, &clipped, Align::Left, false, ink, false);
             }
             y += step;
         }
@@ -258,8 +308,15 @@ fn draw_fields(p: &Project, sheet_id: Id, pen: &mut dyn Pen) {
         let lo = [f.lo[0].min(f.hi[0]), f.lo[1].min(f.hi[1])];
         let hi = [f.lo[0].max(f.hi[0]), f.lo[1].max(f.hi[1])];
         let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo];
+        let ink = f.color.unwrap_or(FIELD_INK);
+        let lw = if f.width > 0.0 { f.width } else { 0.25 };
         for w in corners.windows(2) {
-            dash_dot(pen, w[0], w[1], 0.25, FIELD_INK);
+            match f.style {
+                LineStyle::DashDot => dash_dot(pen, w[0], w[1], lw, ink),
+                LineStyle::Dashed => pen.dashed(w[0], w[1], lw, ink),
+                LineStyle::Dotted => dotted(pen, w[0], w[1], lw, ink),
+                LineStyle::Solid => pen.line(w[0], w[1], lw, ink),
+            }
         }
         let mut tag = String::new();
         if !f.hla.is_empty() {
@@ -272,8 +329,21 @@ fn draw_fields(p: &Project, sheet_id: Id, pen: &mut dyn Pen) {
             tag += &format!("  {}", p.tr(&f.text));
         }
         if !tag.is_empty() {
-            pen.text([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, FIELD_INK, false);
+            pen.text([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, ink, false);
         }
+    }
+}
+
+fn dotted(pen: &mut dyn Pen, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb) {
+    let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+    if len < 0.01 {
+        return;
+    }
+    let at = |t: f32| [a[0] + (b[0] - a[0]) * t / len, a[1] + (b[1] - a[1]) * t / len];
+    let mut t = 0.0;
+    while t < len {
+        pen.line(at(t), at((t + 0.3).min(len)), w, c);
+        t += 1.2;
     }
 }
 
@@ -690,10 +760,7 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             pos = [pos[0] + m[0], pos[1] + m[1]];
         }
         let s: String = match t.ttype {
-            TextType::DeviceTag => match g.sheet {
-                Some(s) => p.designation_at(dev, s, at),
-                None => p.designation(dev),
-            },
+            TextType::DeviceTag => p.designation_drawn(dev, g.sheet, at),
             TextType::ComponentCode => comp.part_number.clone(),
             TextType::Function => p.tr(&dev.function),
             TextType::Fixed => p.tr(&t.text),
@@ -731,8 +798,35 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
         };
         out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align });
     }
+    // U4: ticked attributes, one line each under the designation, on the master symbol (or
+    // the first one placed when the device has no master); they move like other texts
+    let first_placed = p.device_gates(dev.id).into_iter().filter(|x| x.sheet.is_some()).min_by_key(|x| (!comp.is_master(x.gate_no), x.id)).map(|x| x.id);
+    if !dev.shown_attrs.is_empty() && first_placed == Some(g.id) {
+        let tag = sym.texts.iter().find(|t| t.ttype == TextType::DeviceTag);
+        let (base, h, align) = match tag {
+            Some(t) => (xform([t.x, t.y], g.rot, at), t.h * 0.85, t.align),
+            None => ([g.x, g.y + 4.0], 2.0, Align::Left),
+        };
+        let mut row = 1.0;
+        for (i, k) in dev.shown_attrs.iter().enumerate() {
+            let v = dev.attributes.get(k).cloned().or_else(|| comp.attributes.get(k).cloned()).unwrap_or_default();
+            if v.is_empty() {
+                continue;
+            }
+            let slot = ATTR_SLOT + i as u32;
+            let mut pos = [base[0], base[1] + row * h * 1.5];
+            if let Some(m) = g.text_moves.get(&slot) {
+                pos = [pos[0] + m[0], pos[1] + m[1]];
+            }
+            out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align });
+            row += 1.0;
+        }
+    }
     out
 }
+
+/// Text slots from here on are a device's shown attributes (U4), not symbol texts.
+pub const ATTR_SLOT: u32 = 1000;
 
 fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
     let Some((_, _, sym)) = p.gate_def(g) else { return };
@@ -1169,7 +1263,7 @@ pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
     let sf = p.sheet_frame(p.sheets[i].id);
     let rows = sf.row_bounds();
     let cols = sf.col_bounds();
-    let row = (0..rows.len().saturating_sub(1)).find(|r| FrameDef::row_name(*r).eq_ignore_ascii_case(&letters))?;
+    let row = (0..rows.len().saturating_sub(1)).find(|r| sf.row_label(*r).eq_ignore_ascii_case(&letters))?;
     let x = *cols.get(col.saturating_sub(1))?;
     Some((i, [x, rows[row]]))
 }
