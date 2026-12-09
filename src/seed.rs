@@ -475,8 +475,12 @@ pub fn components() -> Vec<ComponentDef> {
     ]
 }
 
+pub fn frames() -> Vec<FrameDef> {
+    vec![FrameDef::default(), FrameDef::utility()]
+}
+
 pub fn library() -> Library {
-    Library { symbols: symbols(), components: components() }
+    Library { symbols: symbols(), components: components(), frames: frames() }
 }
 
 // ───────────────────────────── demo project ─────────────────────────────

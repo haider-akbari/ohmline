@@ -235,6 +235,7 @@ pub struct App {
     pub(crate) messages: Vec<String>,
     pub(crate) show_reports: bool,
     pub(crate) show_frame_editor: bool,
+    pub(crate) frame_ed: crate::framedit::FrameEditorState,
     /// Revision management: release dialog (kind, text, name) and the status window
     pub(crate) rev_dialog: Option<(crate::revision::ReleaseKind, String, String)>,
     pub(crate) show_rev_status: bool,
@@ -369,6 +370,7 @@ pub(crate) struct NewSheetDraft {
     pub hla: String,
     pub loc: String,
     pub paper: Option<Paper>,
+    pub frame_name: Option<String>,
     pub characteristic: String,
     pub cover: bool,
     pub at: Option<Id>,
@@ -383,7 +385,7 @@ impl App {
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
             .unwrap_or_else(|| PathBuf::from("library.ohmlib"));
         let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", env!("CARGO_PKG_VERSION"))];
-        let lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
+        let mut lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
             Some(l) if shot.is_none() => {
                 messages.push(format!("I - Library {} loaded: {} components, {} symbols", lib_path.display(), l.components.len(), l.symbols.len()));
                 l
@@ -394,6 +396,7 @@ impl App {
                 l
             }
         };
+        lib.ensure_builtin_frames();
         let mut project = seed::demo_project(&lib);
         let mut path = None;
         if let Some(p) = open {
@@ -459,6 +462,7 @@ impl App {
             messages,
             show_reports: false,
             show_frame_editor: false,
+            frame_ed: crate::framedit::FrameEditorState::default(),
             rev_dialog: None,
             show_rev_status: false,
             frame_cp: false,
@@ -827,7 +831,7 @@ impl App {
         crate::web::pick_png(crate::web::PngTarget::Sheet);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new().add_filter("Image (PNG / JPEG)", &["png", "jpg", "jpeg"]).pick_file() else { return };
             match std::fs::read(&path) {
                 Ok(b) => self.place_image(&path, &b),
                 Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
@@ -835,13 +839,13 @@ impl App {
         }
     }
 
-    /// U14: pick a PNG as the frame's company or client logo.
+    /// U14: pick a PNG/JPEG as the frame's company or client logo.
     pub(crate) fn pick_logo(&mut self, key: &str) {
         #[cfg(target_arch = "wasm32")]
         crate::web::pick_png(crate::web::PngTarget::Logo(key.to_string()));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(path) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new().add_filter("Image (PNG / JPEG)", &["png", "jpg", "jpeg"]).pick_file() else { return };
             match std::fs::read(&path) {
                 Ok(b) => self.set_logo(key, &path.display().to_string(), &b),
                 Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
@@ -2076,7 +2080,8 @@ impl App {
         for m in crate::web::drain() {
             match m {
                 Incoming::LibLoaded { name, text } => match serde_json::from_str::<Library>(&text) {
-                    Ok(l) => {
+                    Ok(mut l) => {
+                        l.ensure_builtin_frames();
                         self.log(format!(
                             "I - Component database {name} linked from this PC: {} components, {} symbols",
                             l.components.len(),
@@ -2110,6 +2115,12 @@ impl App {
                 Incoming::Png { target, name, bytes } => match target {
                     crate::web::PngTarget::Sheet => self.place_image(std::path::Path::new(&name), &bytes),
                     crate::web::PngTarget::Logo(key) => self.set_logo(&key, &name, &bytes),
+                    crate::web::PngTarget::FrameImage => {
+                        if let Err(e) = self.frame_ed.add_image_bytes(&name, &bytes) {
+                            self.frame_ed.status = e.clone();
+                            self.log(format!("E - {e}"));
+                        }
+                    }
                     crate::web::PngTarget::ComponentPicture => {
                         let im = image::load_from_memory(&bytes).map(|i| i.to_rgba8());
                         match (im, self.editor.draft.as_mut()) {
@@ -2123,6 +2134,12 @@ impl App {
                         }
                     }
                 },
+                Incoming::FrameDxf { name, text } => {
+                    if let Err(e) = self.frame_ed.add_dxf_str(&name, &text) {
+                        self.frame_ed.status = e.clone();
+                        self.log(format!("E - {e}"));
+                    }
+                }
                 Incoming::Info(t) => self.log(t),
                 Incoming::Error(e) => self.log(format!("E - {e}")),
             }
@@ -2377,6 +2394,209 @@ mod tests {
         assert_eq!(app.cur_sheet, 0);
         assert!(app.open_sheets.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plot_frame_editor_copy_dxf_image_attributes_and_pdf_export() {
+        use crate::framedit::{FrameInspectorTab, FrameItemSel, FrameTool};
+        use crate::model::{Align, DocType, FrameGraphic, FrameScope, FrameText, LineStyle, Paper};
+
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+
+        // 1. Open Plot Frame Editor & run a headless egui frame to exercise the full Dialog + Canvas + Inspector UI
+        let run_step = |ctx: &eframe::egui::Context, app: &mut super::App| {
+            let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+                let ctx2 = ui.ctx().clone();
+                app.frame_editor(&ctx2);
+            });
+            out.textures_delta.clear();
+        };
+        app.show_frame_editor = true;
+        run_step(&ctx, &mut app);
+        assert!(app.frame_ed.initialized);
+        assert_eq!(app.frame_ed.draft.name, "Classic");
+
+        // 2. Open existing frame ("Utility") as a new named copy ("Utility — Customer A") without altering original
+        let orig_utility = app.resolve_frame_by_name("Utility").expect("built-in Utility frame");
+        let existing_names = app.available_frame_names();
+        let copy_name = app.lib.unique_frame_copy_name("Utility", &existing_names);
+        assert_eq!(copy_name, "Utility (Copy)");
+
+        let mut custom = orig_utility.clone();
+        custom.name = "Customer_A3_Format".into();
+        custom.paper = Paper::A3;
+        custom.columns = 10;
+        custom.rows = 6;
+        app.frame_ed.draft = custom;
+
+        // 3. Place standalone sheet & project attributes and graphical primitives onto the frame
+        app.frame_ed.push_undo();
+        app.frame_ed.draft.texts.push(FrameText {
+            x: 42.0,
+            y: 18.0,
+            text: "SHEET-CODE:{sheet} | PROJ:{project} | CLIENT:{attr:Client}".into(),
+            size: 3.0,
+            align: Align::Left,
+            vertical: false,
+            color: Some([10, 40, 120]),
+            scope: FrameScope::SchematicOnly,
+        });
+        app.frame_ed.draft.texts.push(FrameText {
+            x: 60.0,
+            y: 40.0,
+            text: "COVER-ONLY-BADGE:{order}".into(),
+            size: 4.0,
+            align: Align::Center,
+            vertical: false,
+            color: None,
+            scope: FrameScope::CoverOnly,
+        });
+        app.frame_ed.draft.graphics.push(FrameGraphic::Rect {
+            a: [38.0, 12.0],
+            b: [160.0, 26.0],
+            width: 0.35,
+            style: LineStyle::Dashed,
+            color: Some([20, 80, 160]),
+            fill: Some([240, 246, 255]),
+            scope: FrameScope::SchematicOnly,
+        });
+        app.frame_ed.draft.graphics.push(FrameGraphic::Circle {
+            c: [180.0, 19.0],
+            r: 5.0,
+            width: 0.3,
+            style: LineStyle::Solid,
+            color: Some([180, 30, 30]),
+            fill: None,
+            scope: FrameScope::All,
+        });
+
+        // Verify hit-testing, dragging/repositioning, duplication, and undo/redo on the graphical canvas model
+        app.frame_ed.cover_mode = false;
+        let hit_attr = app.frame_ed.hit_test([45.0, 18.0], 2.0);
+        assert_eq!(hit_attr, Some(FrameItemSel::Text(0)));
+        let base_before_move = app.frame_ed.draft.clone();
+        app.frame_ed.push_undo_state(base_before_move.clone());
+        app.frame_ed.move_item_from_base(FrameItemSel::Text(0), &base_before_move, 12.5, 4.0);
+        assert!((app.frame_ed.draft.texts[0].x - 54.5).abs() < 1e-3);
+        assert!((app.frame_ed.draft.texts[0].y - 22.0).abs() < 1e-3);
+        app.frame_ed.undo();
+        assert!((app.frame_ed.draft.texts[0].x - 42.0).abs() < 1e-3);
+        app.frame_ed.redo();
+        assert!((app.frame_ed.draft.texts[0].x - 54.5).abs() < 1e-3);
+
+        // 4. Import an ASCII DXF containing BLOCK + INSERT (scaled & rotated) + LINE + LWPOLYLINE (bulge) + CIRCLE + ARC + MTEXT
+        let sample_dxf = "\
+0\nSECTION\n2\nHEADER\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n0\nLAYER\n2\nBORDER\n62\n5\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n2\nLOGO_MARK\n10\n0.0\n20\n0.0\n\
+0\nLINE\n8\nBORDER\n10\n0.0\n20\n0.0\n11\n20.0\n21\n10.0\n\
+0\nCIRCLE\n8\nBORDER\n10\n10.0\n20\n5.0\n40\n4.0\n\
+0\nTEXT\n8\nBORDER\n10\n2.0\n20\n2.0\n40\n3.0\n1\nDXF_BLOCK_STAMP\n\
+0\nENDBLK\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nLWPOLYLINE\n8\nBORDER\n70\n1\n10\n0.0\n20\n0.0\n42\n0.25\n10\n100.0\n20\n0.0\n10\n100.0\n20\n50.0\n10\n0.0\n20\n50.0\n\
+0\nARC\n8\nBORDER\n10\n50.0\n20\n25.0\n40\n12.0\n50\n0.0\n51\n180.0\n\
+0\nMTEXT\n8\nBORDER\n10\n15.0\n20\n35.0\n40\n3.5\n1\n{\\fArial;CAD_REV_HEADER\\PISO_128}\n\
+0\nINSERT\n8\nBORDER\n2\nLOGO_MARK\n10\n60.0\n20\n10.0\n41\n1.5\n42\n1.5\n50\n0.0\n\
+0\nENDSEC\n0\nEOF\n";
+
+        app.frame_ed.dxf_fit_to_frame = false;
+        app.frame_ed.add_dxf_str("company_border.dxf", sample_dxf).expect("DXF should parse cleanly");
+        assert_eq!(app.frame_ed.draft.dxf_groups.len(), 1);
+        assert!(app.frame_ed.draft.dxf_groups[0].graphics.len() >= 4);
+        assert_eq!(app.frame_ed.draft.dxf_groups[0].texts.len(), 2);
+
+        // 5. Import real PNG and JPEG raster images onto the frame
+        let mut png_bytes: Vec<u8> = Vec::new();
+        {
+            let rgba = image::RgbaImage::from_fn(12, 8, |x, y| {
+                image::Rgba([(x * 20) as u8, (y * 30) as u8, 180, 255])
+            });
+            let mut cursor = std::io::Cursor::new(&mut png_bytes);
+            image::DynamicImage::ImageRgba8(rgba)
+                .write_to(&mut cursor, image::ImageFormat::Png)
+                .expect("encode PNG");
+        }
+        app.frame_ed.add_image_bytes("brand_logo.png", &png_bytes).expect("PNG frame import");
+        assert_eq!(app.frame_ed.draft.images.len(), 1);
+
+        // Minimal valid 1x1 baseline JPEG test to verify JPEG decoding (`features = ["png", "jpeg"]`)
+        let tiny_jpeg: &[u8] = &[
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
+            0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
+            0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0A, 0x07,
+            0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D, 0x0E, 0x12, 0x10, 0x0D,
+            0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0C, 0x0F,
+            0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+            0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14,
+            0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF,
+            0xD9,
+        ];
+        app.frame_ed.add_image_bytes("stamp.jpg", tiny_jpeg).expect("JPEG frame import");
+        assert_eq!(app.frame_ed.draft.images.len(), 2);
+
+        // Exercise all right-hand tabs + canvas rendering with selected DXF/Image/Text/Graphic items
+        for sel in [
+            Some(FrameItemSel::Text(0)),
+            Some(FrameItemSel::Graphic(0)),
+            Some(FrameItemSel::Image(0)),
+            Some(FrameItemSel::Dxf(0)),
+        ] {
+            app.frame_ed.sel = sel;
+            app.frame_ed.right_tab = FrameInspectorTab::Inspector;
+            run_step(&ctx, &mut app);
+        }
+        for tab in [FrameInspectorTab::Setup, FrameInspectorTab::CellsTable, FrameInspectorTab::ProjectAttrs] {
+            app.frame_ed.right_tab = tab;
+            app.frame_ed.tool = FrameTool::PlaceAttr;
+            run_step(&ctx, &mut app);
+        }
+
+        // 6. Save custom copy into library + project and assign specifically to Sheet 1 while keeping original Utility untouched!
+        let saved_custom = app.frame_ed.draft.clone();
+        app.lib.save_frame(saved_custom.clone());
+        app.project.library.save_frame(saved_custom.clone());
+        assert_eq!(app.resolve_frame_by_name("Utility").unwrap(), orig_utility);
+
+        let cover_id = app.project.sheets.iter().find(|s| s.doc_type == DocType::Cover).unwrap().id;
+        let s1_id = app.project.sheets.iter().find(|s| s.name == "1").unwrap().id;
+        app.project.sheets.iter_mut().find(|s| s.id == s1_id).unwrap().frame_name = Some("Customer_A3_Format".into());
+        app.project.sheets.iter_mut().find(|s| s.id == cover_id).unwrap().frame_name = Some("Customer_A3_Format".into());
+
+        // JSON round-trip preserves named frames, DXF groups, embedded images, graphics, and per-sheet assignment
+        let json = serde_json::to_string(&app.project).expect("serialize project");
+        let mut reloaded: crate::model::Project = serde_json::from_str(&json).expect("deserialize project");
+        reloaded.upgrade_frame();
+        assert_eq!(reloaded.sheet_frame(s1_id).name, "Customer_A3_Format");
+        assert_eq!(reloaded.sheet_frame(s1_id).dxf_groups.len(), 1);
+        assert_eq!(reloaded.sheet_frame(s1_id).images.len(), 2);
+
+        // 7. Export PDF and verify expanded attributes, DXF texts, scope filtering, and embedded `/Im` XObjects
+        let derived = crate::engine::compute(&reloaded);
+        let pdf_s1 = crate::render::export_pdf_sheets(&reloaded, &derived, &[s1_id]);
+        let pdf_s1_str = String::from_utf8_lossy(&pdf_s1);
+        assert!(pdf_s1_str.contains("SHEET-CODE:1 | PROJ:Demo Conveyor | CLIENT:DEMO MANUFACTURING LTD."));
+        assert!(!pdf_s1_str.contains("COVER-ONLY-BADGE:"));
+        assert!(pdf_s1_str.contains("DXF_BLOCK_STAMP"));
+        assert!(pdf_s1_str.contains("CAD_REV_HEADER"));
+        assert!(pdf_s1_str.contains("/Im0 Do"));
+
+        let pdf_cover = crate::render::export_pdf_sheets(&reloaded, &derived, &[cover_id]);
+        let pdf_cover_str = String::from_utf8_lossy(&pdf_cover);
+        assert!(pdf_cover_str.contains("COVER-ONLY-BADGE:2026-0417"));
+        assert!(!pdf_cover_str.contains("SHEET-CODE:"));
+
+        if let Ok(out_dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
+            let pdir = std::path::PathBuf::from(out_dir);
+            let _ = std::fs::create_dir_all(&pdir);
+            std::fs::write(pdir.join("frame_s1.pdf"), &pdf_s1).unwrap();
+            std::fs::write(pdir.join("frame_cover.pdf"), &pdf_cover).unwrap();
+        }
     }
 }
 

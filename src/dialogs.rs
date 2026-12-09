@@ -310,6 +310,9 @@ impl App {
             }
             Props::Sheet(id) => {
                 let def_paper = self.project.frame.paper;
+                let def_frame_name = self.project.frame.name.clone();
+                let avail_frames = self.available_frame_names();
+                let mut picked_new_frame: Option<String> = None;
                 if let Some(s) = self.project.sheets.iter_mut().find(|s| s.id == id) {
                     egui::Grid::new("sheetp").num_columns(2).show(ui, |ui| {
                         ui.label("Sheet number");
@@ -317,6 +320,26 @@ impl App {
                         ui.end_row();
                         ui.label("Title");
                         changed |= ui.text_edit_singleline(&mut s.title).changed();
+                        ui.end_row();
+                        ui.label("Plot frame");
+                        let fr_lbl = match s.frame_name.as_deref() {
+                            None => format!("{def_frame_name} (project default)"),
+                            Some(n) => n.to_string(),
+                        };
+                        egui::ComboBox::from_id_salt("sheetp_frame").selected_text(fr_lbl).show_ui(ui, |ui| {
+                            if ui.selectable_label(s.frame_name.is_none(), format!("{def_frame_name} (project default)")).clicked() {
+                                s.frame_name = None;
+                                changed = true;
+                            }
+                            for fname in &avail_frames {
+                                let is_sel = s.frame_name.as_deref() == Some(fname.as_str());
+                                if ui.selectable_label(is_sel, fname).clicked() {
+                                    s.frame_name = Some(fname.clone());
+                                    picked_new_frame = Some(fname.clone());
+                                    changed = true;
+                                }
+                            }
+                        });
                         ui.end_row();
                         ui.label("Format");
                         let fmt_lbl = match s.paper {
@@ -355,6 +378,17 @@ impl App {
                         changed |= ui.text_edit_singleline(&mut s.drawn_by).changed();
                         ui.end_row();
                     });
+                }
+                if let Some(fname) = picked_new_frame {
+                    if let Some(fdef) = self.resolve_frame_by_name(&fname) {
+                        if fdef.template == FrameTemplate::Utility {
+                            for (k, v) in utility_attributes() {
+                                self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+                            }
+                        }
+                        self.project.library.save_frame(fdef);
+                    }
+                    self.need_fit = true;
                 }
                 ui.separator();
                 ui.label(egui::RichText::new("On OK / Apply, devices drawn on this sheet with its old = and + take the new ones.").weak());

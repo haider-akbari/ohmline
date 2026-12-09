@@ -8,8 +8,9 @@ pub type Id = u64;
 
 // ───────────────────────────── Library ─────────────────────────────
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Align {
+    #[default]
     Left,
     Center,
     Right,
@@ -286,6 +287,9 @@ impl ComponentDef {
 pub struct Library {
     pub symbols: Vec<SymbolDef>,
     pub components: Vec<ComponentDef>,
+    /// Named plot-frame templates stored in the library (`Format ▸ Plot Frame...`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<FrameDef>,
 }
 
 impl Library {
@@ -334,6 +338,53 @@ impl Library {
             self.symbols.push(s);
             v
         }
+    }
+    /// Find a named plot frame in the library (case-insensitive fallback).
+    pub fn frame(&self, name: &str) -> Option<&FrameDef> {
+        self.frames
+            .iter()
+            .find(|f| f.name == name)
+            .or_else(|| self.frames.iter().find(|f| f.name.eq_ignore_ascii_case(name)))
+    }
+    /// Ensure built-in starter frames (`"Classic"` and `"Utility"`) are present when opening older `.ohmlib` files.
+    pub fn ensure_builtin_frames(&mut self) {
+        if self.frame("Classic").is_none() {
+            self.frames.insert(0, FrameDef::default());
+        }
+        if self.frame("Utility").is_none() {
+            self.frames.push(FrameDef::utility());
+        }
+    }
+    /// Save or update a named plot frame in the library.
+    pub fn save_frame(&mut self, mut f: FrameDef) {
+        if f.name.trim().is_empty() {
+            f.name = "Custom Frame".into();
+        }
+        if let Some(existing) = self.frames.iter_mut().find(|x| x.name == f.name) {
+            *existing = f;
+        } else {
+            self.frames.push(f);
+        }
+    }
+    /// Suggest a unique copy name (`"<base> (Copy)"`, `"<base> (Copy 2)"`, ...) not colliding with `extra_names`.
+    pub fn unique_frame_copy_name(&self, base: &str, extra_names: &[String]) -> String {
+        let root = base.trim();
+        let root = if root.is_empty() { "Frame" } else { root };
+        let taken = |cand: &str| {
+            self.frames.iter().any(|f| f.name.eq_ignore_ascii_case(cand))
+                || extra_names.iter().any(|n| n.eq_ignore_ascii_case(cand))
+        };
+        let first = format!("{root} (Copy)");
+        if !taken(&first) {
+            return first;
+        }
+        for idx in 2..1000 {
+            let cand = format!("{root} (Copy {idx})");
+            if !taken(&cand) {
+                return cand;
+            }
+        }
+        format!("{root} (Copy)")
     }
 }
 
@@ -520,6 +571,9 @@ pub struct Sheet {
     /// Optional per-sheet paper format override (G14; None inherits `project.frame.paper`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paper: Option<Paper>,
+    /// Optional per-sheet named plot frame override (None uses `project.frame`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_name: Option<String>,
     /// Optional sheet characteristic, e.g. Circuit diagram / Overview / Panel (P6/P7; G14).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub characteristic: String,
@@ -650,14 +704,266 @@ impl FrameTemplate {
     }
 }
 
+/// Which sheet types a custom frame element appears on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrameScope {
+    /// Drawn on both Schematic/Report sheets and Cover sheets.
+    #[default]
+    All,
+    /// Drawn only on Schematic and Report sheets.
+    SchematicOnly,
+    /// Drawn only on Cover sheets.
+    CoverOnly,
+}
+
+impl FrameScope {
+    pub const ALL: [FrameScope; 3] = [FrameScope::All, FrameScope::SchematicOnly, FrameScope::CoverOnly];
+    pub fn label(self) -> &'static str {
+        match self {
+            FrameScope::All => "All sheets",
+            FrameScope::SchematicOnly => "Schematic & Report sheets",
+            FrameScope::CoverOnly => "Cover sheets only",
+        }
+    }
+    pub fn matches(self, doc_type: DocType) -> bool {
+        match self {
+            FrameScope::All => true,
+            FrameScope::SchematicOnly => doc_type != DocType::Cover,
+            FrameScope::CoverOnly => doc_type == DocType::Cover,
+        }
+    }
+}
+
+/// Custom vector graphic primitive drawn on a plot frame (in absolute sheet millimetres).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum FrameGraphic {
+    Line {
+        a: [f32; 2],
+        b: [f32; 2],
+        #[serde(default = "default_frame_lw")]
+        width: f32,
+        #[serde(default = "default_solid_style")]
+        style: LineStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        #[serde(default)]
+        scope: FrameScope,
+    },
+    Rect {
+        a: [f32; 2],
+        b: [f32; 2],
+        #[serde(default = "default_frame_lw")]
+        width: f32,
+        #[serde(default = "default_solid_style")]
+        style: LineStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 3]>,
+        #[serde(default)]
+        scope: FrameScope,
+    },
+    Circle {
+        c: [f32; 2],
+        r: f32,
+        #[serde(default = "default_frame_lw")]
+        width: f32,
+        #[serde(default = "default_solid_style")]
+        style: LineStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 3]>,
+        #[serde(default)]
+        scope: FrameScope,
+    },
+    Poly {
+        pts: Vec<[f32; 2]>,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default = "default_frame_lw")]
+        width: f32,
+        #[serde(default = "default_solid_style")]
+        style: LineStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 3]>,
+        #[serde(default)]
+        scope: FrameScope,
+    },
+}
+
+fn default_frame_lw() -> f32 {
+    0.25
+}
+
+fn default_solid_style() -> LineStyle {
+    LineStyle::Solid
+}
+
+impl FrameGraphic {
+    pub fn scope(&self) -> FrameScope {
+        match self {
+            FrameGraphic::Line { scope, .. }
+            | FrameGraphic::Rect { scope, .. }
+            | FrameGraphic::Circle { scope, .. }
+            | FrameGraphic::Poly { scope, .. } => *scope,
+        }
+    }
+    pub fn set_scope(&mut self, new_scope: FrameScope) {
+        match self {
+            FrameGraphic::Line { scope, .. }
+            | FrameGraphic::Rect { scope, .. }
+            | FrameGraphic::Circle { scope, .. }
+            | FrameGraphic::Poly { scope, .. } => *scope = new_scope,
+        }
+    }
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            FrameGraphic::Line { a, b, .. } | FrameGraphic::Rect { a, b, .. } => {
+                a[0] += dx;
+                a[1] += dy;
+                b[0] += dx;
+                b[1] += dy;
+            }
+            FrameGraphic::Circle { c, .. } => {
+                c[0] += dx;
+                c[1] += dy;
+            }
+            FrameGraphic::Poly { pts, .. } => {
+                for p in pts {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
+            }
+        }
+    }
+    pub fn scale(&mut self, kx: f32, ky: f32) {
+        let ku = (kx + ky) * 0.5;
+        match self {
+            FrameGraphic::Line { a, b, width, .. } | FrameGraphic::Rect { a, b, width, .. } => {
+                a[0] *= kx;
+                a[1] *= ky;
+                b[0] *= kx;
+                b[1] *= ky;
+                *width *= ku;
+            }
+            FrameGraphic::Circle { c, r, width, .. } => {
+                c[0] *= kx;
+                c[1] *= ky;
+                *r *= ku;
+                *width *= ku;
+            }
+            FrameGraphic::Poly { pts, width, .. } => {
+                for p in pts {
+                    p[0] *= kx;
+                    p[1] *= ky;
+                }
+                *width *= ku;
+            }
+        }
+    }
+    pub fn bounds(&self) -> ([f32; 2], [f32; 2]) {
+        match self {
+            FrameGraphic::Line { a, b, .. } | FrameGraphic::Rect { a, b, .. } => {
+                ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])])
+            }
+            FrameGraphic::Circle { c, r, .. } => ([c[0] - r, c[1] - r], [c[0] + r, c[1] + r]),
+            FrameGraphic::Poly { pts, .. } => {
+                let mut lo = [f32::INFINITY, f32::INFINITY];
+                let mut hi = [f32::NEG_INFINITY, f32::NEG_INFINITY];
+                for p in pts {
+                    lo[0] = lo[0].min(p[0]);
+                    lo[1] = lo[1].min(p[1]);
+                    hi[0] = hi[0].max(p[0]);
+                    hi[1] = hi[1].max(p[1]);
+                }
+                if lo[0].is_finite() { (lo, hi) } else { ([0.0, 0.0], [0.0, 0.0]) }
+            }
+        }
+    }
+}
+
+/// Free text or placed `{...}` sheet/project attribute on a plot frame (in absolute sheet millimetres).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameText {
+    pub x: f32,
+    pub y: f32,
+    /// Literal text or placeholder expression such as `{sheet}`, `{title}`, `{page}/{pages}`, `{attr:Company}`.
+    pub text: String,
+    pub size: f32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    #[serde(default)]
+    pub scope: FrameScope,
+}
+
+/// Embedded raster image (PNG/JPEG logo, stamp, diagram) placed directly on a plot frame (in sheet millimetres).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameImage {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub name: String,
+    pub image: EmbeddedImage,
+    #[serde(default)]
+    pub scope: FrameScope,
+}
+
+/// Imported DXF vector group placed on a plot frame. Stored with local geometry in `[0..orig_w, 0..orig_h]`
+/// scaled into `[x..x+w, y..y+h]` so the entire imported CAD block/frame can be selected, dragged, and
+/// resized cleanly as one unit or exploded into individual `FrameGraphic`/`FrameText` items.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DxfGroup {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub scope: FrameScope,
+    #[serde(default)]
+    pub graphics: Vec<FrameGraphic>,
+    #[serde(default)]
+    pub texts: Vec<FrameText>,
+}
+
+impl DxfGroup {
+    pub fn natural_size(&self) -> [f32; 2] {
+        let mut hi = [0.1f32, 0.1f32];
+        for g in &self.graphics {
+            let (_, b) = g.bounds();
+            hi[0] = hi[0].max(b[0]);
+            hi[1] = hi[1].max(b[1]);
+        }
+        for t in &self.texts {
+            hi[0] = hi[0].max(t.x + t.size);
+            hi[1] = hi[1].max(t.y + t.size);
+        }
+        hi
+    }
+}
+
 /// The plot frame (sheet format): paper size, reference grid, a note strip on the left, the
-/// title block of ordinary sheets and the layout of the cover sheet.
+/// title block of ordinary sheets and the layout of the cover sheet, plus custom graphics,
+/// placed attributes/texts, embedded images, and imported DXF vector groups.
 ///
 /// The default follows the reference A3 drawing: the frame runs on the reference grid
 /// (columns 1..8, rows A..F in the 4.8 mm margin), a 16.2 mm strip on the left carries the
 /// legal note written upwards, and a 16 mm title block runs along the whole bottom edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameDef {
+    /// Human-readable frame name when stored in the library or project frames list.
+    #[serde(default = "FrameDef::default_name")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub paper: Paper,
     pub columns: u32,
     pub rows: u32,
@@ -669,6 +975,18 @@ pub struct FrameDef {
     /// Boxes of the cover sheet, in sheet millimetres (absolute positions).
     #[serde(default = "FrameDef::default_cover_cells")]
     pub cover_cells: Vec<FrameCell>,
+    /// Custom vector primitives drawn on the frame (sheet millimetres).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graphics: Vec<FrameGraphic>,
+    /// Free texts and standalone placed `{...}` attributes on the frame (sheet millimetres).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<FrameText>,
+    /// Embedded raster images (logos, stamps) placed on the frame (sheet millimetres).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<FrameImage>,
+    /// Imported DXF vector groups placed on the frame (sheet millimetres).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dxf_groups: Vec<DxfGroup>,
     /// Layout generation; older saved frames are brought up to the current layout.
     #[serde(default)]
     pub version: u32,
@@ -682,6 +1000,8 @@ pub const FRAME_VERSION: u32 = 2;
 impl Default for FrameDef {
     fn default() -> Self {
         FrameDef {
+            name: FrameDef::default_name(),
+            description: "IEC 8 × 6 zone plot frame (DINA3)".into(),
             paper: Paper::A3,
             columns: 8,
             rows: 6,
@@ -689,6 +1009,10 @@ impl Default for FrameDef {
             cells: FrameDef::default_cells(),
             strip_w: FrameDef::default_strip(),
             cover_cells: FrameDef::default_cover_cells(),
+            graphics: Vec::new(),
+            texts: Vec::new(),
+            images: Vec::new(),
+            dxf_groups: Vec::new(),
             version: FRAME_VERSION,
             template: FrameTemplate::Classic,
         }
@@ -706,6 +1030,10 @@ fn ccell(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, size: f32, ce
 }
 
 impl FrameDef {
+    pub fn default_name() -> String {
+        "Classic".into()
+    }
+
     pub fn default_strip() -> f32 {
         16.2
     }
@@ -791,6 +1119,8 @@ impl FrameDef {
     /// U14: the Utility frame (A3 base; `Project::sheet_frame` scales it to A1).
     pub fn utility() -> Self {
         FrameDef {
+            name: "Utility".into(),
+            description: "Utility drawing set (A1 16 × A–M, A3 10 × A–F, cover cards)".into(),
             paper: Paper::A1,
             columns: 16,
             rows: 12,
@@ -798,6 +1128,10 @@ impl FrameDef {
             cells: FrameDef::utility_cells(),
             strip_w: 10.0,
             cover_cells: FrameDef::utility_cover_cells(),
+            graphics: Vec::new(),
+            texts: Vec::new(),
+            images: Vec::new(),
+            dxf_groups: Vec::new(),
             version: FRAME_VERSION,
             template: FrameTemplate::Utility,
         }
@@ -1525,6 +1859,7 @@ impl Project {
             date: today(),
             drawn_by: "Engineer".into(),
             paper: None,
+            frame_name: None,
             characteristic: String::new(),
             report: None,
             report_page: 0,
@@ -1533,10 +1868,33 @@ impl Project {
         id
     }
 
-    /// Effective plot frame for `sheet_id`: applies per-sheet `paper` override if set (G14).
+    /// Resolve a named plot frame from embedded `project.library.frames` or built-ins.
+    pub fn named_frame(&self, name: &str) -> Option<FrameDef> {
+        if let Some(f) = self.library.frame(name) {
+            return Some(f.clone());
+        }
+        if self.frame.name.eq_ignore_ascii_case(name) {
+            return Some(self.frame.clone());
+        }
+        if name.eq_ignore_ascii_case("Classic") {
+            return Some(FrameDef::default());
+        }
+        if name.eq_ignore_ascii_case("Utility") {
+            return Some(FrameDef::utility());
+        }
+        None
+    }
+
+    /// Effective plot frame for `sheet_id`: resolves per-sheet `frame_name` (if set) and per-sheet `paper` override (G14).
     pub fn sheet_frame(&self, sheet_id: Id) -> FrameDef {
-        let mut f = self.frame.clone();
-        if let Some(p) = self.sheet(sheet_id).and_then(|s| s.paper) {
+        let sh = self.sheet(sheet_id);
+        let mut f = sh
+            .and_then(|s| s.frame_name.as_deref())
+            .filter(|n| !n.trim().is_empty())
+            .and_then(|n| self.named_frame(n))
+            .unwrap_or_else(|| self.frame.clone());
+        let base_size = f.size();
+        if let Some(p) = sh.and_then(|s| s.paper) {
             f.paper = p;
         }
         if f.template == FrameTemplate::Utility {
@@ -1563,6 +1921,33 @@ impl Project {
                     c.y *= kc;
                     c.h *= kc;
                     c.size *= kc;
+                }
+            }
+            // Scale custom graphics/texts/images/DXF groups when paper differs from the frame's authored paper
+            let new_size = f.size();
+            let gx = new_size[0] / base_size[0].max(1.0);
+            let gy = new_size[1] / base_size[1].max(1.0);
+            if (gx - 1.0).abs() > 0.01 || (gy - 1.0).abs() > 0.01 {
+                let gu = (gx + gy) * 0.5;
+                for g in &mut f.graphics {
+                    g.scale(gx, gy);
+                }
+                for t in &mut f.texts {
+                    t.x *= gx;
+                    t.y *= gy;
+                    t.size *= gu;
+                }
+                for im in &mut f.images {
+                    im.x *= gx;
+                    im.y *= gy;
+                    im.w *= gx;
+                    im.h *= gy;
+                }
+                for dg in &mut f.dxf_groups {
+                    dg.x *= gx;
+                    dg.y *= gy;
+                    dg.w *= gx;
+                    dg.h *= gy;
                 }
             }
         }
@@ -2853,12 +3238,20 @@ pub fn utility_attributes() -> Vec<(&'static str, &'static str)> {
 
 impl Project {
     /// Bring a project saved with an older frame layout up to the current one (keeping its
-    /// paper size, grid and attributes; missing attributes are added).
+    /// paper size, grid and attributes; missing attributes are added). Custom graphics,
+    /// placed texts, images, and DXF groups are always preserved.
     pub fn upgrade_frame(&mut self) {
-        if self.frame.version < FRAME_VERSION {
+        let has_custom = !self.frame.graphics.is_empty()
+            || !self.frame.texts.is_empty()
+            || !self.frame.images.is_empty()
+            || !self.frame.dxf_groups.is_empty();
+        if self.frame.version < FRAME_VERSION && !has_custom {
             let paper = self.frame.paper;
             let (c, r) = (self.frame.columns, self.frame.rows);
-            self.frame = FrameDef { paper, columns: c, rows: r, ..FrameDef::default() };
+            let name = self.frame.name.clone();
+            self.frame = FrameDef { name, paper, columns: c, rows: r, ..FrameDef::default() };
+        } else if self.frame.version < FRAME_VERSION {
+            self.frame.version = FRAME_VERSION;
         }
         for (k, v) in default_project_attributes() {
             self.attributes.entry(k).or_insert(v);

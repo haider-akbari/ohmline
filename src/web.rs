@@ -28,18 +28,22 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn ohm_pick_png() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
+    async fn ohm_pick_dxf() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
     async fn ohm_write_folder(files: String) -> Result<JsValue, JsValue>;
     fn ohm_download(name: &str, mime: &str, bytes: &[u8], show: bool);
     fn ohm_set_state(title: &str, dirty: bool);
     fn ohm_today_ms() -> f64;
 }
 
-/// Where a picked PNG goes.
+/// Where a picked PNG/JPEG goes.
 pub enum PngTarget {
     Sheet,
     ComponentPicture,
     /// U14: a frame logo ("Company" / "Client")
     Logo(String),
+    /// Plot Frame Editor: an embedded raster image placed directly on the plot frame.
+    FrameImage,
 }
 
 /// Results of finished requests, applied by `App::poll_web`.
@@ -57,6 +61,7 @@ pub enum Incoming {
     /// A project save was cancelled or failed.
     ProjectSaveAborted,
     Png { target: PngTarget, name: String, bytes: Vec<u8> },
+    FrameDxf { name: String, text: String },
     Info(String),
     Error(String),
 }
@@ -179,6 +184,13 @@ pub fn pick_png(target: PngTarget) {
             .map(|b| js_sys::Uint8Array::new(&b).to_vec())
             .unwrap_or_default();
         push(Incoming::Png { target, name: get_str(&v, "name"), bytes });
+    });
+}
+
+pub fn pick_dxf() {
+    run("Loading the DXF drawing", ohm_pick_dxf(), move |v| {
+        let Some(v) = v else { return };
+        push(Incoming::FrameDxf { name: get_str(&v, "name"), text: get_str(&v, "text") });
     });
 }
 

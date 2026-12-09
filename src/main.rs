@@ -5,6 +5,7 @@ mod app;
 mod devprops;
 mod dialog;
 mod dialogs;
+mod dxf;
 mod editor;
 mod framedit;
 mod panels;
