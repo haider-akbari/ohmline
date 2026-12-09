@@ -21,6 +21,8 @@ mod revision;
 mod revision_ui;
 mod seed;
 mod trees;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use eframe::egui;
 
@@ -50,6 +52,7 @@ fn load_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
@@ -83,4 +86,34 @@ fn main() -> eframe::Result {
             Ok(Box::new(app::App::new(&cc.egui_ctx, shot, open)))
         }),
     )
+}
+
+/// Web build: run in the `<canvas id="ohmline_canvas">` of `web/index.html`.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use wasm_bindgen::JsCast;
+    wasm_bindgen_futures::spawn_local(async {
+        let canvas = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("ohmline_canvas"))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .expect("canvas #ohmline_canvas missing");
+        let started = eframe::WebRunner::new()
+            .start(
+                canvas,
+                eframe::WebOptions::default(),
+                Box::new(|cc| {
+                    load_fonts(&cc.egui_ctx);
+                    web::start(&cc.egui_ctx);
+                    Ok(Box::new(app::App::new(&cc.egui_ctx, None, None)))
+                }),
+            )
+            .await;
+        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("loading")) {
+            match started {
+                Ok(()) => el.remove(),
+                Err(e) => el.set_inner_html(&format!("Ohmline could not start: {e:?}")),
+            }
+        }
+    });
 }

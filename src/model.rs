@@ -2471,10 +2471,13 @@ impl Project {
 
 pub fn today() -> String {
     // Civil date from the system clock (UTC), no external crates.
+    #[cfg(not(target_arch = "wasm32"))]
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0) as i64;
+    #[cfg(target_arch = "wasm32")]
+    let secs = crate::web::now_secs();
     let z = secs / 86400 + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
