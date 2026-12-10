@@ -713,6 +713,7 @@ impl App {
         }
         let mut pick = None;
         let mut edit_sym = None;
+        let mut place: Option<String> = None;
         for (folder, items) in groups {
             Self::lib_row(ui, w, 0.0, Some(true), true, &folder, "", false);
             for (n, d) in items {
@@ -721,8 +722,17 @@ impl App {
                 if r.clicked() {
                     pick = Some(n.clone());
                 }
+                // drag (or double-click) a symbol onto the sheet: a graphical symbol with connections
+                if r.drag_started() || r.double_clicked() {
+                    place = Some(n.clone());
+                }
+                let r = r.on_hover_text("Drag onto a schematic sheet to place this symbol on its own (graphical, with connection points)");
                 if !r.long_touched() {
                     r.context_menu(|ui| {
+                        if ui.button("Place on sheet").clicked() {
+                            place = Some(n.clone());
+                            ui.close();
+                        }
                         if ui.button("Edit symbol…").clicked() {
                             edit_sym = Some(n.clone());
                             ui.close();
@@ -737,6 +747,10 @@ impl App {
         }
         if let Some(n) = edit_sym {
             self.editor.open_symbol(&self.lib, Some(&n));
+        }
+        if let Some(n) = place {
+            self.lib_sel = Some(LibSel::Symbol(n.clone()));
+            self.start_place_symbol(&n);
         }
     }
 

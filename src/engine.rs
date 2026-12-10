@@ -754,6 +754,10 @@ fn run_checks(p: &Project, d: &mut Derived) {
     for (i, pp) in d.pins.iter().enumerate() {
         if !d.pin_connected[i] {
             let dev = &p.devices[&pp.device];
+            // a symbol placed only to illustrate need not be wired
+            if p.device_comp(dev).map(|c| c.is_symbolic()).unwrap_or(false) {
+                continue;
+            }
             if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
                 out.push(Check {
                     severity: Severity::Warning,
@@ -1790,5 +1794,46 @@ mod tests {
         if let Ok(out) = std::env::var("OHM_PDF_OUT") {
             std::fs::write(out, &pdf).unwrap();
         }
+    }
+
+    #[test]
+    fn builtin_symbols_have_pins_on_the_grid_and_unique_names() {
+        let syms = crate::seed::symbols();
+        assert!(syms.len() >= 80, "library has {} symbols", syms.len());
+        let mut names = std::collections::HashSet::new();
+        let mut off = vec![];
+        for s in &syms {
+            assert!(names.insert(s.name.clone()), "duplicate symbol {}", s.name);
+            assert!(!s.nodes.is_empty(), "{} has no connection point", s.name);
+            for n in &s.nodes {
+                for c in [n.x, n.y] {
+                    if (c / 4.0 - (c / 4.0).round()).abs() > 1e-4 { off.push(format!("{} node {} at {:?}", s.name, n.no, (n.x, n.y))); }
+                }
+            }
+        }
+        assert!(off.is_empty(), "off the 4 mm grid: {off:?}");
+    }
+
+    #[test]
+    fn symbol_only_device_is_placed_and_kept_out_of_the_bom() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let sym = lib.symbol("SOLENOID_VALVE").unwrap().clone();
+        let c = symbolic_component(&sym);
+        assert!(c.is_symbolic());
+        p.library.symbols.retain(|s| s.name != sym.name);
+        p.library.symbols.push(sym);
+        p.library.components.push(c.clone());
+        let before = crate::reports::bom(&p).rows.len();
+        let dev = p.create_device(&c.name, 1).unwrap();
+        let gid = p.device_gates(dev)[0].id;
+        let g = p.gates.get_mut(&gid).unwrap();
+        g.sheet = Some(p.sheets[2].id);
+        g.x = 300.0;
+        g.y = 100.0;
+        let d = compute(&p);
+        assert_eq!(d.pins.iter().filter(|pp| pp.gate == gid).count(), 2, "both connection points are pins");
+        assert_eq!(crate::reports::bom(&p).rows.len(), before, "not in the parts list");
+        assert!(!d.checks.iter().any(|c| c.text.contains("is not connected") && c.text.contains("-S")), "no unconnected-pin warnings for a bare symbol");
     }
 }

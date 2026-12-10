@@ -26,7 +26,7 @@ pub fn bom_rows_per_page(p: &Project) -> usize {
 pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
     let mut groups: BTreeMap<(String, String, String, u32), Vec<&Device>> = BTreeMap::new();
     for d in p.devices.values() {
-        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false) {
+        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
             groups.entry((d.loc.clone(), d.hla.clone(), d.component.clone(), d.comp_version)).or_default().push(d);
         }
     }
