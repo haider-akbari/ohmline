@@ -3205,6 +3205,39 @@ pub fn default_project_attributes() -> BTreeMap<String, String> {
     .collect()
 }
 
+/// Prefix of the components made for placing a bare symbol (Symbol tab drag & drop).
+pub const SYMBOLIC_PREFIX: &str = "SYM:";
+
+/// A component that is nothing but `sym`: one pin per connection point, no article.
+pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
+    let mut nodes: Vec<u32> = sym.nodes.iter().map(|n| n.no).collect();
+    nodes.sort();
+    ComponentDef {
+        name: format!("{SYMBOLIC_PREFIX}{}", sym.name),
+        version: 1,
+        status: VersionStatus::Current,
+        kind: CompKind::Device,
+        part_number: String::new(),
+        supplier: String::new(),
+        description: format!("{} (symbol only)", sym.description),
+        class_path: vec!["Symbols only".into()],
+        letter_code: "S".into(),
+        price: 0.0,
+        attributes: BTreeMap::new(),
+        pins: nodes.iter().map(|n| PinDef { no: *n, name: n.to_string() }).collect(),
+        gates: vec![GateDef { no: 1, symbol: sym.name.clone(), map: nodes.iter().map(|n| (*n, *n)).collect(), slaves: vec![] }],
+        image_path: String::new(),
+        picture: None,
+    }
+}
+
+impl ComponentDef {
+    /// Placed from the Symbol tab: a drawing aid, not a part (kept out of parts lists).
+    pub fn is_symbolic(&self) -> bool {
+        self.name.starts_with(SYMBOLIC_PREFIX)
+    }
+}
+
 /// Project attributes the Utility frame and cover sheet use (U14).
 pub fn utility_attributes() -> Vec<(&'static str, &'static str)> {
     vec![

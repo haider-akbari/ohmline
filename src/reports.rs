@@ -40,7 +40,7 @@ pub fn natural_key(s: &str) -> (String, u64, String) {
 pub fn bom(p: &Project) -> Table {
     let mut groups: BTreeMap<(String, u32), Vec<&Device>> = BTreeMap::new();
     for d in p.devices.values() {
-        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false) {
+        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
             groups.entry((d.component.clone(), d.comp_version)).or_default().push(d);
         }
     }

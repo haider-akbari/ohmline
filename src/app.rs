@@ -397,6 +397,10 @@ impl App {
             }
         };
         lib.ensure_builtin_frames();
+        let added = seed::add_missing_symbols(&mut lib);
+        if added > 0 {
+            messages.push(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
+        }
         let mut project = seed::demo_project(&lib);
         let mut path = None;
         if let Some(p) = open {
@@ -1477,6 +1481,21 @@ impl App {
         }
     }
 
+    /// Symbol tab drag & drop: place a symbol on its own, as a graphical device with
+    /// connection points but no article (kept out of the parts list; designation hidden).
+    pub(crate) fn start_place_symbol(&mut self, symbol: &str) {
+        let Some(sym) = self.lib.symbol(symbol).or_else(|| self.project.library.symbol(symbol)).cloned() else { return };
+        let comp = symbolic_component(&sym);
+        let name = comp.name.clone();
+        if self.project.library.symbol(&sym.name).is_none() {
+            self.project.library.symbols.push(sym);
+        }
+        if self.project.library.component(&name, 1).is_none() {
+            self.project.library.components.push(comp);
+        }
+        self.start_place_comp(&name, 1);
+    }
+
     pub(crate) fn start_place_comp(&mut self, name: &str, version: u32) {
         if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
             self.log("W - Open a schematic sheet first before placing components");
@@ -2082,6 +2101,10 @@ impl App {
                 Incoming::LibLoaded { name, text } => match serde_json::from_str::<Library>(&text) {
                     Ok(mut l) => {
                         l.ensure_builtin_frames();
+                        let added = seed::add_missing_symbols(&mut l);
+                        if added > 0 {
+                            self.log(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
+                        }
                         self.log(format!(
                             "I - Component database {name} linked from this PC: {} components, {} symbols",
                             l.components.len(),

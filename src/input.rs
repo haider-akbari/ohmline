@@ -1205,8 +1205,17 @@ impl App {
                         let g = self.project.settings.grid_mm;
                         let at = [snap(mm[0], g), snap(mm[1], g)];
                         self.checkpoint();
-                        if self.project.import_component(&self.lib, &name, version) {
+                        let symbolic = name.starts_with(SYMBOLIC_PREFIX);
+                        if symbolic || self.project.import_component(&self.lib, &name, version) {
                             if let Some(dev) = self.project.create_device(&name, version) {
+                                if symbolic {
+                                    // a bare symbol shows no designation until ticked in Device Properties
+                                    if let Some(d) = self.project.devices.get_mut(&dev) {
+                                        d.hide_name = true;
+                                        d.hide_hla = true;
+                                        d.hide_loc = true;
+                                    }
+                                }
                                 // a new device takes the assignment/location of the field or sheet it lands in (when use_sheet_area is on, G20)
                                 let (hla, loc) = if self.project.settings.use_sheet_area {
                                     self.project.area_at(self.cur_sheet, at)
@@ -1722,7 +1731,12 @@ impl App {
                 clip.line_segment([s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)], Stroke::new(1.0, c32(BLUE)));
             }
             Tool::PlaceComp { name, version, rot } => {
-                let sym = self.lib.component(name, *version).and_then(|c| c.gates.first()).and_then(|gd| self.lib.symbol(&gd.symbol));
+                let sym = self
+                    .lib
+                    .component(name, *version)
+                    .and_then(|c| c.gates.first())
+                    .and_then(|gd| self.lib.symbol(&gd.symbol))
+                    .or_else(|| self.project.library.component(name, *version).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
                     render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
                 }
