@@ -401,6 +401,10 @@ impl App {
         if added > 0 {
             messages.push(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
         }
+        let added = seed::add_missing_components(&mut lib);
+        if added > 0 {
+            messages.push(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
+        }
         let mut project = seed::demo_project(&lib);
         let mut path = None;
         if let Some(p) = open {
@@ -2104,6 +2108,10 @@ impl App {
                         let added = seed::add_missing_symbols(&mut l);
                         if added > 0 {
                             self.log(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
+                        }
+                        let added = seed::add_missing_components(&mut l);
+                        if added > 0 {
+                            self.log(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
                         }
                         self.log(format!(
                             "I - Component database {name} linked from this PC: {} components, {} symbols",
