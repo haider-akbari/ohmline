@@ -399,6 +399,8 @@ pub fn table(p: &Project, d: &Derived, kind: ReportKind) -> Table {
         ReportKind::Terminals => terminals(p, d),
         ReportKind::Connections => wires(p, d),
         ReportKind::Changes => changes(p),
+        ReportKind::Cables => crate::wiring::cable_table(p),
+        ReportKind::WireList => crate::wiring::wire_list_table(p, d),
     }
 }
 

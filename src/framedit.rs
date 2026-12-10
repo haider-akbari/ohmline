@@ -801,6 +801,36 @@ impl App {
         }
     }
 
+    /// Import Frames…: plot frames from a frames file (`.ohmframes`, a list of frames) or from
+    /// another library; each goes into the linked library, replacing one of the same name.
+    pub(crate) fn pick_frames_file(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::pick_frames();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("Ohmline frames or library", &["ohmframes", "ohmlib", "json"]).pick_file() else { return };
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("frames").to_string();
+            match std::fs::read_to_string(&path) {
+                Ok(text) => self.import_frames_text(&name, &text),
+                Err(e) => self.log(format!("E - {name}: {e}")),
+            }
+        }
+    }
+
+    pub(crate) fn import_frames_text(&mut self, name: &str, text: &str) {
+        match frames_from_text(text) {
+            Ok(frames) => {
+                let names: Vec<String> = frames.iter().map(|f| f.name.clone()).collect();
+                for f in frames {
+                    self.lib.save_frame(f);
+                }
+                self.save_library();
+                self.log(format!("I - {} plot frame(s) imported from {name} into the library: {}", names.len(), names.join(", ")));
+            }
+            Err(e) => self.log(format!("E - {name}: {e}")),
+        }
+    }
+
     pub(crate) fn pick_frame_dxf(&mut self) {
         #[cfg(target_arch = "wasm32")]
         crate::web::pick_dxf();
@@ -891,6 +921,7 @@ impl App {
         let mut act_assign_sheet = false;
         let mut act_pick_img = false;
         let mut act_pick_dxf = false;
+        let mut act_import_frames = false;
         let mut logo_pick: Option<&'static str> = None;
         let mut logo_clear: Option<&'static str> = None;
 
@@ -923,6 +954,9 @@ impl App {
                         let src = self.frame_ed.draft.name.clone();
                         let suggested = self.lib.unique_frame_copy_name(&src, &frame_names);
                         self.frame_ed.copy_prompt = Some((src, suggested));
+                    }
+                    if ui.button("Import Frames…").on_hover_text("Bring plot frames from a frames file (.ohmframes) or another library into this library").clicked() {
+                        act_import_frames = true;
                     }
                     if ui
                         .button("Save to Library")
@@ -1279,6 +1313,9 @@ impl App {
         }
         if act_pick_dxf {
             self.pick_frame_dxf();
+        }
+        if act_import_frames {
+            self.pick_frames_file();
         }
         if let Some(k) = logo_pick {
             self.pick_logo(k);
@@ -2856,4 +2893,17 @@ impl App {
             jumpers: self.project.settings.terminal_plan_jumpers,
         });
     }
+}
+
+/// Plot frames in a text file: a list of frames, one frame, or a library (its frames).
+pub(crate) fn frames_from_text(text: &str) -> Result<Vec<FrameDef>, String> {
+    if let Ok(v) = serde_json::from_str::<Vec<FrameDef>>(text) {
+        return Ok(v);
+    }
+    if let Ok(l) = serde_json::from_str::<Library>(text) {
+        if !l.frames.is_empty() {
+            return Ok(l.frames);
+        }
+    }
+    serde_json::from_str::<FrameDef>(text).map(|f| vec![f]).map_err(|e| format!("no plot frames found ({e})"))
 }

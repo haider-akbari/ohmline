@@ -22,6 +22,7 @@ mod listpages;
 mod macros;
 mod options_ui;
 mod plc_ui;
+mod wiring;
 mod revision;
 mod revision_ui;
 mod seed;

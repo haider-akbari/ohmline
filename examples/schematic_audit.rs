@@ -12,6 +12,7 @@
 #[path = "../src/reports.rs"] mod reports;
 #[path = "../src/revision.rs"] mod revision;
 #[path = "../src/seed.rs"] mod seed;
+#[path = "../src/wiring.rs"] mod wiring;
 #[path = "schematic_audit/quicktour.rs"] mod quicktour;
 #[path = "schematic_audit/closure.rs"] mod closure;
 

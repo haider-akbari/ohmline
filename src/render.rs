@@ -62,6 +62,9 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     let (lo, hi) = (f.frame_lo(), f.frame_hi());
     let size = f.size();
     let (nc, nr) = (cb.len() - 1, rb.len() - 1);
+    // a company frame brings its own border, zone marks and notes (imported graphics)
+    let own = f.border.is_none();
+    if own {
     // the frame runs on the grid; column numbers and row letters sit in the margin outside
     pen.rect(lo, hi, 0.35, FRAME_INK, None);
     for i in 0..nc {
@@ -85,11 +88,12 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
         pen.text([lo[0] / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
         pen.text([(hi[0] + size[0]) / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
     }
+    }
     // note strip on the left: the legal note written upwards
     let sx = f.area_lo()[0];
     // the Utility cover sheet has its own left panel instead of the note strip (U14)
     let strip = !(f.template == FrameTemplate::Utility && sheet.doc_type == DocType::Cover);
-    if strip && sx > lo[0] + 0.5 {
+    if own && strip && sx > lo[0] + 0.5 {
         let ty = if sheet.doc_type == DocType::Cover { hi[1] } else { f.title_y() };
         let note_bottom = ty - 12.5;
         pen.line([sx, lo[1]], [sx, ty], 0.3, FRAME_INK);

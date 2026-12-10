@@ -866,6 +866,8 @@ fn run_checks(p: &Project, d: &mut Derived) {
             }
         }
     }
+    // cables and panel wiring (G41, G42)
+    out.extend(crate::wiring::checks(p, d));
     out.sort_by(|a, b| a.severity.cmp(&b.severity));
     d.checks = out;
 }

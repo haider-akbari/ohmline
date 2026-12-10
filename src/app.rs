@@ -2347,6 +2347,7 @@ impl App {
                     }
                 },
                 Incoming::SheetDxf { name, text } => self.place_dxf(&name, &text),
+                Incoming::Frames { name, text } => self.import_frames_text(&name, &text),
                 Incoming::FrameDxf { name, text } => {
                     if let Err(e) = self.frame_ed.add_dxf_str(&name, &text) {
                         self.frame_ed.status = e.clone();
@@ -3047,6 +3048,30 @@ mod tests {
                 crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet]),
             );
         }
+    }
+    #[test]
+    fn company_frame_with_own_border_and_zones_imports_and_resolves_zones() {
+        use crate::model::{FrameDef, Paper};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let f = FrameDef { name: "Company A3".into(), paper: Paper::A3, columns: 10, rows: 6, title_h: 0.0, strip_w: 0.0, cells: vec![], border: Some([5.0, 5.0, 415.0, 281.0]), zone_x: (0..=10).map(|i| 42.0 * i as f32).collect(), zone_y: (0..=6).map(|i| 5.0 + 46.0 * i as f32).collect(), ..FrameDef::default() };
+        assert_eq!(f.frame_lo(), [5.0, 5.0]);
+        assert_eq!(f.frame_hi(), [415.0, 281.0]);
+        assert_eq!((f.column_of(41.0), f.column_of(43.0)), (1, 2));
+        assert_eq!(f.col_bounds().len(), 11);
+        // a list of frames, a single frame and a library all import
+        let text = serde_json::to_string(&vec![f.clone()]).unwrap();
+        app.import_frames_text("company.ohmframes", &text);
+        assert_eq!(app.lib.frame("Company A3"), Some(&f));
+        assert_eq!(crate::framedit::frames_from_text(&serde_json::to_string(&f).unwrap()).unwrap().len(), 1);
+        assert!(crate::framedit::frames_from_text("{}").is_err());
+        // a project on it still exports
+        app.project.library.frames.push(f.clone());
+        app.project.frame = f;
+        app.project.touch();
+        app.refresh();
+        let s = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        assert!(!crate::render::export_pdf_sheets(&app.project, &app.derived, &[s]).is_empty());
     }
 }
 

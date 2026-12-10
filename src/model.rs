@@ -637,10 +637,14 @@ pub enum ReportKind {
     Connections,
     /// Modification list (revision management)
     Changes,
+    /// G41: cables with their cores and where each core lands
+    Cables,
+    /// G42: panel wire list with duct route and cut length
+    WireList,
 }
 
 impl ReportKind {
-    pub const ALL: [ReportKind; 6] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes];
+    pub const ALL: [ReportKind; 8] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes, ReportKind::Cables, ReportKind::WireList];
     pub fn title(self) -> &'static str {
         match self {
             ReportKind::Contents => "Table Of Contents",
@@ -649,6 +653,8 @@ impl ReportKind {
             ReportKind::Terminals => "Terminal List",
             ReportKind::Connections => "Connection List",
             ReportKind::Changes => "Modification List",
+            ReportKind::Cables => "Cable List",
+            ReportKind::WireList => "Panel Wire List",
         }
     }
     /// Sheet-name prefix used for generated pages.
@@ -660,6 +666,8 @@ impl ReportKind {
             ReportKind::Terminals => "TP",
             ReportKind::Connections => "CL",
             ReportKind::Changes => "ML",
+            ReportKind::Cables => "CBL",
+            ReportKind::WireList => "WL",
         }
     }
 }
@@ -1100,6 +1108,16 @@ pub struct FrameDef {
     /// U14: Classic or Utility layout.
     #[serde(default)]
     pub template: FrameTemplate,
+    /// Company frame drawn by its own graphics (imported DXF): the drawing area
+    /// `[x0, y0, x1, y1]`. Set, the built-in border, zone marks and note strip are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<[f32; 4]>,
+    /// Zone column / row boundaries of a company frame (mm, left to right / top to bottom);
+    /// empty = the drawing area divided evenly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zone_x: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zone_y: Vec<f32>,
 }
 
 pub const FRAME_VERSION: u32 = 2;
@@ -1122,6 +1140,9 @@ impl Default for FrameDef {
             dxf_groups: Vec::new(),
             version: FRAME_VERSION,
             template: FrameTemplate::Classic,
+            border: None,
+            zone_x: vec![],
+            zone_y: vec![],
         }
     }
 }
@@ -1241,6 +1262,9 @@ impl FrameDef {
             dxf_groups: Vec::new(),
             version: FRAME_VERSION,
             template: FrameTemplate::Utility,
+            border: None,
+            zone_x: vec![],
+            zone_y: vec![],
         }
     }
 
@@ -1357,9 +1381,15 @@ impl FrameDef {
     }
     /// The frame (it runs on the reference grid; grid labels sit in the margin outside).
     pub fn frame_lo(&self) -> [f32; 2] {
-        [4.8, 4.8]
+        match self.border {
+            Some(b) => [b[0], b[1]],
+            None => [4.8, 4.8],
+        }
     }
     pub fn frame_hi(&self) -> [f32; 2] {
+        if let Some(b) = self.border {
+            return [b[2], b[3]];
+        }
         let s = self.size();
         [s[0] - 4.8, s[1] - 4.8]
     }
@@ -1383,6 +1413,12 @@ impl FrameDef {
     }
     pub fn col_bounds(&self) -> Vec<f32> {
         let n = self.columns.clamp(1, 40) as usize;
+        if self.zone_x.len() >= 2 {
+            return self.zone_x.clone();
+        }
+        if let Some(z) = self.border {
+            return (0..=n).map(|i| z[0] + (z[2] - z[0]) * i as f32 / n as f32).collect();
+        }
         if self.paper == Paper::A3 && n == 8 {
             return crate::geom::COL_BOUNDS.to_vec();
         }
@@ -1391,6 +1427,12 @@ impl FrameDef {
     }
     pub fn row_bounds(&self) -> Vec<f32> {
         let n = self.rows.clamp(1, 26) as usize;
+        if self.zone_y.len() >= 2 {
+            return self.zone_y.clone();
+        }
+        if let Some(z) = self.border {
+            return (0..=n).map(|i| z[1] + (z[3] - z[1]) * i as f32 / n as f32).collect();
+        }
         if self.paper == Paper::A3 && n == 6 {
             return crate::geom::ROW_BOUNDS.to_vec();
         }
@@ -1454,6 +1496,109 @@ pub struct Device {
     /// G38: PLC channel data per component pin: address (e.g. `%Q0.5`) and comment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<u32, PlcChannel>,
+}
+
+/// A device pin (G41 core ends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PinRef {
+    pub device: Id,
+    pub pin: u32,
+}
+
+/// One conductor of a cable. `shield` marks the screen (its ends go to earth / shield clamps).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Core {
+    pub label: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PinRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<PinRef>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shield: bool,
+}
+
+/// G41: a cable (`-W1`) with its cores. The same record feeds the cable table, the connector
+/// (per device) view, the pin view in Device Properties and the cable list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cable {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub hla: String,
+    #[serde(default)]
+    pub loc: String,
+    /// Cable type, e.g. `4G1.5`, `7G1.5`, `2x0.75 C` (C = screened).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub length_m: f32,
+    pub cores: Vec<Core>,
+}
+
+/// A DIN rail on a mounting plate (coordinates in mm from the plate's top-left corner).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rail {
+    pub id: Id,
+    pub x: f32,
+    pub y: f32,
+    pub len: f32,
+    /// Rail profile, e.g. `TS35`; devices fit when their "Mounting" attribute matches.
+    pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DuctUse {
+    #[default]
+    Any,
+    /// Only main-circuit wires (section ≥ 2.5 mm²)
+    Power,
+    /// Only control wires (section < 2.5 mm²)
+    Control,
+}
+
+/// A wiring duct (straight, horizontal or vertical), `w` × `depth` mm cross-section.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Duct {
+    pub id: Id,
+    pub name: String,
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub w: f32,
+    pub depth: f32,
+    /// Fill limit as a share of the cross-section (0.5 = 50 %).
+    pub fill: f32,
+    #[serde(default)]
+    pub usage: DuctUse,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub device: Id,
+    pub rail: Id,
+    /// Left edge along the rail (mm from the rail start).
+    pub pos: f32,
+}
+
+/// G42: the mounting plate of one location (`+CAB`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plate {
+    pub loc: String,
+    pub w: f32,
+    pub h: f32,
+    pub rails: Vec<Rail>,
+    pub ducts: Vec<Duct>,
+    pub placed: Vec<Placement>,
+    /// Extra length added at each wire end for stripping and dressing (mm).
+    #[serde(default = "default_end_allowance")]
+    pub end_allowance: f32,
+}
+
+fn default_end_allowance() -> f32 {
+    100.0
 }
 
 /// Input/output kind of a PLC symbol (`PLC_DI4` → `DI`).
@@ -1599,6 +1744,12 @@ pub struct Project {
     /// `lang_code -> translated_string` (QT pp. 24–27, 51–52; G45).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub translations: BTreeMap<String, BTreeMap<String, String>>,
+    /// Cables with numbered cores assigned to device pins (G41).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cables: BTreeMap<Id, Cable>,
+    /// Mounting plates with rails, ducts and device placements, one per location (G42).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plates: Vec<Plate>,
     /// Project options (G39), with the parked contents of inactive ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<ProjectOption>,
@@ -1631,6 +1782,8 @@ impl Project {
             images: BTreeMap::new(),
             translations: BTreeMap::new(),
             options: vec![],
+            cables: BTreeMap::new(),
+            plates: vec![],
             next_id: 1,
             rev: 1,
         }

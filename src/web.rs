@@ -30,6 +30,8 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn ohm_pick_dxf() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
+    async fn ohm_pick_frames() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
     async fn ohm_write_folder(files: String) -> Result<JsValue, JsValue>;
     fn ohm_download(name: &str, mime: &str, bytes: &[u8], show: bool);
     fn ohm_print_pdf(bytes: &[u8]);
@@ -49,6 +51,8 @@ pub enum PngTarget {
 
 /// Results of finished requests, applied by `App::poll_web`.
 pub enum Incoming {
+    /// A frames file picked for Import Frames.
+    Frames { name: String, text: String },
     /// The linked library file was read.
     LibLoaded { name: String, text: String },
     /// A library is remembered but the browser wants a click to allow access again.
@@ -200,6 +204,13 @@ pub fn pick_dxf() {
 /// Print PDF bytes through the browser print dialog (G47).
 pub fn print_pdf(bytes: &[u8]) {
     ohm_print_pdf(bytes);
+}
+
+pub fn pick_frames() {
+    run("Loading the frames", ohm_pick_frames(), move |v| {
+        let Some(v) = v else { return };
+        push(Incoming::Frames { name: get_str(&v, "name"), text: get_str(&v, "text") });
+    });
 }
 
 pub fn pick_sheet_dxf() {
