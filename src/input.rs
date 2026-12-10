@@ -12,30 +12,14 @@ use eframe::egui::{self, vec2, Key, Rect, Stroke};
 /// (keys, command, how Ohmline handles it). Order and keys follow the reference defaults.
 pub(crate) const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("C", "Insert connection (wire)", "yes"),
-    (
-        "Space",
-        "Corner – route the next bend the other way",
-        "yes (while drawing a connection)",
-    ),
-    (
-        "Backspace",
-        "Back – remove the last connection point",
-        "yes (while drawing a connection)",
-    ),
+    ("Space", "Corner – route the next bend the other way", "yes (while drawing a connection)"),
+    ("Backspace", "Back – remove the last connection point", "yes (while drawing a connection)"),
     ("D", "Place last symbol again", "yes"),
-    (
-        "R",
-        "Rotate",
-        "yes (selected symbol or symbol being placed)",
-    ),
+    ("R", "Rotate", "yes (selected symbol or symbol being placed)"),
     ("X", "Mirror on X-axis", "yes"),
     ("Y", "Mirror on Y-axis", "yes"),
     ("Ctrl+T", "Rotation / mirroring…", "yes"),
-    (
-        "Ctrl+M",
-        "Move (symbol follows the cursor, click to drop)",
-        "yes",
-    ),
+    ("Ctrl+M", "Move (symbol follows the cursor, click to drop)", "yes"),
     ("W", "Snap move mode on/off", "yes"),
     ("T", "Text", "yes"),
     ("O", "Fit to window", "yes"),
@@ -61,21 +45,13 @@ pub(crate) const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Ctrl+A", "Select all (symbols on this sheet)", "yes"),
     ("Ctrl+C / Ctrl+Insert", "Copy", "yes (symbols)"),
     ("Ctrl+X / Shift+Delete", "Cut", "yes (symbols)"),
-    (
-        "Ctrl+V / Shift+Insert",
-        "Paste (follows the cursor)",
-        "yes (symbols)",
-    ),
+    ("Ctrl+V / Shift+Insert", "Paste (follows the cursor)", "yes (symbols)"),
     ("Ctrl+D", "Duplicate", "yes"),
     ("Delete", "Delete", "yes"),
     ("Esc", "Abort", "yes"),
     ("Page Up / Page Down", "Previous / next sheet", "yes"),
     ("Home / End", "First / last sheet", "yes"),
-    (
-        "Arrow keys",
-        "Move the cursor by one grid",
-        "moves the selected symbol by one grid",
-    ),
+    ("Arrow keys", "Move the cursor by one grid", "moves the selected symbol by one grid"),
     ("? / F1", "Help contents", "shows this list"),
     ("Shift+C", "Bus connection", "not yet"),
     ("B", "Curve connection", "not yet"),
@@ -96,16 +72,7 @@ impl App {
         // after a copy or cut, put a note in the system clipboard too: the window system only
         // reports Ctrl+V when the clipboard holds text
         if std::mem::take(&mut self.clip_sys) {
-            let names: Vec<String> = self
-                .clipboard
-                .iter()
-                .filter_map(|c| {
-                    self.project
-                        .devices
-                        .get(&c.dev_key)
-                        .map(|d| self.project.designation(d))
-                })
-                .collect();
+            let names: Vec<String> = self.clipboard.iter().filter_map(|c| self.project.devices.get(&c.dev_key).map(|d| self.project.designation(d))).collect();
             ctx.copy_text(format!("Ohmline symbols: {}", names.join(", ")));
         }
         // U7: only a focused text field takes the keys. A button, check box or combo box that
@@ -217,10 +184,7 @@ impl App {
             self.tool = Tool::Text;
         } else if k(Key::W) {
             self.snap_move = !self.snap_move;
-            self.log(format!(
-                "I - Snap move mode {}",
-                if self.snap_move { "on" } else { "off" }
-            ));
+            self.log(format!("I - Snap move mode {}", if self.snap_move { "on" } else { "off" }));
         } else if k(Key::Delete) && has_sheet {
             self.delete_selected();
         }
@@ -324,9 +288,7 @@ impl App {
     /// R / X / Y: act on the symbol being placed, else on the selected symbol.
     pub(crate) fn orient(&mut self, f: fn(u8) -> u8) {
         match &mut self.tool {
-            Tool::PlaceComp { rot, .. }
-            | Tool::PlaceGate { rot, .. }
-            | Tool::PlaceTerminal { rot, .. } => *rot = f(*rot),
+            Tool::PlaceComp { rot, .. } | Tool::PlaceGate { rot, .. } | Tool::PlaceTerminal { rot, .. } => *rot = f(*rot),
             Tool::Paste { items } => {
                 for it in items.iter_mut() {
                     let p = xform([it.dx, it.dy], f(0), [0.0, 0.0]);
@@ -370,17 +332,8 @@ impl App {
 
     pub(crate) fn highlight_selected_signal(&mut self) {
         self.hi_net = match self.sel {
-            Some(Sel::Wire(w)) => self
-                .derived
-                .wirenet_of_wire
-                .get(&w)
-                .map(|k| self.derived.wirenets[*k].potential),
-            Some(Sel::Gate(g)) => self
-                .derived
-                .pins
-                .iter()
-                .position(|pp| pp.gate == g)
-                .map(|i| self.derived.pot_of_pin[i]),
+            Some(Sel::Wire(w)) => self.derived.wirenet_of_wire.get(&w).map(|k| self.derived.wirenets[*k].potential),
+            Some(Sel::Gate(g)) => self.derived.pins.iter().position(|pp| pp.gate == g).map(|i| self.derived.pot_of_pin[i]),
             _ => None,
         };
         if let Some(k) = self.hi_net {
@@ -393,45 +346,15 @@ impl App {
         if self.cur_sheet == 0 {
             return;
         }
-        let mut gates: Vec<Id> = self
-            .project
-            .gates
-            .values()
-            .filter(|g| g.sheet == Some(self.cur_sheet))
-            .map(|g| g.id)
-            .collect();
+        let mut gates: Vec<Id> = self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
         gates.sort();
-        let mut wires: Vec<Id> = self
-            .project
-            .wires
-            .values()
-            .filter(|w| w.sheet == self.cur_sheet)
-            .map(|w| w.id)
-            .collect();
+        let mut wires: Vec<Id> = self.project.wires.values().filter(|w| w.sheet == self.cur_sheet).map(|w| w.id).collect();
         wires.sort();
-        let mut texts: Vec<Id> = self
-            .project
-            .texts
-            .values()
-            .filter(|t| t.sheet == self.cur_sheet)
-            .map(|t| t.id)
-            .collect();
+        let mut texts: Vec<Id> = self.project.texts.values().filter(|t| t.sheet == self.cur_sheet).map(|t| t.id).collect();
         texts.sort();
-        let mut fields: Vec<Id> = self
-            .project
-            .fields
-            .values()
-            .filter(|f| f.sheet == self.cur_sheet)
-            .map(|f| f.id)
-            .collect();
+        let mut fields: Vec<Id> = self.project.fields.values().filter(|f| f.sheet == self.cur_sheet).map(|f| f.id).collect();
         fields.sort();
-        let mut images: Vec<Id> = self
-            .project
-            .images
-            .values()
-            .filter(|im| im.sheet == self.cur_sheet)
-            .map(|im| im.id)
-            .collect();
+        let mut images: Vec<Id> = self.project.images.values().filter(|im| im.sheet == self.cur_sheet).map(|im| im.id).collect();
         images.sort();
 
         self.clear_selection();
@@ -501,19 +424,8 @@ impl App {
         if let Some(Sel::Gate(g)) = self.sel {
             v.push(g);
         }
-        v.extend(
-            self.extra_sel
-                .iter()
-                .copied()
-                .filter(|g| Some(Sel::Gate(*g)) != self.sel),
-        );
-        v.retain(|g| {
-            self.project
-                .gates
-                .get(g)
-                .map(|x| x.sheet == Some(self.cur_sheet))
-                .unwrap_or(false)
-        });
+        v.extend(self.extra_sel.iter().copied().filter(|g| Some(Sel::Gate(*g)) != self.sel));
+        v.retain(|g| self.project.gates.get(g).map(|x| x.sheet == Some(self.cur_sheet)).unwrap_or(false));
         v
     }
 
@@ -522,19 +434,8 @@ impl App {
         if let Some(Sel::Wire(w)) = self.sel {
             v.push(w);
         }
-        v.extend(
-            self.extra_wires
-                .iter()
-                .copied()
-                .filter(|w| Some(Sel::Wire(*w)) != self.sel),
-        );
-        v.retain(|w| {
-            self.project
-                .wires
-                .get(w)
-                .map(|x| x.sheet == self.cur_sheet)
-                .unwrap_or(false)
-        });
+        v.extend(self.extra_wires.iter().copied().filter(|w| Some(Sel::Wire(*w)) != self.sel));
+        v.retain(|w| self.project.wires.get(w).map(|x| x.sheet == self.cur_sheet).unwrap_or(false));
         v
     }
 
@@ -543,19 +444,8 @@ impl App {
         if let Some(Sel::Text(t)) = self.sel {
             v.push(t);
         }
-        v.extend(
-            self.extra_texts
-                .iter()
-                .copied()
-                .filter(|t| Some(Sel::Text(*t)) != self.sel),
-        );
-        v.retain(|t| {
-            self.project
-                .texts
-                .get(t)
-                .map(|x| x.sheet == self.cur_sheet)
-                .unwrap_or(false)
-        });
+        v.extend(self.extra_texts.iter().copied().filter(|t| Some(Sel::Text(*t)) != self.sel));
+        v.retain(|t| self.project.texts.get(t).map(|x| x.sheet == self.cur_sheet).unwrap_or(false));
         v
     }
 
@@ -564,19 +454,8 @@ impl App {
         if let Some(Sel::Field(f)) = self.sel {
             v.push(f);
         }
-        v.extend(
-            self.extra_fields
-                .iter()
-                .copied()
-                .filter(|f| Some(Sel::Field(*f)) != self.sel),
-        );
-        v.retain(|f| {
-            self.project
-                .fields
-                .get(f)
-                .map(|x| x.sheet == self.cur_sheet)
-                .unwrap_or(false)
-        });
+        v.extend(self.extra_fields.iter().copied().filter(|f| Some(Sel::Field(*f)) != self.sel));
+        v.retain(|f| self.project.fields.get(f).map(|x| x.sheet == self.cur_sheet).unwrap_or(false));
         v
     }
 
@@ -585,19 +464,8 @@ impl App {
         if let Some(Sel::Image(i)) = self.sel {
             v.push(i);
         }
-        v.extend(
-            self.extra_images
-                .iter()
-                .copied()
-                .filter(|i| Some(Sel::Image(*i)) != self.sel),
-        );
-        v.retain(|i| {
-            self.project
-                .images
-                .get(i)
-                .map(|x| x.sheet == self.cur_sheet)
-                .unwrap_or(false)
-        });
+        v.extend(self.extra_images.iter().copied().filter(|i| Some(Sel::Image(*i)) != self.sel));
+        v.retain(|i| self.project.images.get(i).map(|x| x.sheet == self.cur_sheet).unwrap_or(false));
         v
     }
 
@@ -626,41 +494,21 @@ impl App {
     }
 
     pub(crate) fn selection_anchor(&self) -> Option<[f32; 2]> {
-        if let Some(g) = self
-            .selected_gates()
-            .first()
-            .and_then(|id| self.project.gates.get(id))
-        {
+        if let Some(g) = self.selected_gates().first().and_then(|id| self.project.gates.get(id)) {
             return Some([g.x, g.y]);
         }
-        if let Some(w) = self
-            .selected_wires()
-            .first()
-            .and_then(|id| self.project.wires.get(id))
-        {
+        if let Some(w) = self.selected_wires().first().and_then(|id| self.project.wires.get(id)) {
             if let Some(n) = self.project.nodes.get(&w.a) {
                 return Some([n.x, n.y]);
             }
         }
-        if let Some(t) = self
-            .selected_texts()
-            .first()
-            .and_then(|id| self.project.texts.get(id))
-        {
+        if let Some(t) = self.selected_texts().first().and_then(|id| self.project.texts.get(id)) {
             return Some([t.x, t.y]);
         }
-        if let Some(f) = self
-            .selected_fields()
-            .first()
-            .and_then(|id| self.project.fields.get(id))
-        {
+        if let Some(f) = self.selected_fields().first().and_then(|id| self.project.fields.get(id)) {
             return Some(f.lo);
         }
-        if let Some(im) = self
-            .selected_images()
-            .first()
-            .and_then(|id| self.project.images.get(id))
-        {
+        if let Some(im) = self.selected_images().first().and_then(|id| self.project.images.get(id)) {
             return Some([im.x, im.y]);
         }
         None
@@ -671,13 +519,7 @@ impl App {
         self.derived.pins.iter().any(|pp| {
             pp.sheet == self.cur_sheet
                 && dist2(pp.pos, p) < 0.01
-                && self
-                    .project
-                    .devices
-                    .get(&pp.device)
-                    .and_then(|d| self.project.device_comp(d))
-                    .map(|c| c.kind == CompKind::SignalRef)
-                    .unwrap_or(false)
+                && self.project.devices.get(&pp.device).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)
         })
     }
 
@@ -694,16 +536,8 @@ impl App {
                 return Some(*k);
             }
         }
-        for w in self
-            .project
-            .wires
-            .values()
-            .filter(|w| w.sheet == self.cur_sheet)
-        {
-            let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b))
-            else {
-                continue;
-            };
+        for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
+            let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
             if point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05) {
                 return d.pot_of_node.get(&w.a).copied();
             }
@@ -732,17 +566,9 @@ impl App {
         };
         let sel = self.selected_gates();
         let gates: Vec<GateInst> = if sel.is_empty() {
-            self.project
-                .gates
-                .values()
-                .filter(|g| g.sheet == Some(self.cur_sheet))
-                .cloned()
-                .collect()
+            self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)).cloned().collect()
         } else {
-            sel.iter()
-                .filter_map(|g| self.project.gates.get(g))
-                .cloned()
-                .collect()
+            sel.iter().filter_map(|g| self.project.gates.get(g)).cloned().collect()
         };
         for g in &gates {
             if let Some((a, b)) = self.gate_bbox(g) {
@@ -751,12 +577,7 @@ impl App {
             }
         }
         if sel.is_empty() {
-            for n in self
-                .project
-                .nodes
-                .values()
-                .filter(|n| n.sheet == self.cur_sheet)
-            {
+            for n in self.project.nodes.values().filter(|n| n.sheet == self.cur_sheet) {
                 add([n.x, n.y]);
             }
         }
@@ -779,9 +600,7 @@ impl App {
         let mut items = vec![];
         for gid in ids {
             let g = &self.project.gates[&gid];
-            let Some(d) = self.project.devices.get(&g.device) else {
-                continue;
-            };
+            let Some(d) = self.project.devices.get(&g.device) else { continue };
             items.push(ClipItem {
                 dev_key: d.id,
                 comp: d.component.clone(),
@@ -819,28 +638,19 @@ impl App {
                 hi = [hi[0].max(fh[0]), hi[1].max(fh[1])];
             }
         }
-        let wires = self
-            .project
-            .wires_for_copy(self.cur_sheet, &gate_ids, lo, hi);
+        let wires = self.project.wires_for_copy(self.cur_sheet, &gate_ids, lo, hi);
         self.clip_wire_ids = wires.clone();
         self.clip_wires = wires
             .iter()
             .filter_map(|w| self.project.wires.get(w))
             .filter_map(|w| {
                 let (a, b) = (self.project.nodes.get(&w.a)?, self.project.nodes.get(&w.b)?);
-                Some(crate::app::ClipWire {
-                    a: [a.x - g0.x, a.y - g0.y],
-                    b: [b.x - g0.x, b.y - g0.y],
-                    color: w.color.clone(),
-                    section: w.section.clone(),
-                })
+                Some(crate::app::ClipWire { a: [a.x - g0.x, a.y - g0.y], b: [b.x - g0.x, b.y - g0.y], color: w.color.clone(), section: w.section.clone() })
             })
             .collect();
         self.clip_sys = true;
         let nw = self.clip_wires.len();
-        self.log(format!(
-            "I - {n} symbols and {nw} connection segments copied (Ctrl+V pastes)"
-        ));
+        self.log(format!("I - {n} symbols and {nw} connection segments copied (Ctrl+V pastes)"));
         true
     }
 
@@ -879,9 +689,7 @@ impl App {
             self.log("I - Nothing to paste");
             return;
         }
-        self.tool = Tool::Paste {
-            items: self.clipboard.clone(),
-        };
+        self.tool = Tool::Paste { items: self.clipboard.clone() };
         self.paste_wires = self.clip_wires.clone();
         self.paste_macro = None;
     }
@@ -895,13 +703,7 @@ impl App {
         for it in items {
             // a cut symbol still off the sheet: put the same symbol back
             if let Some(cg) = it.cut_gate {
-                if let Some(g) = self
-                    .project
-                    .gates
-                    .get(&cg)
-                    .filter(|g| g.sheet.is_none())
-                    .cloned()
-                {
+                if let Some(g) = self.project.gates.get(&cg).filter(|g| g.sheet.is_none()).cloned() {
                     let gm = self.project.gates.get_mut(&cg).unwrap();
                     gm.sheet = Some(self.cur_sheet);
                     gm.x = at[0] + it.dx;
@@ -922,37 +724,22 @@ impl App {
             let dev = match map.get(&it.dev_key) {
                 Some(d) => *d,
                 None => {
-                    if self
-                        .project
-                        .library
-                        .component(&it.comp, it.version)
-                        .is_none()
-                    {
-                        self.project
-                            .import_component(&self.lib, &it.comp, it.version);
+                    if self.project.library.component(&it.comp, it.version).is_none() {
+                        self.project.import_component(&self.lib, &it.comp, it.version);
                     }
-                    let Some(d) = self.project.create_device(&it.comp, it.version) else {
-                        continue;
-                    };
+                    let Some(d) = self.project.create_device(&it.comp, it.version) else { continue };
                     if let Some(dv) = self.project.devices.get_mut(&d) {
                         dv.function = it.function.clone();
                     }
                     // pasted devices take the assignment/location of where they land
-                    let (hla, loc) = self
-                        .project
-                        .area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
+                    let (hla, loc) = self.project.area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
                     self.project.init_area(d, &hla, &loc);
                     map.insert(it.dev_key, d);
                     names.push(self.project.designation(&self.project.devices[&d]));
                     d
                 }
             };
-            let gid = self
-                .project
-                .gates
-                .values()
-                .find(|g| g.device == dev && g.gate_no == it.gate_no)
-                .map(|g| g.id);
+            let gid = self.project.gates.values().find(|g| g.device == dev && g.gate_no == it.gate_no).map(|g| g.id);
             if let Some(gid) = gid {
                 let g = self.project.gates.get_mut(&gid).unwrap();
                 g.sheet = Some(self.cur_sheet);
@@ -965,20 +752,10 @@ impl App {
         }
         // the copied connections, re-drawn between the pasted symbols (G30)
         let from_macro = self.paste_macro.take();
-        let wires = if self.paste_wires.is_empty() && from_macro.is_none() {
-            self.clip_wires.clone()
-        } else {
-            std::mem::take(&mut self.paste_wires)
-        };
+        let wires = if self.paste_wires.is_empty() && from_macro.is_none() { self.clip_wires.clone() } else { std::mem::take(&mut self.paste_wires) };
         let nwires = wires.len();
         for cw in wires {
-            let ids = self.project.add_wire_path(
-                self.cur_sheet,
-                &[
-                    [at[0] + cw.a[0], at[1] + cw.a[1]],
-                    [at[0] + cw.b[0], at[1] + cw.b[1]],
-                ],
-            );
+            let ids = self.project.add_wire_path(self.cur_sheet, &[[at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]]]);
             for id in ids {
                 if let Some(w) = self.project.wires.get_mut(&id) {
                     w.color = cw.color.clone();
@@ -991,40 +768,23 @@ impl App {
             return;
         }
         self.sel = first.map(Sel::Gate);
-        self.extra_sel = placed
-            .iter()
-            .copied()
-            .filter(|g| Some(*g) != first)
-            .collect();
+        self.extra_sel = placed.iter().copied().filter(|g| Some(*g) != first).collect();
         match from_macro {
-            Some(m) => self.log(format!(
-                "I - Macro {m} inserted: {} with {nwires} connection segment(s)",
-                names.join(", ")
-            )),
-            None => self.log(format!(
-                "I - Pasted {} with {nwires} connection segment(s)",
-                names.join(", ")
-            )),
+            Some(m) => self.log(format!("I - Macro {m} inserted: {} with {nwires} connection segment(s)", names.join(", "))),
+            None => self.log(format!("I - Pasted {} with {nwires} connection segment(s)", names.join(", "))),
         }
     }
 
     // ───────────── moving ─────────────
 
     pub(crate) fn begin_move(&mut self, start_mm: [f32; 2], follow: bool) {
-        let Some(orig) = self.selection_anchor() else {
-            return;
-        };
+        let Some(orig) = self.selection_anchor() else { return };
         let gates = self.selected_gates();
         let wires = self.selected_wires();
         let texts = self.selected_texts();
         let fields = self.selected_fields();
         let images = self.selected_images();
-        if gates.is_empty()
-            && wires.is_empty()
-            && texts.is_empty()
-            && fields.is_empty()
-            && images.is_empty()
-        {
+        if gates.is_empty() && wires.is_empty() && texts.is_empty() && fields.is_empty() && images.is_empty() {
             return;
         }
         self.drag = Some(Drag {
@@ -1056,16 +816,7 @@ impl App {
         let (dx, dy) = (nx - d.orig[0], ny - d.orig[1]);
         // rebuild from the pre-move state so re-routing never accumulates
         let mut p = d.before.clone();
-        if !p.move_selection_with_images(
-            sheet,
-            &d.gates,
-            &d.wires,
-            &d.texts,
-            &d.fields,
-            &d.images,
-            [dx, dy],
-            gsz,
-        ) {
+        if !p.move_selection_with_images(sheet, &d.gates, &d.wires, &d.texts, &d.fields, &d.images, [dx, dy], gsz) {
             return;
         }
         d.last = [nx, ny];
@@ -1119,9 +870,7 @@ impl App {
         }
         // drag-and-drop from the Devices / Component tree: releasing over the sheet places
         if self.dnd {
-            let (released, pos) = resp
-                .ctx
-                .input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
+            let (released, pos) = resp.ctx.input(|i| (i.pointer.primary_released(), i.pointer.latest_pos()));
             if released {
                 self.dnd = false;
                 if !resp.clicked() && synth.is_none() {
@@ -1154,10 +903,7 @@ impl App {
         match self.tool.clone() {
             Tool::Select => {
                 if resp.drag_started_by(egui::PointerButton::Primary) {
-                    let origin = resp
-                        .ctx
-                        .input(|i| i.pointer.press_origin())
-                        .map(|p| self.to_mm(rect, p));
+                    let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
                     if let Some(o) = origin {
                         let multi = self.has_multi_selection();
                         let h = self.hit(o);
@@ -1166,14 +912,7 @@ impl App {
                             self.begin_move(o, false);
                         } else if let Some(nid) = self.hit_node(o) {
                             let n = &self.project.nodes[&nid];
-                            self.wdrag = Some(WireDrag {
-                                grab: WireGrab::Node(nid),
-                                start_mm: o,
-                                orig: [n.x, n.y],
-                                last: [0.0, 0.0],
-                                before: self.project.clone(),
-                                moved: false,
-                            });
+                            self.wdrag = Some(WireDrag { grab: WireGrab::Node(nid), start_mm: o, orig: [n.x, n.y], last: [0.0, 0.0], before: self.project.clone(), moved: false });
                         } else {
                             match h {
                                 Some(Sel::Gate(gid)) => {
@@ -1185,14 +924,8 @@ impl App {
                                     // the text alone moves, the symbol stays (G2)
                                     self.clear_selection();
                                     self.sel = Some(Sel::Label(gid, slot));
-                                    let orig = self
-                                        .project
-                                        .gates
-                                        .get(&gid)
-                                        .and_then(|g| g.text_moves.get(&slot).copied())
-                                        .unwrap_or([0.0, 0.0]);
-                                    self.label_drag =
-                                        Some((gid, slot, o, orig, self.project.clone()));
+                                    let orig = self.project.gates.get(&gid).and_then(|g| g.text_moves.get(&slot).copied()).unwrap_or([0.0, 0.0]);
+                                    self.label_drag = Some((gid, slot, o, orig, self.project.clone()));
                                 }
                                 Some(Sel::Wire(wid)) => {
                                     // U8: older drawings may still hold a straight run as several pieces
@@ -1206,14 +939,7 @@ impl App {
                                     };
                                     self.clear_selection();
                                     self.sel = Some(Sel::Wire(wid));
-                                    self.wdrag = Some(WireDrag {
-                                        grab: WireGrab::Segment(wid),
-                                        start_mm: o,
-                                        orig: o,
-                                        last: [0.0, 0.0],
-                                        before: self.project.clone(),
-                                        moved: false,
-                                    });
+                                    self.wdrag = Some(WireDrag { grab: WireGrab::Segment(wid), start_mm: o, orig: o, last: [0.0, 0.0], before: self.project.clone(), moved: false });
                                 }
                                 Some(Sel::Text(tid)) => {
                                     self.clear_selection();
@@ -1237,14 +963,9 @@ impl App {
                 }
                 if resp.dragged_by(egui::PointerButton::Primary) {
                     if let Some(cur) = press_mm {
-                        if let Some((gid, slot, start, orig)) =
-                            self.label_drag.as_ref().map(|l| (l.0, l.1, l.2, l.3))
-                        {
+                        if let Some((gid, slot, start, orig)) = self.label_drag.as_ref().map(|l| (l.0, l.1, l.2, l.3)) {
                             let g = self.project.settings.grid_mm / 8.0;
-                            let off = [
-                                snap(orig[0] + cur[0] - start[0], g),
-                                snap(orig[1] + cur[1] - start[1], g),
-                            ];
+                            let off = [snap(orig[0] + cur[0] - start[0], g), snap(orig[1] + cur[1] - start[1], g)];
                             if let Some(gi) = self.project.gates.get_mut(&gid) {
                                 if off == [0.0, 0.0] {
                                     gi.text_moves.remove(&slot);
@@ -1306,9 +1027,7 @@ impl App {
                                 Some(Sel::Gate(g)) => {
                                     if self.sel == Some(Sel::Gate(g)) {
                                         self.sel = self.extra_sel.pop().map(Sel::Gate);
-                                    } else if let Some(i) =
-                                        self.extra_sel.iter().position(|x| *x == g)
-                                    {
+                                    } else if let Some(i) = self.extra_sel.iter().position(|x| *x == g) {
                                         self.extra_sel.remove(i);
                                     } else if self.sel.is_some() {
                                         self.extra_sel.push(g);
@@ -1319,9 +1038,7 @@ impl App {
                                 Some(Sel::Wire(w)) => {
                                     if self.sel == Some(Sel::Wire(w)) {
                                         self.sel = self.extra_wires.pop().map(Sel::Wire);
-                                    } else if let Some(i) =
-                                        self.extra_wires.iter().position(|x| *x == w)
-                                    {
+                                    } else if let Some(i) = self.extra_wires.iter().position(|x| *x == w) {
                                         self.extra_wires.remove(i);
                                     } else if self.sel.is_some() {
                                         self.extra_wires.push(w);
@@ -1332,9 +1049,7 @@ impl App {
                                 Some(Sel::Text(t)) => {
                                     if self.sel == Some(Sel::Text(t)) {
                                         self.sel = self.extra_texts.pop().map(Sel::Text);
-                                    } else if let Some(i) =
-                                        self.extra_texts.iter().position(|x| *x == t)
-                                    {
+                                    } else if let Some(i) = self.extra_texts.iter().position(|x| *x == t) {
                                         self.extra_texts.remove(i);
                                     } else if self.sel.is_some() {
                                         self.extra_texts.push(t);
@@ -1345,9 +1060,7 @@ impl App {
                                 Some(Sel::Field(f)) => {
                                     if self.sel == Some(Sel::Field(f)) {
                                         self.sel = self.extra_fields.pop().map(Sel::Field);
-                                    } else if let Some(i) =
-                                        self.extra_fields.iter().position(|x| *x == f)
-                                    {
+                                    } else if let Some(i) = self.extra_fields.iter().position(|x| *x == f) {
                                         self.extra_fields.remove(i);
                                     } else if self.sel.is_some() {
                                         self.extra_fields.push(f);
@@ -1358,9 +1071,7 @@ impl App {
                                 Some(Sel::Image(im_id)) => {
                                     if self.sel == Some(Sel::Image(im_id)) {
                                         self.sel = self.extra_images.pop().map(Sel::Image);
-                                    } else if let Some(i) =
-                                        self.extra_images.iter().position(|x| *x == im_id)
-                                    {
+                                    } else if let Some(i) = self.extra_images.iter().position(|x| *x == im_id) {
                                         self.extra_images.remove(i);
                                     } else if self.sel.is_some() {
                                         self.extra_images.push(im_id);
@@ -1384,11 +1095,7 @@ impl App {
                         // Device Properties; free texts, fields and images open their editors.
                         if matches!(
                             self.sel,
-                            Some(Sel::Gate(_))
-                                | Some(Sel::Label(..))
-                                | Some(Sel::Text(_))
-                                | Some(Sel::Field(_))
-                                | Some(Sel::Image(_))
+                            Some(Sel::Gate(_)) | Some(Sel::Label(..)) | Some(Sel::Text(_)) | Some(Sel::Field(_)) | Some(Sel::Image(_))
                         ) {
                             self.open_props_for_sel();
                         }
@@ -1412,37 +1119,20 @@ impl App {
                 let mut finish = false;
                 if clicked {
                     if let Some(mm) = press_mm {
-                        let sp = if synth.is_some() {
-                            mm
-                        } else {
-                            self.snap_point(mm)
-                        };
+                        let sp = if synth.is_some() { mm } else { self.snap_point(mm) };
                         if let Some(last) = pts.last().copied() {
-                            let free = self.project.settings.wire_free_angle
-                                ^ resp.ctx.input(|i| i.modifiers.shift);
+                            let free = self.project.settings.wire_free_angle ^ resp.ctx.input(|i| i.modifiers.shift);
                             let mut legs = vec![last];
-                            if !free
-                                && (last[0] - sp[0]).abs() > 0.01
-                                && (last[1] - sp[1]).abs() > 0.01
-                            {
-                                legs.push(if self.wire_vfirst {
-                                    [last[0], sp[1]]
-                                } else {
-                                    [sp[0], last[1]]
-                                });
+                            if !free && (last[0] - sp[0]).abs() > 0.01 && (last[1] - sp[1]).abs() > 0.01 {
+                                legs.push(if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] });
                             }
                             legs.push(sp);
                             // a connection may not run through a symbol (G3)
                             let sheet = self.cur_sheet;
-                            let hit = legs
-                                .windows(2)
-                                .find_map(|l| self.project.symbol_in_way(sheet, l[0], l[1]));
+                            let hit = legs.windows(2).find_map(|l| self.project.symbol_in_way(sheet, l[0], l[1]));
                             if let Some(h) = hit {
-                                self.status_note =
-                                    Some(format!("*** COLLISION *** ({:.0},{:.0})", h[0], h[1]));
-                                self.log(
-                                    "W - No or invalid way to connect to digitized connect node !",
-                                );
+                                self.status_note = Some(format!("*** COLLISION *** ({:.0},{:.0})", h[0], h[1]));
+                                self.log("W - No or invalid way to connect to digitized connect node !");
                             } else {
                                 self.status_note = None;
                                 pts.extend(legs[1..legs.len() - 1].iter().copied());
@@ -1462,16 +1152,12 @@ impl App {
                     finish = true;
                 }
                 // the original refuses a connection whose two ends are already on one net (unless allow_net_loops is set, G20)
-                let same_net =
-                    finish && !self.project.settings.allow_net_loops && pts.len() >= 2 && {
-                        let (a, b) = (self.net_at(pts[0]), self.net_at(*pts.last().unwrap()));
-                        // U12: a signal reference may be wired in parallel with another one of its
-                        // signal (they share the net through the name, not through a wire)
-                        a.is_some()
-                            && a == b
-                            && !self.signal_ref_pin_at(pts[0])
-                            && !self.signal_ref_pin_at(*pts.last().unwrap())
-                    };
+                let same_net = finish && !self.project.settings.allow_net_loops && pts.len() >= 2 && {
+                    let (a, b) = (self.net_at(pts[0]), self.net_at(*pts.last().unwrap()));
+                    // U12: a signal reference may be wired in parallel with another one of its
+                    // signal (they share the net through the name, not through a wire)
+                    a.is_some() && a == b && !self.signal_ref_pin_at(pts[0]) && !self.signal_ref_pin_at(*pts.last().unwrap())
+                };
                 if same_net {
                     self.log("W - No connection possible to the same net!");
                     pts.clear();
@@ -1494,14 +1180,7 @@ impl App {
                     let net = pts.first().and_then(|p0| self.net_at(*p0));
                     self.net_boxes = match net {
                         Some(k) => {
-                            let mut v: Vec<Id> = self
-                                .derived
-                                .pins
-                                .iter()
-                                .enumerate()
-                                .filter(|(i, _)| self.derived.pot_of_pin.get(*i) == Some(&k))
-                                .map(|(_, pp)| pp.gate)
-                                .collect();
+                            let mut v: Vec<Id> = self.derived.pins.iter().enumerate().filter(|(i, _)| self.derived.pot_of_pin.get(*i) == Some(&k)).map(|(_, pp)| pp.gate).collect();
                             v.sort();
                             v.dedup();
                             v
@@ -1549,9 +1228,7 @@ impl App {
                                     (String::new(), String::new())
                                 };
                                 self.project.init_area(dev, &hla, &loc);
-                                if let Some(gid) =
-                                    self.project.device_gates(dev).first().map(|g| g.id)
-                                {
+                                if let Some(gid) = self.project.device_gates(dev).first().map(|g| g.id) {
                                     let gi = self.project.gates.get_mut(&gid).unwrap();
                                     gi.sheet = Some(self.cur_sheet);
                                     gi.x = at[0];
@@ -1560,19 +1237,9 @@ impl App {
                                     self.sel = Some(Sel::Gate(gid));
                                     self.extra_sel.clear();
                                 }
-                                let msg = format!(
-                                    "I - Placed {} ({})",
-                                    self.project.designation(&self.project.devices[&dev]),
-                                    name
-                                );
+                                let msg = format!("I - Placed {} ({})", self.project.designation(&self.project.devices[&dev]), name);
                                 self.project.touch();
-                                let gates: Vec<Id> = self
-                                    .project
-                                    .device_gates(dev)
-                                    .iter()
-                                    .filter(|g| g.sheet.is_some())
-                                    .map(|g| g.id)
-                                    .collect();
+                                let gates: Vec<Id> = self.project.device_gates(dev).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
                                 if self.settle_symbols(&gates, "Placing") {
                                     self.log(msg);
                                     // one device per drop, then Ready (G1)
@@ -1598,17 +1265,8 @@ impl App {
                         // first symbol of a device without assignment/location: it takes the field's or sheet's
                         if self.project.settings.use_sheet_area {
                             if let Some(dev) = self.project.gates.get(&gate).map(|x| x.device) {
-                                let first = self
-                                    .project
-                                    .device_gates(dev)
-                                    .iter()
-                                    .all(|x| x.sheet.is_none());
-                                let blank = self
-                                    .project
-                                    .devices
-                                    .get(&dev)
-                                    .map(|d| d.hla.is_empty() && d.loc.is_empty())
-                                    .unwrap_or(false);
+                                let first = self.project.device_gates(dev).iter().all(|x| x.sheet.is_none());
+                                let blank = self.project.devices.get(&dev).map(|d| d.hla.is_empty() && d.loc.is_empty()).unwrap_or(false);
                                 if first && blank {
                                     let (hla, loc) = self.project.area_at(self.cur_sheet, at);
                                     self.project.assign_area(dev, &hla, &loc);
@@ -1634,32 +1292,12 @@ impl App {
                             return;
                         }
                         // a terminal: carry on with the next terminal number of the same strip
-                        let next = self
-                            .project
-                            .gates
-                            .get(&gate)
-                            .and_then(|g| self.project.devices.get(&g.device))
-                            .and_then(|d| {
-                                let c = self.project.device_comp(d)?;
-                                (c.kind == CompKind::Terminal).then(|| {
-                                    (
-                                        d.name.clone(),
-                                        d.hla.clone(),
-                                        d.loc.clone(),
-                                        c.name.clone(),
-                                        c.version,
-                                    )
-                                })
-                            });
+                        let next = self.project.gates.get(&gate).and_then(|g| self.project.devices.get(&g.device)).and_then(|d| {
+                            let c = self.project.device_comp(d)?;
+                            (c.kind == CompKind::Terminal).then(|| (d.name.clone(), d.hla.clone(), d.loc.clone(), c.name.clone(), c.version))
+                        });
                         if let Some((strip, hla, loc, comp, version)) = next {
-                            self.tool = Tool::PlaceTerminal {
-                                strip,
-                                hla,
-                                loc,
-                                comp,
-                                version,
-                                rot,
-                            };
+                            self.tool = Tool::PlaceTerminal { strip, hla, loc, comp, version, rot };
                         }
                     }
                 }
@@ -1667,14 +1305,7 @@ impl App {
                     self.tool = Tool::Select;
                 }
             }
-            Tool::PlaceTerminal {
-                strip,
-                hla,
-                loc,
-                comp,
-                version,
-                rot,
-            } => {
+            Tool::PlaceTerminal { strip, hla, loc, comp, version, rot } => {
                 if clicked {
                     if let Some(mm) = press_mm {
                         let g = self.project.settings.grid_mm;
@@ -1682,12 +1313,8 @@ impl App {
                         if self.project.library.component(&comp, version).is_none() {
                             self.project.import_component(&self.lib, &comp, version);
                         }
-                        if let Some(dev) = self
-                            .project
-                            .add_terminal(&comp, version, &strip, &hla, &loc)
-                        {
-                            if let Some(gid) = self.project.device_gates(dev).first().map(|g| g.id)
-                            {
+                        if let Some(dev) = self.project.add_terminal(&comp, version, &strip, &hla, &loc) {
+                            if let Some(gid) = self.project.device_gates(dev).first().map(|g| g.id) {
                                 let gi = self.project.gates.get_mut(&gid).unwrap();
                                 gi.sheet = Some(self.cur_sheet);
                                 gi.x = snap(mm[0], g);
@@ -1697,20 +1324,9 @@ impl App {
                                 self.extra_sel.clear();
                             }
                             let d = &self.project.devices[&dev];
-                            let msg = format!(
-                                "I - Placed terminal {}{}{}",
-                                self.project.designation(d),
-                                self.project.settings.sep_pin,
-                                d.pin_names.values().next().cloned().unwrap_or_default()
-                            );
+                            let msg = format!("I - Placed terminal {}{}{}", self.project.designation(d), self.project.settings.sep_pin, d.pin_names.values().next().cloned().unwrap_or_default());
                             self.project.touch();
-                            let gates: Vec<Id> = self
-                                .project
-                                .device_gates(dev)
-                                .iter()
-                                .filter(|g| g.sheet.is_some())
-                                .map(|g| g.id)
-                                .collect();
+                            let gates: Vec<Id> = self.project.device_gates(dev).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
                             if self.settle_symbols(&gates, "Placing the terminal") {
                                 self.log(msg);
                             } else {
@@ -1729,17 +1345,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(
-                            id,
-                            FreeText {
-                                id,
-                                sheet: self.cur_sheet,
-                                x: snap(mm[0], g / 2.0),
-                                y: snap(mm[1], g / 2.0),
-                                h: self.text_h,
-                                text: "Text".into(),
-                            },
-                        );
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into() });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));
@@ -1749,10 +1355,7 @@ impl App {
             }
             Tool::Zoom { start } => {
                 if resp.drag_started_by(egui::PointerButton::Primary) {
-                    let origin = resp
-                        .ctx
-                        .input(|i| i.pointer.press_origin())
-                        .map(|p| self.to_mm(rect, p));
+                    let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
                     self.tool = Tool::Zoom { start: origin };
                 } else if resp.drag_stopped() {
                     if let (Some(a), Some(b)) = (start, self.mouse_mm.or(press_mm)) {
@@ -1773,35 +1376,18 @@ impl App {
                     self.tool = Tool::Select;
                 }
             }
-            Tool::Autoconnect {
-                vertical,
-                horizontal,
-                start,
-            } => {
+            Tool::Autoconnect { vertical, horizontal, start } => {
                 let mut done: Option<([f32; 2], [f32; 2])> = None;
                 if resp.drag_started_by(egui::PointerButton::Primary) {
-                    let origin = resp
-                        .ctx
-                        .input(|i| i.pointer.press_origin())
-                        .map(|p| self.to_mm(rect, p));
-                    self.tool = Tool::Autoconnect {
-                        vertical,
-                        horizontal,
-                        start: origin,
-                    };
+                    let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
+                    self.tool = Tool::Autoconnect { vertical, horizontal, start: origin };
                 } else if resp.drag_stopped() {
                     if let (Some(a), Some(b)) = (start, self.mouse_mm.or(press_mm)) {
                         done = Some((a, b));
                     }
                 } else if clicked {
                     match (start, press_mm) {
-                        (None, Some(p)) => {
-                            self.tool = Tool::Autoconnect {
-                                vertical,
-                                horizontal,
-                                start: Some(p),
-                            }
-                        }
+                        (None, Some(p)) => self.tool = Tool::Autoconnect { vertical, horizontal, start: Some(p) },
                         (Some(a), Some(b)) => done = Some((a, b)),
                         _ => {}
                     }
@@ -1811,11 +1397,7 @@ impl App {
                     let sheet = self.cur_sheet;
                     let n = self.project.autoconnect(sheet, a, b, vertical, horizontal);
                     self.log(format!("I - Autoconnect: {n} connections created"));
-                    self.tool = Tool::Autoconnect {
-                        vertical,
-                        horizontal,
-                        start: None,
-                    };
+                    self.tool = Tool::Autoconnect { vertical, horizontal, start: None };
                 }
                 if resp.secondary_clicked() {
                     self.tool = Tool::Select;
@@ -1826,10 +1408,7 @@ impl App {
                 let g = self.project.settings.grid_mm;
                 let sn = |p: [f32; 2]| [snap(p[0], g), snap(p[1], g)];
                 if resp.drag_started_by(egui::PointerButton::Primary) {
-                    let origin = resp
-                        .ctx
-                        .input(|i| i.pointer.press_origin())
-                        .map(|p| sn(self.to_mm(rect, p)));
+                    let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| sn(self.to_mm(rect, p)));
                     self.tool = Tool::Field { start: origin };
                 } else if resp.drag_stopped() {
                     if let (Some(a), Some(b)) = (start, self.mouse_mm.or(press_mm)) {
@@ -1850,21 +1429,7 @@ impl App {
                         let hi = [a[0].max(b[0]), a[1].max(b[1])];
                         // a new field starts with the area it is drawn in; the person then sets its own
                         let (hla, loc) = self.project.area_at(self.cur_sheet, lo);
-                        self.project.fields.insert(
-                            id,
-                            Field {
-                                id,
-                                sheet: self.cur_sheet,
-                                lo,
-                                hi,
-                                hla,
-                                loc,
-                                text: String::new(),
-                                color: None,
-                                style: LineStyle::default(),
-                                width: 0.0,
-                            },
-                        );
+                        self.project.fields.insert(id, Field { id, sheet: self.cur_sheet, lo, hi, hla, loc, text: String::new(), color: None, style: LineStyle::default(), width: 0.0 });
                         self.project.touch();
                         self.sel = Some(Sel::Field(id));
                         self.props = Some(Props::Field(id));
@@ -1895,29 +1460,13 @@ impl App {
     /// end, but not a wire end sitting on a pin (move the symbol for that).
     /// Start placing new terminals on a strip (next free number each click).
     pub(crate) fn start_terminal_placement(&mut self, strip_dev: Id) {
-        let Some(d) = self.project.devices.get(&strip_dev) else {
-            return;
-        };
-        let Some(c) = self.project.device_comp(d) else {
-            return;
-        };
+        let Some(d) = self.project.devices.get(&strip_dev) else { return };
+        let Some(c) = self.project.device_comp(d) else { return };
         if c.kind != CompKind::Terminal {
             return;
         }
-        let rot = self
-            .project
-            .device_gates(strip_dev)
-            .first()
-            .map(|g| g.rot)
-            .unwrap_or(0);
-        self.tool = Tool::PlaceTerminal {
-            strip: d.name.clone(),
-            hla: d.hla.clone(),
-            loc: d.loc.clone(),
-            comp: c.name.clone(),
-            version: c.version,
-            rot,
-        };
+        let rot = self.project.device_gates(strip_dev).first().map(|g| g.rot).unwrap_or(0);
+        self.tool = Tool::PlaceTerminal { strip: d.name.clone(), hla: d.hla.clone(), loc: d.loc.clone(), comp: c.name.clone(), version: c.version, rot };
         self.dnd = true;
         self.focus_canvas = true;
     }
@@ -1939,13 +1488,8 @@ impl App {
     fn wire_drag_to(&mut self, cur: [f32; 2]) {
         let g = self.project.settings.grid_mm;
         let sg = if self.snap_move { g } else { 0.0 };
-        let Some(wd) = self.wdrag.as_mut() else {
-            return;
-        };
-        let delta = [
-            snap(cur[0] - wd.start_mm[0], sg),
-            snap(cur[1] - wd.start_mm[1], sg),
-        ];
+        let Some(wd) = self.wdrag.as_mut() else { return };
+        let delta = [snap(cur[0] - wd.start_mm[0], sg), snap(cur[1] - wd.start_mm[1], sg)];
         if delta == wd.last {
             return;
         }
@@ -1954,10 +1498,7 @@ impl App {
         match wd.grab {
             WireGrab::Segment(w) => p.drag_segment(w, delta),
             WireGrab::Node(n) => {
-                let to = [
-                    snap(wd.orig[0] + delta[0], sg),
-                    snap(wd.orig[1] + delta[1], sg),
-                ];
+                let to = [snap(wd.orig[0] + delta[0], sg), snap(wd.orig[1] + delta[1], sg)];
                 p.move_node(n, to, g)
             }
         }
@@ -2009,11 +1550,7 @@ impl App {
             .gates
             .values()
             .filter(|g| g.sheet == Some(self.cur_sheet))
-            .filter(|g| {
-                self.gate_bbox(g)
-                    .map(|(l, h)| l[0] >= lo[0] && l[1] >= lo[1] && h[0] <= hi[0] && h[1] <= hi[1])
-                    .unwrap_or(false)
-            })
+            .filter(|g| self.gate_bbox(g).map(|(l, h)| l[0] >= lo[0] && l[1] >= lo[1] && h[0] <= hi[0] && h[1] <= hi[1]).unwrap_or(false))
             .map(|g| g.id)
             .collect();
         ids.sort();
@@ -2022,21 +1559,15 @@ impl App {
             .wires
             .values()
             .filter(|w| w.sheet == self.cur_sheet)
-            .filter(
-                |w| match (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) {
+            .filter(|w| {
+                match (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) {
                     (Some(na), Some(nb)) => {
-                        na.x >= lo[0] - 0.01
-                            && na.x <= hi[0] + 0.01
-                            && na.y >= lo[1] - 0.01
-                            && na.y <= hi[1] + 0.01
-                            && nb.x >= lo[0] - 0.01
-                            && nb.x <= hi[0] + 0.01
-                            && nb.y >= lo[1] - 0.01
-                            && nb.y <= hi[1] + 0.01
+                        na.x >= lo[0] - 0.01 && na.x <= hi[0] + 0.01 && na.y >= lo[1] - 0.01 && na.y <= hi[1] + 0.01
+                            && nb.x >= lo[0] - 0.01 && nb.x <= hi[0] + 0.01 && nb.y >= lo[1] - 0.01 && nb.y <= hi[1] + 0.01
                     }
                     _ => false,
-                },
-            )
+                }
+            })
             .map(|w| w.id)
             .collect();
         // U10: a wire whose open end lies in the frame is taken too
@@ -2077,9 +1608,7 @@ impl App {
             .images
             .values()
             .filter(|im| im.sheet == self.cur_sheet)
-            .filter(|im| {
-                im.x >= lo[0] && im.y >= lo[1] && im.x + im.w <= hi[0] && im.y + im.h <= hi[1]
-            })
+            .filter(|im| im.x >= lo[0] && im.y >= lo[1] && im.x + im.w <= hi[0] && im.y + im.h <= hi[1])
             .map(|im| im.id)
             .collect();
         iids.sort();
@@ -2140,16 +1669,8 @@ impl App {
                         render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], pen, SEL);
                     }
                     if let Some((lo, hi)) = self.gate_bbox(gi) {
-                        let r = Rect::from_min_max(
-                            self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]),
-                            self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]),
-                        );
-                        clip.rect_stroke(
-                            r,
-                            0.0,
-                            Stroke::new(1.0, egui::Color32::from_rgb(230, 110, 0)),
-                            egui::StrokeKind::Middle,
-                        );
+                        let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));
+                        clip.rect_stroke(r, 0.0, Stroke::new(1.0, egui::Color32::from_rgb(230, 110, 0)), egui::StrokeKind::Middle);
                     }
                 }
             }
@@ -2157,9 +1678,7 @@ impl App {
         for wid in &self.extra_wires {
             if let Some(wr) = self.project.wires.get(wid) {
                 if wr.sheet == self.cur_sheet {
-                    if let (Some(a), Some(b)) =
-                        (self.project.nodes.get(&wr.a), self.project.nodes.get(&wr.b))
-                    {
+                    if let (Some(a), Some(b)) = (self.project.nodes.get(&wr.a), self.project.nodes.get(&wr.b)) {
                         pen.line([a.x, a.y], [b.x, b.y], 0.6, SEL);
                     }
                 }
@@ -2169,13 +1688,7 @@ impl App {
             if let Some(tx) = self.project.texts.get(tid) {
                 if tx.sheet == self.cur_sheet {
                     let w = tx.text.chars().count() as f32 * tx.h * 0.6;
-                    pen.rect(
-                        [tx.x - 0.5, tx.y - tx.h * 0.7],
-                        [tx.x + w, tx.y + tx.h * 0.7],
-                        0.2,
-                        SEL,
-                        None,
-                    );
+                    pen.rect([tx.x - 0.5, tx.y - tx.h * 0.7], [tx.x + w, tx.y + tx.h * 0.7], 0.2, SEL, None);
                 }
             }
         }
@@ -2195,17 +1708,8 @@ impl App {
         }
         if let Some((a, b)) = self.rubber {
             let r = Rect::from_two_pos(self.to_screen(rect, a), self.to_screen(rect, b));
-            clip.rect_filled(
-                r,
-                0.0,
-                egui::Color32::from_rgba_unmultiplied(0, 90, 200, 24),
-            );
-            clip.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(1.0, c32(BLUE)),
-                egui::StrokeKind::Middle,
-            );
+            clip.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(0, 90, 200, 24));
+            clip.rect_stroke(r, 0.0, Stroke::new(1.0, c32(BLUE)), egui::StrokeKind::Middle);
         }
         let Some(mm) = self.mouse_mm else { return };
         let ui_shift = clip.ctx().input(|i| i.modifiers.shift);
@@ -2216,23 +1720,10 @@ impl App {
                 let sp = self.snap_point(mm);
                 if let Some(last) = pts.last() {
                     let free = self.project.settings.wire_free_angle ^ ui_shift;
-                    let elbow = if free {
-                        *last
-                    } else if self.wire_vfirst {
-                        [last[0], sp[1]]
-                    } else {
-                        [sp[0], last[1]]
-                    };
+                    let elbow = if free { *last } else if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] };
                     // the leg still following the cursor is a dashed rubber band (G4), red where
                     // it would run through a symbol (G3)
-                    let blocked = self
-                        .project
-                        .symbol_in_way(self.cur_sheet, *last, elbow)
-                        .is_some()
-                        || self
-                            .project
-                            .symbol_in_way(self.cur_sheet, elbow, sp)
-                            .is_some();
+                    let blocked = self.project.symbol_in_way(self.cur_sheet, *last, elbow).is_some() || self.project.symbol_in_way(self.cur_sheet, elbow, sp).is_some();
                     let col = if blocked { [220, 0, 0] } else { BLUE };
                     pen.dashed(*last, elbow, 0.25, col);
                     pen.dashed(elbow, sp, 0.25, col);
@@ -2241,14 +1732,8 @@ impl App {
                     }
                 }
                 let s = self.to_screen(rect, sp);
-                clip.line_segment(
-                    [s - vec2(6.0, 0.0), s + vec2(6.0, 0.0)],
-                    Stroke::new(1.0, c32(BLUE)),
-                );
-                clip.line_segment(
-                    [s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)],
-                    Stroke::new(1.0, c32(BLUE)),
-                );
+                clip.line_segment([s - vec2(6.0, 0.0), s + vec2(6.0, 0.0)], Stroke::new(1.0, c32(BLUE)));
+                clip.line_segment([s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)], Stroke::new(1.0, c32(BLUE)));
             }
             Tool::PlaceComp { name, version, rot } => {
                 let sym = self
@@ -2256,13 +1741,7 @@ impl App {
                     .component(name, *version)
                     .and_then(|c| c.gates.first())
                     .and_then(|gd| self.lib.symbol(&gd.symbol))
-                    .or_else(|| {
-                        self.project
-                            .library
-                            .component(name, *version)
-                            .and_then(|c| c.gates.first())
-                            .and_then(|gd| self.project.library.symbol(&gd.symbol))
-                    });
+                    .or_else(|| self.project.library.component(name, *version).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
                     render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
                 }
@@ -2276,12 +1755,7 @@ impl App {
             }
             Tool::Paste { items } => {
                 for cw in &self.paste_wires {
-                    pen.line(
-                        [at[0] + cw.a[0], at[1] + cw.a[1]],
-                        [at[0] + cw.b[0], at[1] + cw.b[1]],
-                        0.25,
-                        BLUE,
-                    );
+                    pen.line([at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]], 0.25, BLUE);
                 }
                 for it in items {
                     let sym = self
@@ -2291,84 +1765,33 @@ impl App {
                         .and_then(|c| c.gate(it.gate_no))
                         .and_then(|gd| self.project.library.symbol(&gd.symbol));
                     if let Some(sym) = sym {
-                        render::draw_symbol_graphics(
-                            sym,
-                            it.rot,
-                            [at[0] + it.dx, at[1] + it.dy],
-                            pen,
-                            BLUE,
-                        );
+                        render::draw_symbol_graphics(sym, it.rot, [at[0] + it.dx, at[1] + it.dy], pen, BLUE);
                     }
                 }
             }
-            Tool::PlaceTerminal {
-                strip,
-                hla,
-                loc,
-                comp,
-                version,
-                rot,
-            } => {
-                let sym = self
-                    .project
-                    .library
-                    .component(comp, *version)
-                    .or_else(|| self.lib.component(comp, *version))
-                    .and_then(|c| c.gates.first())
-                    .and_then(|gd| {
-                        self.project
-                            .library
-                            .symbol(&gd.symbol)
-                            .or_else(|| self.lib.symbol(&gd.symbol))
-                    });
+            Tool::PlaceTerminal { strip, hla, loc, comp, version, rot } => {
+                let sym = self.project.library.component(comp, *version).or_else(|| self.lib.component(comp, *version)).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol).or_else(|| self.lib.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
                     render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
                 }
                 let no = self.project.next_terminal_no_at(strip, hla, loc);
                 let s = self.project.settings.clone();
-                pen.text(
-                    [at[0] + 3.5, at[1] - 2.5],
-                    2.5,
-                    &format!("{}{}{}{}", s.sep_dev, strip, s.sep_pin, no),
-                    Align::Left,
-                    false,
-                    BLUE,
-                    false,
-                );
+                pen.text([at[0] + 3.5, at[1] - 2.5], 2.5, &format!("{}{}{}{}", s.sep_dev, strip, s.sep_pin, no), Align::Left, false, BLUE, false);
             }
             Tool::Autoconnect { start: Some(a), .. } => {
                 let r = Rect::from_two_pos(self.to_screen(rect, *a), self.to_screen(rect, mm));
-                clip.rect_filled(
-                    r,
-                    0.0,
-                    egui::Color32::from_rgba_unmultiplied(20, 150, 60, 24),
-                );
-                clip.rect_stroke(
-                    r,
-                    0.0,
-                    Stroke::new(1.0, egui::Color32::from_rgb(20, 150, 60)),
-                    egui::StrokeKind::Middle,
-                );
+                clip.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(20, 150, 60, 24));
+                clip.rect_stroke(r, 0.0, Stroke::new(1.0, egui::Color32::from_rgb(20, 150, 60)), egui::StrokeKind::Middle);
             }
             Tool::Field { start: Some(a) } => {
                 let g = self.project.settings.grid_mm;
                 let b = [snap(mm[0], g), snap(mm[1], g)];
                 let r = Rect::from_two_pos(self.to_screen(rect, *a), self.to_screen(rect, b));
-                clip.rect_stroke(
-                    r,
-                    0.0,
-                    Stroke::new(1.2, egui::Color32::from_rgb(0, 130, 60)),
-                    egui::StrokeKind::Middle,
-                );
+                clip.rect_stroke(r, 0.0, Stroke::new(1.2, egui::Color32::from_rgb(0, 130, 60)), egui::StrokeKind::Middle);
             }
             Tool::Zoom { start: Some(a) } => {
                 let r = Rect::from_two_pos(self.to_screen(rect, *a), self.to_screen(rect, mm));
-                clip.rect_stroke(
-                    r,
-                    0.0,
-                    Stroke::new(1.0, c32(BLUE)),
-                    egui::StrokeKind::Middle,
-                );
+                clip.rect_stroke(r, 0.0, Stroke::new(1.0, c32(BLUE)), egui::StrokeKind::Middle);
             }
             _ => {}
         }
@@ -2376,36 +1799,12 @@ impl App {
 
     /// View options drawn over the sheet: Connection Types (a colour per signal with the signal
     /// name), symbols highlighted with "Highlight all symbols", crosshairs, middle-drag zoom frame.
-    pub(crate) fn draw_overlays(
-        &self,
-        pen: &mut EguiPen,
-        clip: &egui::Painter,
-        rect: Rect,
-        mid_start: Option<[f32; 2]>,
-    ) {
-        const PALETTE: [Rgb; 8] = [
-            [200, 30, 30],
-            [20, 110, 220],
-            [20, 150, 60],
-            [200, 120, 0],
-            [150, 40, 170],
-            [0, 150, 150],
-            [120, 80, 30],
-            [220, 40, 140],
-        ];
+    pub(crate) fn draw_overlays(&self, pen: &mut EguiPen, clip: &egui::Painter, rect: Rect, mid_start: Option<[f32; 2]>) {
+        const PALETTE: [Rgb; 8] = [[200, 30, 30], [20, 110, 220], [20, 150, 60], [200, 120, 0], [150, 40, 170], [0, 150, 150], [120, 80, 30], [220, 40, 140]];
         if self.connection_types {
             let mut labelled = std::collections::HashSet::new();
-            for w in self
-                .project
-                .wires
-                .values()
-                .filter(|w| w.sheet == self.cur_sheet)
-            {
-                let (Some(a), Some(b)) =
-                    (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b))
-                else {
-                    continue;
-                };
+            for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
+                let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
                 let k = self.derived.pot_of_node.get(&w.a).copied().unwrap_or(0);
                 let col = PALETTE[k % PALETTE.len()];
                 pen.line([a.x, a.y], [b.x, b.y], 0.45, col);
@@ -2414,19 +1813,7 @@ impl App {
                     let sig = &self.derived.potentials[k].signal;
                     let m = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0];
                     let vertical = (a.x - b.x).abs() < 0.01;
-                    pen.text(
-                        if vertical {
-                            [m[0] + 1.6, m[1]]
-                        } else {
-                            [m[0], m[1] + 1.8]
-                        },
-                        2.0,
-                        sig,
-                        Align::Center,
-                        vertical,
-                        col,
-                        false,
-                    );
+                    pen.text(if vertical { [m[0] + 1.6, m[1]] } else { [m[0], m[1] + 1.8] }, 2.0, sig, Align::Center, vertical, col, false);
                 }
             }
         }
@@ -2437,15 +1824,9 @@ impl App {
                     if let Some((lo, hi)) = self.gate_bbox(gi) {
                         let (a, b) = ([lo[0] - 1.0, lo[1] - 1.0], [hi[0] + 1.0, hi[1] + 1.0]);
                         let c = egui::Color32::from_rgb(60, 60, 60);
-                        let pts =
-                            [a, [b[0], a[1]], b, [a[0], b[1]], a].map(|q| self.to_screen(rect, q));
+                        let pts = [a, [b[0], a[1]], b, [a[0], b[1]], a].map(|q| self.to_screen(rect, q));
                         for w in pts.windows(2) {
-                            clip.extend(egui::Shape::dashed_line(
-                                &[w[0], w[1]],
-                                Stroke::new(1.0, c),
-                                2.0,
-                                2.0,
-                            ));
+                            clip.extend(egui::Shape::dashed_line(&[w[0], w[1]], Stroke::new(1.0, c), 2.0, 2.0));
                         }
                     }
                 }
@@ -2457,17 +1838,9 @@ impl App {
                     // as in the original: a thick magenta frame round the symbol, which keeps its
                     // own colours (the frame grows with the zoom, about 1 mm wide)
                     if let Some((lo, hi)) = self.gate_bbox(gi) {
-                        let r = Rect::from_min_max(
-                            self.to_screen(rect, [lo[0] - 1.5, lo[1] - 1.5]),
-                            self.to_screen(rect, [hi[0] + 1.5, hi[1] + 1.5]),
-                        );
+                        let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.5, lo[1] - 1.5]), self.to_screen(rect, [hi[0] + 1.5, hi[1] + 1.5]));
                         let w = (self.zoom * 1.0).clamp(2.0, 9.0);
-                        clip.rect_stroke(
-                            r,
-                            2.0,
-                            Stroke::new(w, egui::Color32::from_rgb(255, 0, 255)),
-                            egui::StrokeKind::Outside,
-                        );
+                        clip.rect_stroke(r, 2.0, Stroke::new(w, egui::Color32::from_rgb(255, 0, 255)), egui::StrokeKind::Outside);
                     }
                 }
             }
@@ -2476,23 +1849,12 @@ impl App {
             if self.crosshair {
                 let s = self.to_screen(rect, mm);
                 let c = egui::Color32::from_rgb(120, 120, 120);
-                clip.line_segment(
-                    [egui::pos2(rect.min.x, s.y), egui::pos2(rect.max.x, s.y)],
-                    Stroke::new(1.0, c),
-                );
-                clip.line_segment(
-                    [egui::pos2(s.x, rect.min.y), egui::pos2(s.x, rect.max.y)],
-                    Stroke::new(1.0, c),
-                );
+                clip.line_segment([egui::pos2(rect.min.x, s.y), egui::pos2(rect.max.x, s.y)], Stroke::new(1.0, c));
+                clip.line_segment([egui::pos2(s.x, rect.min.y), egui::pos2(s.x, rect.max.y)], Stroke::new(1.0, c));
             }
             if let Some(a) = mid_start {
                 let r = Rect::from_two_pos(self.to_screen(rect, a), self.to_screen(rect, mm));
-                clip.rect_stroke(
-                    r,
-                    0.0,
-                    Stroke::new(1.0, c32(BLUE)),
-                    egui::StrokeKind::Middle,
-                );
+                clip.rect_stroke(r, 0.0, Stroke::new(1.0, c32(BLUE)), egui::StrokeKind::Middle);
             }
         }
     }
@@ -2528,105 +1890,61 @@ impl App {
             let mut goto_gate: Option<(Id, Id, [f32; 2])> = None;
             let mut goto_wire: Option<(Id, Id, [f32; 2])> = None;
             let mut net: Option<usize> = None;
-            crate::dialog::Dialog::new("Search")
-                .open(&mut open)
-                .default_width(440.0)
-                .resizable(true)
-                .show(ctx, |ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
-                            .hint_text("device, terminal or signal name (* and ? wildcards)"),
-                    );
-                    if !r.has_focus() && self.search.is_empty() {
-                        r.request_focus();
+            crate::dialog::Dialog::new("Search").open(&mut open).default_width(440.0).resizable(true).show(ctx, |ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("device, terminal or signal name (* and ? wildcards)"));
+                if !r.has_focus() && self.search.is_empty() {
+                    r.request_focus();
+                }
+                let q = self.search.trim().to_string();
+                if q.is_empty() {
+                    return;
+                }
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    let mut hits: Vec<(String, Id)> = self
+                        .project
+                        .devices
+                        .values()
+                        .filter_map(|d| {
+                            let mut n = self.project.designation(d);
+                            if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                                n = format!("{n}:{}", d.pin_names.values().next().cloned().unwrap_or_default());
+                            }
+                            crate::model::text_matches(&n, &q).then_some((n, d.id))
+                        })
+                        .collect();
+                    hits.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+                    for (n, id) in hits.iter().take(120) {
+                        let g = self.project.device_gates(*id).into_iter().find(|g| g.sheet.is_some()).cloned();
+                        let place = g.as_ref().map(|g| crate::engine::gate_ref(&self.project, g, None)).unwrap_or_else(|| "not placed".into());
+                        if ui.selectable_label(false, format!("{n}    {place}")).clicked() {
+                            if let Some(g) = g {
+                                goto_gate = Some((g.sheet.unwrap(), g.id, [g.x, g.y]));
+                            }
+                        }
                     }
-                    let q = self.search.trim().to_string();
-                    if q.is_empty() {
-                        return;
+                    // G46: list every matching signal pin and wire-segment occurrence; clicking jumps and selects it
+                    let sig_occ = crate::engine::find_signal_occurrences(&self.project, &self.derived, &q);
+                    if !sig_occ.is_empty() {
+                        ui.separator();
+                        ui.strong(format!("Signal occurrences ({})", sig_occ.len()));
+                        for occ in sig_occ.iter().take(200) {
+                            if ui.selectable_label(false, &occ.label).clicked() {
+                                if let Some(gid) = occ.gate {
+                                    goto_gate = Some((occ.sheet, gid, occ.pos));
+                                } else if let Some(wid) = occ.wire {
+                                    goto_wire = Some((occ.sheet, wid, occ.pos));
+                                }
+                            }
+                        }
                     }
-                    ui.separator();
-                    egui::ScrollArea::vertical()
-                        .max_height(340.0)
-                        .show(ui, |ui| {
-                            let mut hits: Vec<(String, Id)> = self
-                                .project
-                                .devices
-                                .values()
-                                .filter_map(|d| {
-                                    let mut n = self.project.designation(d);
-                                    if self
-                                        .project
-                                        .device_comp(d)
-                                        .map(|c| c.kind == CompKind::Terminal)
-                                        .unwrap_or(false)
-                                    {
-                                        n = format!(
-                                            "{n}:{}",
-                                            d.pin_names
-                                                .values()
-                                                .next()
-                                                .cloned()
-                                                .unwrap_or_default()
-                                        );
-                                    }
-                                    crate::model::text_matches(&n, &q).then_some((n, d.id))
-                                })
-                                .collect();
-                            hits.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
-                            for (n, id) in hits.iter().take(120) {
-                                let g = self
-                                    .project
-                                    .device_gates(*id)
-                                    .into_iter()
-                                    .find(|g| g.sheet.is_some())
-                                    .cloned();
-                                let place = g
-                                    .as_ref()
-                                    .map(|g| crate::engine::gate_ref(&self.project, g, None))
-                                    .unwrap_or_else(|| "not placed".into());
-                                if ui
-                                    .selectable_label(false, format!("{n}    {place}"))
-                                    .clicked()
-                                {
-                                    if let Some(g) = g {
-                                        goto_gate = Some((g.sheet.unwrap(), g.id, [g.x, g.y]));
-                                    }
-                                }
-                            }
-                            // G46: list every matching signal pin and wire-segment occurrence; clicking jumps and selects it
-                            let sig_occ = crate::engine::find_signal_occurrences(
-                                &self.project,
-                                &self.derived,
-                                &q,
-                            );
-                            if !sig_occ.is_empty() {
-                                ui.separator();
-                                ui.strong(format!("Signal occurrences ({})", sig_occ.len()));
-                                for occ in sig_occ.iter().take(200) {
-                                    if ui.selectable_label(false, &occ.label).clicked() {
-                                        if let Some(gid) = occ.gate {
-                                            goto_gate = Some((occ.sheet, gid, occ.pos));
-                                        } else if let Some(wid) = occ.wire {
-                                            goto_wire = Some((occ.sheet, wid, occ.pos));
-                                        }
-                                    }
-                                }
-                            }
-                            for (i, p) in self.derived.potentials.iter().enumerate() {
-                                if !p.pins.is_empty()
-                                    && crate::model::text_matches(&p.signal, &q)
-                                    && ui
-                                        .selectable_label(
-                                            false,
-                                            format!("Highlight whole net: {}", p.signal),
-                                        )
-                                        .clicked()
-                                {
-                                    net = Some(i);
-                                }
-                            }
-                        });
+                    for (i, p) in self.derived.potentials.iter().enumerate() {
+                        if !p.pins.is_empty() && crate::model::text_matches(&p.signal, &q) && ui.selectable_label(false, format!("Highlight whole net: {}", p.signal)).clicked() {
+                            net = Some(i);
+                        }
+                    }
                 });
+            });
             if let Some((s, g, pos)) = goto_gate {
                 self.goto_sheet(s);
                 self.clear_selection();
@@ -2667,12 +1985,7 @@ impl App {
                 if self.coord_relative {
                     let base = match (&self.tool, self.sel) {
                         (Tool::Wire(pts), _) if !pts.is_empty() => *pts.last().unwrap(),
-                        (_, Some(Sel::Gate(g))) => self
-                            .project
-                            .gates
-                            .get(&g)
-                            .map(|g| [g.x, g.y])
-                            .unwrap_or([0.0, 0.0]),
+                        (_, Some(Sel::Gate(g))) => self.project.gates.get(&g).map(|g| [g.x, g.y]).unwrap_or([0.0, 0.0]),
                         _ => [0.0, 0.0],
                     };
                     p = [base[0] + p[0], base[1] + p[1]];
@@ -2693,39 +2006,32 @@ impl App {
             let mut open = true;
             let mut set: Option<u8> = None;
             let mut f: Option<fn(u8) -> u8> = None;
-            crate::dialog::Dialog::new("Rotation / Mirroring")
-                .open(&mut open)
-                .default_width(260.0)
-                .show(ctx, |ui| {
-                    let cur = match self.sel {
-                        Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.rot),
-                        _ => None,
-                    };
-                    let Some(cur) = cur else {
-                        ui.label("Select a symbol first.");
-                        return;
-                    };
-                    ui.label(format!(
-                        "Current: {}°{}",
-                        (cur & 3) as u32 * 90,
-                        if cur & MIRROR != 0 { ", mirrored" } else { "" }
-                    ));
-                    ui.horizontal(|ui| {
-                        for (i, a) in ["0°", "90°", "180°", "270°"].iter().enumerate() {
-                            if ui.selectable_label(cur & 3 == i as u8, *a).clicked() {
-                                set = Some((cur & MIRROR) | i as u8);
-                            }
+            crate::dialog::Dialog::new("Rotation / Mirroring").open(&mut open).default_width(260.0).show(ctx, |ui| {
+                let cur = match self.sel {
+                    Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.rot),
+                    _ => None,
+                };
+                let Some(cur) = cur else {
+                    ui.label("Select a symbol first.");
+                    return;
+                };
+                ui.label(format!("Current: {}°{}", (cur & 3) as u32 * 90, if cur & MIRROR != 0 { ", mirrored" } else { "" }));
+                ui.horizontal(|ui| {
+                    for (i, a) in ["0°", "90°", "180°", "270°"].iter().enumerate() {
+                        if ui.selectable_label(cur & 3 == i as u8, *a).clicked() {
+                            set = Some((cur & MIRROR) | i as u8);
                         }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("Mirror on X-axis").clicked() {
-                            f = Some(mirror_x);
-                        }
-                        if ui.button("Mirror on Y-axis").clicked() {
-                            f = Some(mirror_y);
-                        }
-                    });
+                    }
                 });
+                ui.horizontal(|ui| {
+                    if ui.button("Mirror on X-axis").clicked() {
+                        f = Some(mirror_x);
+                    }
+                    if ui.button("Mirror on Y-axis").clicked() {
+                        f = Some(mirror_y);
+                    }
+                });
+            });
             if let Some(r) = set {
                 self.set_orientation(r);
             }

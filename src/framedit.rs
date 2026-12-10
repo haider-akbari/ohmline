@@ -15,9 +15,7 @@ use crate::dxf;
 use crate::model::*;
 use crate::render;
 use crate::reports;
-use eframe::egui::{
-    self, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
-};
+use eframe::egui::{self, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 /// Active interactive tool inside the graphical Plot Frame Editor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -166,9 +164,7 @@ impl Default for FrameEditorState {
             dxf_fit_to_frame: true,
             copy_prompt: None,
             right_tab: FrameInspectorTab::Inspector,
-            status:
-                "Ready — click any attribute, cell, graphic, image or DXF block to select & drag"
-                    .into(),
+            status: "Ready — click any attribute, cell, graphic, image or DXF block to select & drag".into(),
             new_pattr_name: String::new(),
         }
     }
@@ -313,30 +309,19 @@ impl FrameEditorState {
                 let (o, k) = f.title_origin();
                 let a = [o[0] + c.x * k, o[1] + c.y];
                 let b = [o[0] + (c.x + c.w) * k, o[1] + c.y + c.h];
-                Some((
-                    [a[0].min(b[0]), a[1].min(b[1])],
-                    [a[0].max(b[0]), a[1].max(b[1])],
-                ))
+                Some(([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]))
             }
             FrameItemSel::CoverCell(i) => {
                 let c = f.cover_cells.get(i)?;
                 let a = [c.x, c.y];
                 let b = [c.x + c.w, c.y + c.h];
-                Some((
-                    [a[0].min(b[0]), a[1].min(b[1])],
-                    [a[0].max(b[0]), a[1].max(b[1])],
-                ))
+                Some(([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]))
             }
             FrameItemSel::Text(i) => {
                 let t = f.texts.get(i)?;
                 let lines: Vec<&str> = t.text.lines().collect();
                 let nlines = lines.len().max(1) as f32;
-                let max_ch = lines
-                    .iter()
-                    .map(|l| l.chars().count())
-                    .max()
-                    .unwrap_or(4)
-                    .max(2) as f32;
+                let max_ch = lines.iter().map(|l| l.chars().count()).max().unwrap_or(4).max(2) as f32;
                 let w = (max_ch * t.size * 0.62).max(t.size * 1.5);
                 let h = t.size * 1.35 * nlines;
                 if t.vertical {
@@ -386,11 +371,7 @@ impl FrameEditorState {
                 continue;
             }
             if let Some((lo, hi)) = self.item_bounds(FrameItemSel::Text(i)) {
-                if p[0] >= lo[0] - tol_mm
-                    && p[0] <= hi[0] + tol_mm
-                    && p[1] >= lo[1] - tol_mm
-                    && p[1] <= hi[1] + tol_mm
-                {
+                if p[0] >= lo[0] - tol_mm && p[0] <= hi[0] + tol_mm && p[1] >= lo[1] - tol_mm && p[1] <= hi[1] + tol_mm {
                     return Some(FrameItemSel::Text(i));
                 }
             }
@@ -409,29 +390,19 @@ impl FrameEditorState {
                         p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1]
                     } else {
                         let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo];
-                        corners
-                            .windows(2)
-                            .any(|w| seg_distance(p, w[0], w[1]) <= tol_mm.max(1.5))
+                        corners.windows(2).any(|w| seg_distance(p, w[0], w[1]) <= tol_mm.max(1.5))
                     }
                 }
                 FrameGraphic::Circle { c, r, fill, .. } => {
                     let d = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt();
-                    if fill.is_some() {
-                        d <= *r + tol_mm
-                    } else {
-                        (d - *r).abs() <= tol_mm.max(1.5)
-                    }
+                    if fill.is_some() { d <= *r + tol_mm } else { (d - *r).abs() <= tol_mm.max(1.5) }
                 }
-                FrameGraphic::Poly {
-                    pts, closed, fill, ..
-                } => {
+                FrameGraphic::Poly { pts, closed, fill, .. } => {
                     if pts.len() < 2 {
                         false
                     } else {
                         let cnt = if *closed { pts.len() } else { pts.len() - 1 };
-                        let edge = (0..cnt).any(|k| {
-                            seg_distance(p, pts[k], pts[(k + 1) % pts.len()]) <= tol_mm.max(1.5)
-                        });
+                        let edge = (0..cnt).any(|k| seg_distance(p, pts[k], pts[(k + 1) % pts.len()]) <= tol_mm.max(1.5));
                         if edge {
                             true
                         } else if *closed && fill.is_some() {
@@ -673,16 +644,12 @@ impl FrameEditorState {
             self.draft.texts.push(t);
         }
         self.sel = None;
-        self.status = format!(
-            "Exploded DXF '{}' into {g_count} graphic(s) and {t_count} text(s)",
-            dg.name
-        );
+        self.status = format!("Exploded DXF '{}' into {g_count} graphic(s) and {t_count} text(s)", dg.name);
     }
 
     /// Place decoded image bytes onto the current frame draft.
     pub fn add_image_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let dyn_im = image::load_from_memory(bytes)
-            .map_err(|e| format!("Could not decode image '{name}': {e}"))?;
+        let dyn_im = image::load_from_memory(bytes).map_err(|e| format!("Could not decode image '{name}': {e}"))?;
         let dyn_im = if dyn_im.width() > 800 || dyn_im.height() > 800 {
             dyn_im.resize(800, 800, image::imageops::FilterType::Triangle)
         } else {
@@ -693,8 +660,7 @@ impl FrameEditorState {
         if pw == 0 || ph == 0 {
             return Err("Image has zero dimensions".into());
         }
-        let emb = EmbeddedImage::from_rgba(pw, ph, rgba.as_raw())
-            .ok_or_else(|| "Invalid RGBA buffer".to_string())?;
+        let emb = EmbeddedImage::from_rgba(pw, ph, rgba.as_raw()).ok_or_else(|| "Invalid RGBA buffer".to_string())?;
         let aspect = (ph as f32 / pw as f32).clamp(0.05, 20.0);
         let w_mm = 36.0;
         let h_mm = round2((w_mm * aspect).clamp(4.0, 180.0));
@@ -702,10 +668,7 @@ impl FrameEditorState {
         let pos = if self.cover_mode {
             [round2(sz[0] * 0.5 - w_mm * 0.5), round2(sz[1] * 0.35)]
         } else {
-            [
-                round2(sz[0] - 4.8 - w_mm - 10.0),
-                round2(self.draft.title_y() - h_mm - 4.0).max(10.0),
-            ]
+            [round2(sz[0] - 4.8 - w_mm - 10.0), round2(self.draft.title_y() - h_mm - 4.0).max(10.0)]
         };
         self.push_undo();
         let idx = self.draft.images.len();
@@ -720,8 +683,7 @@ impl FrameEditorState {
         });
         self.sel = Some(FrameItemSel::Image(idx));
         self.tool = FrameTool::Select;
-        self.status =
-            format!("Imported image '{name}' ({pw}×{ph} px) — drag or use handles to resize");
+        self.status = format!("Imported image '{name}' ({pw}×{ph} px) — drag or use handles to resize");
         Ok(())
     }
 
@@ -760,12 +722,7 @@ fn round2(v: f32) -> f32 {
     (v * 100.0).round() / 100.0
 }
 
-fn edit_opt_rgb(
-    ui: &mut egui::Ui,
-    label: &str,
-    val: &mut Option<[u8; 3]>,
-    default_rgb: [u8; 3],
-) -> bool {
+fn edit_opt_rgb(ui: &mut egui::Ui, label: &str, val: &mut Option<[u8; 3]>, default_rgb: [u8; 3]) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         let mut has = val.is_some();
@@ -827,11 +784,7 @@ impl App {
             else {
                 return;
             };
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("image.png")
-                .to_string();
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
             match std::fs::read(&path) {
                 Ok(bytes) => {
                     if let Err(e) = self.frame_ed.add_image_bytes(&name, &bytes) {
@@ -859,11 +812,7 @@ impl App {
             else {
                 return;
             };
-            let name = path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("drawing.dxf")
-                .to_string();
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("drawing.dxf").to_string();
             match std::fs::read(&path) {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
@@ -1270,11 +1219,8 @@ impl App {
             self.project.library.save_frame(base);
             self.save_library();
             self.project.touch();
-            self.frame_ed.status =
-                format!("Opened '{src_name}' as new copy '{copy_name}' (original preserved)");
-            self.log(format!(
-                "I - Created plot frame copy '{copy_name}' from '{src_name}'"
-            ));
+            self.frame_ed.status = format!("Opened '{src_name}' as new copy '{copy_name}' (original preserved)");
+            self.log(format!("I - Created plot frame copy '{copy_name}' from '{src_name}'"));
         }
         if act_save_to_lib {
             if self.frame_ed.draft.name.trim().is_empty() {
@@ -1298,10 +1244,7 @@ impl App {
             let name = f.name.clone();
             if f.template == FrameTemplate::Utility {
                 for (k, v) in utility_attributes() {
-                    self.project
-                        .attributes
-                        .entry(k.to_string())
-                        .or_insert_with(|| v.to_string());
+                    self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
                 }
             }
             self.project.library.save_frame(f.clone());
@@ -1322,21 +1265,14 @@ impl App {
             self.checkpoint();
             self.lib.save_frame(f.clone());
             self.project.library.save_frame(f.clone());
-            if let Some(sh) = self
-                .project
-                .sheets
-                .iter_mut()
-                .find(|s| s.id == cur_sheet_id)
-            {
+            if let Some(sh) = self.project.sheets.iter_mut().find(|s| s.id == cur_sheet_id) {
                 sh.frame_name = Some(fname.clone());
                 sh.paper = Some(f.paper);
             }
             self.project.touch();
             self.need_fit = true;
             self.frame_ed.status = format!("Assigned frame '{fname}' to {cur_sheet_label}");
-            self.log(format!(
-                "I - Assigned plot frame '{fname}' to {cur_sheet_label}"
-            ));
+            self.log(format!("I - Assigned plot frame '{fname}' to {cur_sheet_label}"));
         }
         if act_pick_img {
             self.pick_frame_image();
@@ -1368,38 +1304,23 @@ impl App {
             ui.label("• Use '+ Attribute' on the toolbar to click-place sheet & project attributes ({sheet}, {title}, {page}, {attr:…}).");
             ui.separator();
             ui.strong("Default New Graphic / Text Style");
-            egui::Grid::new("fe_def_style")
-                .num_columns(2)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Line width (mm)");
-                    ui.add(
-                        egui::DragValue::new(&mut self.frame_ed.stroke_width)
-                            .speed(0.05)
-                            .range(0.08..=5.0),
-                    );
-                    ui.end_row();
-                    ui.label("Line style");
-                    egui::ComboBox::from_id_salt("fe_def_lstyle")
-                        .selected_text(self.frame_ed.stroke_style.label())
-                        .show_ui(ui, |ui| {
-                            for st in LineStyle::ALL {
-                                ui.selectable_value(
-                                    &mut self.frame_ed.stroke_style,
-                                    st,
-                                    st.label(),
-                                );
-                            }
-                        });
-                    ui.end_row();
-                    ui.label("Text height (mm)");
-                    ui.add(
-                        egui::DragValue::new(&mut self.frame_ed.text_size)
-                            .speed(0.1)
-                            .range(0.8..=30.0),
-                    );
-                    ui.end_row();
-                });
+            egui::Grid::new("fe_def_style").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label("Line width (mm)");
+                ui.add(egui::DragValue::new(&mut self.frame_ed.stroke_width).speed(0.05).range(0.08..=5.0));
+                ui.end_row();
+                ui.label("Line style");
+                egui::ComboBox::from_id_salt("fe_def_lstyle")
+                    .selected_text(self.frame_ed.stroke_style.label())
+                    .show_ui(ui, |ui| {
+                        for st in LineStyle::ALL {
+                            ui.selectable_value(&mut self.frame_ed.stroke_style, st, st.label());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Text height (mm)");
+                ui.add(egui::DragValue::new(&mut self.frame_ed.text_size).speed(0.1).range(0.8..=30.0));
+                ui.end_row();
+            });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.frame_ed.use_stroke_color, "Custom ink");
                 if self.frame_ed.use_stroke_color {
@@ -1447,116 +1368,68 @@ impl App {
                     &mut self.frame_ed.draft.cells
                 };
                 if let Some(c) = cells.get_mut(i) {
-                    egui::Grid::new("fe_insp_cell")
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("Header label:");
-                            changed |= ui.text_edit_singleline(&mut c.label).changed();
-                            ui.end_row();
-                            ui.label("Insert attribute:");
-                            egui::ComboBox::from_id_salt("fe_cell_ins_attr")
-                                .width(175.0)
-                                .selected_text("Choose {placeholder}…")
-                                .show_ui(ui, |ui| {
-                                    for (cat, items) in ATTR_PALETTE {
-                                        ui.strong(*cat);
-                                        for (tok, desc) in *items {
-                                            if ui
-                                                .selectable_label(false, format!("{tok}  ({desc})"))
-                                                .clicked()
-                                            {
-                                                if c.value.is_empty() {
-                                                    c.value = (*tok).to_string();
-                                                } else {
-                                                    c.value.push(' ');
-                                                    c.value.push_str(tok);
-                                                }
-                                                changed = true;
-                                            }
-                                        }
-                                        ui.separator();
-                                    }
-                                    for k in self.project.attributes.keys() {
-                                        let tok = format!("{{attr:{k}}}");
-                                        if ui.selectable_label(false, &tok).clicked() {
+                    egui::Grid::new("fe_insp_cell").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label("Header label:");
+                        changed |= ui.text_edit_singleline(&mut c.label).changed();
+                        ui.end_row();
+                        ui.label("Insert attribute:");
+                        egui::ComboBox::from_id_salt("fe_cell_ins_attr")
+                            .width(175.0)
+                            .selected_text("Choose {placeholder}…")
+                            .show_ui(ui, |ui| {
+                                for (cat, items) in ATTR_PALETTE {
+                                    ui.strong(*cat);
+                                    for (tok, desc) in *items {
+                                        if ui.selectable_label(false, format!("{tok}  ({desc})")).clicked() {
                                             if c.value.is_empty() {
-                                                c.value = tok;
+                                                c.value = (*tok).to_string();
                                             } else {
                                                 c.value.push(' ');
-                                                c.value.push_str(&tok);
+                                                c.value.push_str(tok);
                                             }
                                             changed = true;
                                         }
                                     }
-                                });
-                            ui.end_row();
-                            ui.label("Value / text:");
-                            changed |= ui
-                                .add(
-                                    egui::TextEdit::multiline(&mut c.value)
-                                        .desired_rows(3)
-                                        .desired_width(185.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label(if is_cover {
-                                "X (sheet mm):"
-                            } else {
-                                "X (title-block mm):"
+                                    ui.separator();
+                                }
+                                for k in self.project.attributes.keys() {
+                                    let tok = format!("{{attr:{k}}}");
+                                    if ui.selectable_label(false, &tok).clicked() {
+                                        if c.value.is_empty() {
+                                            c.value = tok;
+                                        } else {
+                                            c.value.push(' ');
+                                            c.value.push_str(&tok);
+                                        }
+                                        changed = true;
+                                    }
+                                }
                             });
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut c.x)
-                                        .speed(0.5)
-                                        .range(-200.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label(if is_cover {
-                                "Y (sheet mm):"
-                            } else {
-                                "Y (title-block mm):"
-                            });
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut c.y)
-                                        .speed(0.5)
-                                        .range(-200.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Width (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut c.w)
-                                        .speed(0.5)
-                                        .range(1.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Height (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut c.h)
-                                        .speed(0.5)
-                                        .range(1.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Text height (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut c.size)
-                                        .speed(0.1)
-                                        .range(0.8..=25.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Alignment:");
-                            changed |= ui.checkbox(&mut c.center, "Centred").changed();
-                            ui.end_row();
-                        });
+                        ui.end_row();
+                        ui.label("Value / text:");
+                        changed |= ui
+                            .add(egui::TextEdit::multiline(&mut c.value).desired_rows(3).desired_width(185.0))
+                            .changed();
+                        ui.end_row();
+                        ui.label(if is_cover { "X (sheet mm):" } else { "X (title-block mm):" });
+                        changed |= ui.add(egui::DragValue::new(&mut c.x).speed(0.5).range(-200.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label(if is_cover { "Y (sheet mm):" } else { "Y (title-block mm):" });
+                        changed |= ui.add(egui::DragValue::new(&mut c.y).speed(0.5).range(-200.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Width (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut c.w).speed(0.5).range(1.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Height (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut c.h).speed(0.5).range(1.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Text height (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut c.size).speed(0.1).range(0.8..=25.0)).changed();
+                        ui.end_row();
+                        ui.label("Alignment:");
+                        changed |= ui.checkbox(&mut c.center, "Centred").changed();
+                        ui.end_row();
+                    });
                     changed |= edit_opt_rgb(ui, "Fill colour", &mut c.fill, [236, 240, 246]);
                     changed |= edit_opt_rgb(ui, "Text colour", &mut c.ink, [0, 0, 0]);
                 }
@@ -1564,106 +1437,67 @@ impl App {
             FrameItemSel::Text(i) => {
                 ui.strong(format!("Placed Attribute / Text #{}", i + 1));
                 if let Some(t) = self.frame_ed.draft.texts.get_mut(i) {
-                    egui::Grid::new("fe_insp_txt")
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("Quick attribute:");
-                            egui::ComboBox::from_id_salt("fe_txt_ins_attr")
-                                .width(175.0)
-                                .selected_text("Replace / append…")
-                                .show_ui(ui, |ui| {
-                                    for (cat, items) in ATTR_PALETTE {
-                                        ui.strong(*cat);
-                                        for (tok, desc) in *items {
-                                            if ui
-                                                .selectable_label(
-                                                    t.text == *tok,
-                                                    format!("{tok}  ({desc})"),
-                                                )
-                                                .clicked()
-                                            {
-                                                t.text = (*tok).to_string();
-                                                changed = true;
-                                            }
-                                        }
-                                        ui.separator();
-                                    }
-                                    for k in self.project.attributes.keys() {
-                                        let tok = format!("{{attr:{k}}}");
-                                        if ui.selectable_label(t.text == tok, &tok).clicked() {
-                                            t.text = tok;
+                    egui::Grid::new("fe_insp_txt").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label("Quick attribute:");
+                        egui::ComboBox::from_id_salt("fe_txt_ins_attr")
+                            .width(175.0)
+                            .selected_text("Replace / append…")
+                            .show_ui(ui, |ui| {
+                                for (cat, items) in ATTR_PALETTE {
+                                    ui.strong(*cat);
+                                    for (tok, desc) in *items {
+                                        if ui.selectable_label(t.text == *tok, format!("{tok}  ({desc})")).clicked() {
+                                            t.text = (*tok).to_string();
                                             changed = true;
                                         }
                                     }
-                                });
-                            ui.end_row();
-                            ui.label("Text / {attr}:");
-                            changed |= ui
-                                .add(
-                                    egui::TextEdit::multiline(&mut t.text)
-                                        .desired_rows(3)
-                                        .desired_width(185.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("X (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut t.x)
-                                        .speed(0.5)
-                                        .range(-100.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Y (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut t.y)
-                                        .speed(0.5)
-                                        .range(-100.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Font height (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut t.size)
-                                        .speed(0.1)
-                                        .range(0.8..=40.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Horizontal align:");
-                            egui::ComboBox::from_id_salt("fe_txt_align")
-                                .selected_text(format!("{:?}", t.align))
-                                .show_ui(ui, |ui| {
-                                    changed |= ui
-                                        .selectable_value(&mut t.align, Align::Left, "Left")
-                                        .changed();
-                                    changed |= ui
-                                        .selectable_value(&mut t.align, Align::Center, "Center")
-                                        .changed();
-                                    changed |= ui
-                                        .selectable_value(&mut t.align, Align::Right, "Right")
-                                        .changed();
-                                });
-                            ui.end_row();
-                            ui.label("Orientation:");
-                            changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
-                            ui.end_row();
-                            ui.label("Show on:");
-                            egui::ComboBox::from_id_salt("fe_txt_scope")
-                                .selected_text(t.scope.label())
-                                .show_ui(ui, |ui| {
-                                    for sc in FrameScope::ALL {
-                                        changed |= ui
-                                            .selectable_value(&mut t.scope, sc, sc.label())
-                                            .changed();
+                                    ui.separator();
+                                }
+                                for k in self.project.attributes.keys() {
+                                    let tok = format!("{{attr:{k}}}");
+                                    if ui.selectable_label(t.text == tok, &tok).clicked() {
+                                        t.text = tok;
+                                        changed = true;
                                     }
-                                });
-                            ui.end_row();
-                        });
+                                }
+                            });
+                        ui.end_row();
+                        ui.label("Text / {attr}:");
+                        changed |= ui
+                            .add(egui::TextEdit::multiline(&mut t.text).desired_rows(3).desired_width(185.0))
+                            .changed();
+                        ui.end_row();
+                        ui.label("X (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut t.x).speed(0.5).range(-100.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Y (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut t.y).speed(0.5).range(-100.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Font height (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut t.size).speed(0.1).range(0.8..=40.0)).changed();
+                        ui.end_row();
+                        ui.label("Horizontal align:");
+                        egui::ComboBox::from_id_salt("fe_txt_align")
+                            .selected_text(format!("{:?}", t.align))
+                            .show_ui(ui, |ui| {
+                                changed |= ui.selectable_value(&mut t.align, Align::Left, "Left").changed();
+                                changed |= ui.selectable_value(&mut t.align, Align::Center, "Center").changed();
+                                changed |= ui.selectable_value(&mut t.align, Align::Right, "Right").changed();
+                            });
+                        ui.end_row();
+                        ui.label("Orientation:");
+                        changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
+                        ui.end_row();
+                        ui.label("Show on:");
+                        egui::ComboBox::from_id_salt("fe_txt_scope")
+                            .selected_text(t.scope.label())
+                            .show_ui(ui, |ui| {
+                                for sc in FrameScope::ALL {
+                                    changed |= ui.selectable_value(&mut t.scope, sc, sc.label()).changed();
+                                }
+                            });
+                        ui.end_row();
+                    });
                     changed |= edit_opt_rgb(ui, "Custom colour", &mut t.color, [0, 0, 0]);
                 }
             }
@@ -1671,256 +1505,131 @@ impl App {
                 ui.strong(format!("Frame Graphic #{}", i + 1));
                 if let Some(g) = self.frame_ed.draft.graphics.get_mut(i) {
                     match g {
-                        FrameGraphic::Line {
-                            a,
-                            b,
-                            width,
-                            style,
-                            color,
-                            scope,
-                        } => {
-                            egui::Grid::new("fe_insp_gline")
-                                .num_columns(2)
-                                .spacing([8.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.label("Start X / Y (mm):");
-                                    ui.horizontal(|ui| {
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut a[0]).speed(0.5))
-                                            .changed();
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut a[1]).speed(0.5))
-                                            .changed();
-                                    });
-                                    ui.end_row();
-                                    ui.label("End X / Y (mm):");
-                                    ui.horizontal(|ui| {
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut b[0]).speed(0.5))
-                                            .changed();
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut b[1]).speed(0.5))
-                                            .changed();
-                                    });
-                                    ui.end_row();
-                                    ui.label("Line width (mm):");
-                                    changed |= ui
-                                        .add(
-                                            egui::DragValue::new(&mut *width)
-                                                .speed(0.05)
-                                                .range(0.08..=5.0),
-                                        )
-                                        .changed();
-                                    ui.end_row();
-                                    ui.label("Line style:");
-                                    egui::ComboBox::from_id_salt("fe_gl_st")
-                                        .selected_text(style.label())
-                                        .show_ui(ui, |ui| {
-                                            for st in LineStyle::ALL {
-                                                changed |= ui
-                                                    .selectable_value(style, st, st.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
-                                    ui.label("Show on:");
-                                    egui::ComboBox::from_id_salt("fe_gl_sc")
-                                        .selected_text(scope.label())
-                                        .show_ui(ui, |ui| {
-                                            for sc in FrameScope::ALL {
-                                                changed |= ui
-                                                    .selectable_value(scope, sc, sc.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
+                        FrameGraphic::Line { a, b, width, style, color, scope } => {
+                            egui::Grid::new("fe_insp_gline").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                                ui.label("Start X / Y (mm):");
+                                ui.horizontal(|ui| {
+                                    changed |= ui.add(egui::DragValue::new(&mut a[0]).speed(0.5)).changed();
+                                    changed |= ui.add(egui::DragValue::new(&mut a[1]).speed(0.5)).changed();
                                 });
+                                ui.end_row();
+                                ui.label("End X / Y (mm):");
+                                ui.horizontal(|ui| {
+                                    changed |= ui.add(egui::DragValue::new(&mut b[0]).speed(0.5)).changed();
+                                    changed |= ui.add(egui::DragValue::new(&mut b[1]).speed(0.5)).changed();
+                                });
+                                ui.end_row();
+                                ui.label("Line width (mm):");
+                                changed |= ui.add(egui::DragValue::new(&mut *width).speed(0.05).range(0.08..=5.0)).changed();
+                                ui.end_row();
+                                ui.label("Line style:");
+                                egui::ComboBox::from_id_salt("fe_gl_st").selected_text(style.label()).show_ui(ui, |ui| {
+                                    for st in LineStyle::ALL {
+                                        changed |= ui.selectable_value(style, st, st.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Show on:");
+                                egui::ComboBox::from_id_salt("fe_gl_sc").selected_text(scope.label()).show_ui(ui, |ui| {
+                                    for sc in FrameScope::ALL {
+                                        changed |= ui.selectable_value(scope, sc, sc.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                            });
                             changed |= edit_opt_rgb(ui, "Line colour", color, [0, 0, 0]);
                         }
-                        FrameGraphic::Rect {
-                            a,
-                            b,
-                            width,
-                            style,
-                            color,
-                            fill,
-                            scope,
-                        } => {
-                            egui::Grid::new("fe_insp_grect")
-                                .num_columns(2)
-                                .spacing([8.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.label("Top-left X / Y:");
-                                    ui.horizontal(|ui| {
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut a[0]).speed(0.5))
-                                            .changed();
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut a[1]).speed(0.5))
-                                            .changed();
-                                    });
-                                    ui.end_row();
-                                    ui.label("Bottom-right X / Y:");
-                                    ui.horizontal(|ui| {
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut b[0]).speed(0.5))
-                                            .changed();
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut b[1]).speed(0.5))
-                                            .changed();
-                                    });
-                                    ui.end_row();
-                                    ui.label("Line width (mm):");
-                                    changed |= ui
-                                        .add(
-                                            egui::DragValue::new(&mut *width)
-                                                .speed(0.05)
-                                                .range(0.08..=5.0),
-                                        )
-                                        .changed();
-                                    ui.end_row();
-                                    ui.label("Line style:");
-                                    egui::ComboBox::from_id_salt("fe_gr_st")
-                                        .selected_text(style.label())
-                                        .show_ui(ui, |ui| {
-                                            for st in LineStyle::ALL {
-                                                changed |= ui
-                                                    .selectable_value(style, st, st.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
-                                    ui.label("Show on:");
-                                    egui::ComboBox::from_id_salt("fe_gr_sc")
-                                        .selected_text(scope.label())
-                                        .show_ui(ui, |ui| {
-                                            for sc in FrameScope::ALL {
-                                                changed |= ui
-                                                    .selectable_value(scope, sc, sc.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
+                        FrameGraphic::Rect { a, b, width, style, color, fill, scope } => {
+                            egui::Grid::new("fe_insp_grect").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                                ui.label("Top-left X / Y:");
+                                ui.horizontal(|ui| {
+                                    changed |= ui.add(egui::DragValue::new(&mut a[0]).speed(0.5)).changed();
+                                    changed |= ui.add(egui::DragValue::new(&mut a[1]).speed(0.5)).changed();
                                 });
+                                ui.end_row();
+                                ui.label("Bottom-right X / Y:");
+                                ui.horizontal(|ui| {
+                                    changed |= ui.add(egui::DragValue::new(&mut b[0]).speed(0.5)).changed();
+                                    changed |= ui.add(egui::DragValue::new(&mut b[1]).speed(0.5)).changed();
+                                });
+                                ui.end_row();
+                                ui.label("Line width (mm):");
+                                changed |= ui.add(egui::DragValue::new(&mut *width).speed(0.05).range(0.08..=5.0)).changed();
+                                ui.end_row();
+                                ui.label("Line style:");
+                                egui::ComboBox::from_id_salt("fe_gr_st").selected_text(style.label()).show_ui(ui, |ui| {
+                                    for st in LineStyle::ALL {
+                                        changed |= ui.selectable_value(style, st, st.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Show on:");
+                                egui::ComboBox::from_id_salt("fe_gr_sc").selected_text(scope.label()).show_ui(ui, |ui| {
+                                    for sc in FrameScope::ALL {
+                                        changed |= ui.selectable_value(scope, sc, sc.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                            });
                             changed |= edit_opt_rgb(ui, "Outline colour", color, [0, 0, 0]);
                             changed |= edit_opt_rgb(ui, "Fill colour", fill, [236, 240, 246]);
                         }
-                        FrameGraphic::Circle {
-                            c,
-                            r,
-                            width,
-                            style,
-                            color,
-                            fill,
-                            scope,
-                        } => {
-                            egui::Grid::new("fe_insp_gcirc")
-                                .num_columns(2)
-                                .spacing([8.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.label("Center X / Y:");
-                                    ui.horizontal(|ui| {
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut c[0]).speed(0.5))
-                                            .changed();
-                                        changed |= ui
-                                            .add(egui::DragValue::new(&mut c[1]).speed(0.5))
-                                            .changed();
-                                    });
-                                    ui.end_row();
-                                    ui.label("Radius (mm):");
-                                    changed |= ui
-                                        .add(
-                                            egui::DragValue::new(&mut *r)
-                                                .speed(0.2)
-                                                .range(0.2..=800.0),
-                                        )
-                                        .changed();
-                                    ui.end_row();
-                                    ui.label("Line width (mm):");
-                                    changed |= ui
-                                        .add(
-                                            egui::DragValue::new(&mut *width)
-                                                .speed(0.05)
-                                                .range(0.08..=5.0),
-                                        )
-                                        .changed();
-                                    ui.end_row();
-                                    ui.label("Line style:");
-                                    egui::ComboBox::from_id_salt("fe_gc_st")
-                                        .selected_text(style.label())
-                                        .show_ui(ui, |ui| {
-                                            for st in LineStyle::ALL {
-                                                changed |= ui
-                                                    .selectable_value(style, st, st.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
-                                    ui.label("Show on:");
-                                    egui::ComboBox::from_id_salt("fe_gc_sc")
-                                        .selected_text(scope.label())
-                                        .show_ui(ui, |ui| {
-                                            for sc in FrameScope::ALL {
-                                                changed |= ui
-                                                    .selectable_value(scope, sc, sc.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
+                        FrameGraphic::Circle { c, r, width, style, color, fill, scope } => {
+                            egui::Grid::new("fe_insp_gcirc").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                                ui.label("Center X / Y:");
+                                ui.horizontal(|ui| {
+                                    changed |= ui.add(egui::DragValue::new(&mut c[0]).speed(0.5)).changed();
+                                    changed |= ui.add(egui::DragValue::new(&mut c[1]).speed(0.5)).changed();
                                 });
+                                ui.end_row();
+                                ui.label("Radius (mm):");
+                                changed |= ui.add(egui::DragValue::new(&mut *r).speed(0.2).range(0.2..=800.0)).changed();
+                                ui.end_row();
+                                ui.label("Line width (mm):");
+                                changed |= ui.add(egui::DragValue::new(&mut *width).speed(0.05).range(0.08..=5.0)).changed();
+                                ui.end_row();
+                                ui.label("Line style:");
+                                egui::ComboBox::from_id_salt("fe_gc_st").selected_text(style.label()).show_ui(ui, |ui| {
+                                    for st in LineStyle::ALL {
+                                        changed |= ui.selectable_value(style, st, st.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("Show on:");
+                                egui::ComboBox::from_id_salt("fe_gc_sc").selected_text(scope.label()).show_ui(ui, |ui| {
+                                    for sc in FrameScope::ALL {
+                                        changed |= ui.selectable_value(scope, sc, sc.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                            });
                             changed |= edit_opt_rgb(ui, "Outline colour", color, [0, 0, 0]);
                             changed |= edit_opt_rgb(ui, "Fill colour", fill, [236, 240, 246]);
                         }
-                        FrameGraphic::Poly {
-                            pts,
-                            closed,
-                            width,
-                            style,
-                            color,
-                            fill,
-                            scope,
-                        } => {
+                        FrameGraphic::Poly { pts, closed, width, style, color, fill, scope } => {
                             ui.label(format!("Polyline ({} vertices)", pts.len()));
-                            egui::Grid::new("fe_insp_gpoly")
-                                .num_columns(2)
-                                .spacing([8.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.label("Closed polygon:");
-                                    changed |= ui.checkbox(closed, "Closed").changed();
-                                    ui.end_row();
-                                    ui.label("Line width (mm):");
-                                    changed |= ui
-                                        .add(
-                                            egui::DragValue::new(&mut *width)
-                                                .speed(0.05)
-                                                .range(0.08..=5.0),
-                                        )
-                                        .changed();
-                                    ui.end_row();
-                                    ui.label("Line style:");
-                                    egui::ComboBox::from_id_salt("fe_gp_st")
-                                        .selected_text(style.label())
-                                        .show_ui(ui, |ui| {
-                                            for st in LineStyle::ALL {
-                                                changed |= ui
-                                                    .selectable_value(style, st, st.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
-                                    ui.label("Show on:");
-                                    egui::ComboBox::from_id_salt("fe_gp_sc")
-                                        .selected_text(scope.label())
-                                        .show_ui(ui, |ui| {
-                                            for sc in FrameScope::ALL {
-                                                changed |= ui
-                                                    .selectable_value(scope, sc, sc.label())
-                                                    .changed();
-                                            }
-                                        });
-                                    ui.end_row();
+                            egui::Grid::new("fe_insp_gpoly").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                                ui.label("Closed polygon:");
+                                changed |= ui.checkbox(closed, "Closed").changed();
+                                ui.end_row();
+                                ui.label("Line width (mm):");
+                                changed |= ui.add(egui::DragValue::new(&mut *width).speed(0.05).range(0.08..=5.0)).changed();
+                                ui.end_row();
+                                ui.label("Line style:");
+                                egui::ComboBox::from_id_salt("fe_gp_st").selected_text(style.label()).show_ui(ui, |ui| {
+                                    for st in LineStyle::ALL {
+                                        changed |= ui.selectable_value(style, st, st.label()).changed();
+                                    }
                                 });
+                                ui.end_row();
+                                ui.label("Show on:");
+                                egui::ComboBox::from_id_salt("fe_gp_sc").selected_text(scope.label()).show_ui(ui, |ui| {
+                                    for sc in FrameScope::ALL {
+                                        changed |= ui.selectable_value(scope, sc, sc.label()).changed();
+                                    }
+                                });
+                                ui.end_row();
+                            });
                             changed |= edit_opt_rgb(ui, "Outline colour", color, [0, 0, 0]);
                             if *closed {
                                 changed |= edit_opt_rgb(ui, "Fill colour", fill, [236, 240, 246]);
@@ -1932,64 +1641,29 @@ impl App {
             FrameItemSel::Image(i) => {
                 ui.strong(format!("Embedded Image #{}", i + 1));
                 if let Some(im) = self.frame_ed.draft.images.get_mut(i) {
-                    let aspect =
-                        (im.image.height as f32 / im.image.width.max(1) as f32).clamp(0.05, 20.0);
-                    ui.label(format!(
-                        "File: {} ({}×{} px)",
-                        im.name, im.image.width, im.image.height
-                    ));
-                    egui::Grid::new("fe_insp_img")
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("X (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut im.x)
-                                        .speed(0.5)
-                                        .range(-200.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Y (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut im.y)
-                                        .speed(0.5)
-                                        .range(-200.0..=1500.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Width (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut im.w)
-                                        .speed(0.5)
-                                        .range(1.0..=1200.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Height (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut im.h)
-                                        .speed(0.5)
-                                        .range(1.0..=1200.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Show on:");
-                            egui::ComboBox::from_id_salt("fe_im_sc")
-                                .selected_text(im.scope.label())
-                                .show_ui(ui, |ui| {
-                                    for sc in FrameScope::ALL {
-                                        changed |= ui
-                                            .selectable_value(&mut im.scope, sc, sc.label())
-                                            .changed();
-                                    }
-                                });
-                            ui.end_row();
+                    let aspect = (im.image.height as f32 / im.image.width.max(1) as f32).clamp(0.05, 20.0);
+                    ui.label(format!("File: {} ({}×{} px)", im.name, im.image.width, im.image.height));
+                    egui::Grid::new("fe_insp_img").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label("X (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut im.x).speed(0.5).range(-200.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Y (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut im.y).speed(0.5).range(-200.0..=1500.0)).changed();
+                        ui.end_row();
+                        ui.label("Width (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut im.w).speed(0.5).range(1.0..=1200.0)).changed();
+                        ui.end_row();
+                        ui.label("Height (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut im.h).speed(0.5).range(1.0..=1200.0)).changed();
+                        ui.end_row();
+                        ui.label("Show on:");
+                        egui::ComboBox::from_id_salt("fe_im_sc").selected_text(im.scope.label()).show_ui(ui, |ui| {
+                            for sc in FrameScope::ALL {
+                                changed |= ui.selectable_value(&mut im.scope, sc, sc.label()).changed();
+                            }
                         });
+                        ui.end_row();
+                    });
                     if ui.button("Lock Aspect Ratio to Width").clicked() {
                         im.h = round2((im.w * aspect).max(1.0));
                         changed = true;
@@ -2007,58 +1681,27 @@ impl App {
                         dg.graphics.len(),
                         dg.texts.len()
                     ));
-                    egui::Grid::new("fe_insp_dxf")
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("X (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut dg.x)
-                                        .speed(0.5)
-                                        .range(-500.0..=2000.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Y (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut dg.y)
-                                        .speed(0.5)
-                                        .range(-500.0..=2000.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Width (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut dg.w)
-                                        .speed(0.5)
-                                        .range(1.0..=2000.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Height (mm):");
-                            changed |= ui
-                                .add(
-                                    egui::DragValue::new(&mut dg.h)
-                                        .speed(0.5)
-                                        .range(1.0..=2000.0),
-                                )
-                                .changed();
-                            ui.end_row();
-                            ui.label("Show on:");
-                            egui::ComboBox::from_id_salt("fe_dxf_sc")
-                                .selected_text(dg.scope.label())
-                                .show_ui(ui, |ui| {
-                                    for sc in FrameScope::ALL {
-                                        changed |= ui
-                                            .selectable_value(&mut dg.scope, sc, sc.label())
-                                            .changed();
-                                    }
-                                });
-                            ui.end_row();
+                    egui::Grid::new("fe_insp_dxf").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        ui.label("X (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut dg.x).speed(0.5).range(-500.0..=2000.0)).changed();
+                        ui.end_row();
+                        ui.label("Y (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut dg.y).speed(0.5).range(-500.0..=2000.0)).changed();
+                        ui.end_row();
+                        ui.label("Width (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut dg.w).speed(0.5).range(1.0..=2000.0)).changed();
+                        ui.end_row();
+                        ui.label("Height (mm):");
+                        changed |= ui.add(egui::DragValue::new(&mut dg.h).speed(0.5).range(1.0..=2000.0)).changed();
+                        ui.end_row();
+                        ui.label("Show on:");
+                        egui::ComboBox::from_id_salt("fe_dxf_sc").selected_text(dg.scope.label()).show_ui(ui, |ui| {
+                            for sc in FrameScope::ALL {
+                                changed |= ui.selectable_value(&mut dg.scope, sc, sc.label()).changed();
+                            }
                         });
+                        ui.end_row();
+                    });
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("Keep Aspect").clicked() {
                             dg.h = round2((dg.w * aspect).max(1.0));
@@ -2102,118 +1745,85 @@ impl App {
         let mut paper_changed = false;
 
         ui.strong("Sheet Format & Reference Grid");
-        egui::Grid::new("fe_setup_grid")
-            .num_columns(2)
-            .spacing([10.0, 5.0])
-            .show(ui, |ui| {
-                ui.label("Description:");
-                changed |= ui
-                    .text_edit_singleline(&mut self.frame_ed.draft.description)
-                    .changed();
-                ui.end_row();
-                ui.label("Paper format:");
-                let cur_p = self.frame_ed.draft.paper;
-                egui::ComboBox::from_id_salt("fe_setup_paper")
-                    .selected_text(format!(
-                        "{} ({:.0}×{:.0} mm)",
-                        cur_p.name(),
-                        cur_p.size()[0],
-                        cur_p.size()[1]
-                    ))
-                    .show_ui(ui, |ui| {
-                        for p in Paper::ALL {
-                            if ui
-                                .selectable_value(
-                                    &mut self.frame_ed.draft.paper,
-                                    p,
-                                    format!(
-                                        "{} ({:.0}×{:.0} mm)",
-                                        p.name(),
-                                        p.size()[0],
-                                        p.size()[1]
-                                    ),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                                paper_changed = true;
-                            }
+        egui::Grid::new("fe_setup_grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+            ui.label("Description:");
+            changed |= ui.text_edit_singleline(&mut self.frame_ed.draft.description).changed();
+            ui.end_row();
+            ui.label("Paper format:");
+            let cur_p = self.frame_ed.draft.paper;
+            egui::ComboBox::from_id_salt("fe_setup_paper")
+                .selected_text(format!("{} ({:.0}×{:.0} mm)", cur_p.name(), cur_p.size()[0], cur_p.size()[1]))
+                .show_ui(ui, |ui| {
+                    for p in Paper::ALL {
+                        if ui
+                            .selectable_value(
+                                &mut self.frame_ed.draft.paper,
+                                p,
+                                format!("{} ({:.0}×{:.0} mm)", p.name(), p.size()[0], p.size()[1]),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                            paper_changed = true;
                         }
-                    });
-                ui.end_row();
-                ui.label("Grid columns (1..n):");
-                changed |= ui
-                    .add(egui::DragValue::new(&mut self.frame_ed.draft.columns).range(1..=40))
-                    .changed();
-                ui.end_row();
-                ui.label("Grid rows (A..Z):");
-                changed |= ui
-                    .add(egui::DragValue::new(&mut self.frame_ed.draft.rows).range(1..=26))
-                    .changed();
-                ui.end_row();
-                ui.label("Title-block height (mm):");
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.frame_ed.draft.title_h)
-                            .speed(0.5)
-                            .range(0.0..=150.0),
-                    )
-                    .changed();
-                ui.end_row();
-                ui.label("Left strip width (mm):");
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut self.frame_ed.draft.strip_w)
-                            .speed(0.2)
-                            .range(0.0..=60.0),
-                    )
-                    .changed();
-                ui.end_row();
-                ui.label("Layout family:");
-                let mut tpl = self.frame_ed.draft.template;
-                egui::ComboBox::from_id_salt("fe_setup_tpl")
-                    .width(180.0)
-                    .selected_text(tpl.label())
-                    .show_ui(ui, |ui| {
-                        for x in FrameTemplate::ALL {
-                            ui.selectable_value(&mut tpl, x, x.label());
-                        }
-                    });
-                if tpl != self.frame_ed.draft.template {
-                    let keep_name = self.frame_ed.draft.name.clone();
-                    self.frame_ed.draft = match tpl {
-                        FrameTemplate::Classic => FrameDef {
-                            name: keep_name,
-                            paper: self.frame_ed.draft.paper,
-                            ..FrameDef::default()
-                        },
-                        FrameTemplate::Utility => FrameDef {
-                            name: keep_name,
-                            ..FrameDef::utility()
-                        },
-                    };
-                    self.frame_ed.sel = None;
-                    paper_changed = true;
-                    changed = true;
-                }
-                ui.end_row();
-            });
-
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Reset to Standard Classic").clicked() {
+                    }
+                });
+            ui.end_row();
+            ui.label("Grid columns (1..n):");
+            changed |= ui.add(egui::DragValue::new(&mut self.frame_ed.draft.columns).range(1..=40)).changed();
+            ui.end_row();
+            ui.label("Grid rows (A..Z):");
+            changed |= ui.add(egui::DragValue::new(&mut self.frame_ed.draft.rows).range(1..=26)).changed();
+            ui.end_row();
+            ui.label("Title-block height (mm):");
+            changed |= ui
+                .add(egui::DragValue::new(&mut self.frame_ed.draft.title_h).speed(0.5).range(0.0..=150.0))
+                .changed();
+            ui.end_row();
+            ui.label("Left strip width (mm):");
+            changed |= ui
+                .add(egui::DragValue::new(&mut self.frame_ed.draft.strip_w).speed(0.2).range(0.0..=60.0))
+                .changed();
+            ui.end_row();
+            ui.label("Layout family:");
+            let mut tpl = self.frame_ed.draft.template;
+            egui::ComboBox::from_id_salt("fe_setup_tpl")
+                .width(180.0)
+                .selected_text(tpl.label())
+                .show_ui(ui, |ui| {
+                    for x in FrameTemplate::ALL {
+                        ui.selectable_value(&mut tpl, x, x.label());
+                    }
+                });
+            if tpl != self.frame_ed.draft.template {
                 let keep_name = self.frame_ed.draft.name.clone();
-                self.frame_ed.draft = FrameDef {
-                    name: keep_name,
-                    ..FrameDef::default()
+                self.frame_ed.draft = match tpl {
+                    FrameTemplate::Classic => FrameDef {
+                        name: keep_name,
+                        paper: self.frame_ed.draft.paper,
+                        ..FrameDef::default()
+                    },
+                    FrameTemplate::Utility => FrameDef {
+                        name: keep_name,
+                        ..FrameDef::utility()
+                    },
                 };
                 self.frame_ed.sel = None;
                 paper_changed = true;
                 changed = true;
             }
-            if ui
-                .button("Clear All Cells (Blank DXF/Custom Frame)")
-                .clicked()
-            {
+            ui.end_row();
+        });
+
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Reset to Standard Classic").clicked() {
+                let keep_name = self.frame_ed.draft.name.clone();
+                self.frame_ed.draft = FrameDef { name: keep_name, ..FrameDef::default() };
+                self.frame_ed.sel = None;
+                paper_changed = true;
+                changed = true;
+            }
+            if ui.button("Clear All Cells (Blank DXF/Custom Frame)").clicked() {
                 self.frame_ed.draft.cells.clear();
                 self.frame_ed.draft.title_h = 0.0;
                 self.frame_ed.draft.strip_w = 0.0;
@@ -2232,24 +1842,14 @@ impl App {
         ui.separator();
         ui.strong("Import CAD (DXF) & Raster Images");
         ui.label(egui::RichText::new("Import an existing company DXF border/title-block or PNG/JPEG logo directly onto the frame:").small());
-        egui::Grid::new("fe_dxf_opts")
-            .num_columns(2)
-            .spacing([8.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("DXF scale factor:");
-                ui.add(
-                    egui::DragValue::new(&mut self.frame_ed.dxf_unit_scale)
-                        .speed(0.05)
-                        .range(0.001..=1000.0),
-                );
-                ui.end_row();
-                ui.label("Fit DXF to border:");
-                ui.checkbox(
-                    &mut self.frame_ed.dxf_fit_to_frame,
-                    "Auto-fit into paper border",
-                );
-                ui.end_row();
-            });
+        egui::Grid::new("fe_dxf_opts").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            ui.label("DXF scale factor:");
+            ui.add(egui::DragValue::new(&mut self.frame_ed.dxf_unit_scale).speed(0.05).range(0.001..=1000.0));
+            ui.end_row();
+            ui.label("Fit DXF to border:");
+            ui.checkbox(&mut self.frame_ed.dxf_fit_to_frame, "Auto-fit into paper border");
+            ui.end_row();
+        });
         ui.horizontal(|ui| {
             if ui.button("Import DXF File…").clicked() {
                 *act_pick_dxf = true;
@@ -2265,10 +1865,7 @@ impl App {
             ui.horizontal(|ui| {
                 let has = self.project.logos.contains_key(key);
                 ui.label(format!("{key} logo:"));
-                if ui
-                    .button(if has { "Replace…" } else { "Load Image…" })
-                    .clicked()
-                {
+                if ui.button(if has { "Replace…" } else { "Load Image…" }).clicked() {
                     *logo_pick = Some(key);
                 }
                 if ui.add_enabled(has, egui::Button::new("Clear")).clicked() {
@@ -2294,11 +1891,7 @@ impl App {
         let title_w = self.frame_ed.draft.title_w();
         let title_h = self.frame_ed.draft.title_h;
         if ui.button("+ Add Cell").clicked() {
-            let (x, y) = if is_cover {
-                (30.0, 30.0)
-            } else {
-                (title_w, 0.0)
-            };
+            let (x, y) = if is_cover { (30.0, 30.0) } else { (title_w, 0.0) };
             let cells = if is_cover {
                 &mut self.frame_ed.draft.cover_cells
             } else {
@@ -2334,50 +1927,37 @@ impl App {
         } else {
             &mut self.frame_ed.draft.cells
         };
-        egui::Grid::new("fe_cells_tbl")
-            .striped(true)
-            .num_columns(4)
-            .spacing([4.0, 3.0])
-            .show(ui, |ui| {
-                ui.strong("#");
-                ui.strong("Label");
-                ui.strong("Value / {attr}");
-                ui.strong("");
-                ui.end_row();
-                for (i, c) in cells.iter_mut().enumerate() {
-                    let target = if is_cover {
-                        FrameItemSel::CoverCell(i)
-                    } else {
-                        FrameItemSel::TitleCell(i)
-                    };
-                    if ui
-                        .selectable_label(cur_sel == Some(target), format!("{}", i + 1))
-                        .clicked()
-                    {
-                        new_sel = Some(target);
-                    }
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut c.label).desired_width(68.0))
-                        .changed()
-                    {
-                        new_sel = Some(target);
-                        changed = true;
-                    }
-                    let mut flat = c.value.replace('\n', "\\n");
-                    if ui
-                        .add(egui::TextEdit::singleline(&mut flat).desired_width(145.0))
-                        .changed()
-                    {
-                        c.value = flat.replace("\\n", "\n");
-                        new_sel = Some(target);
-                        changed = true;
-                    }
-                    if ui.small_button("×").on_hover_text("Delete cell").clicked() {
-                        del_idx = Some(i);
-                    }
-                    ui.end_row();
+        egui::Grid::new("fe_cells_tbl").striped(true).num_columns(4).spacing([4.0, 3.0]).show(ui, |ui| {
+            ui.strong("#");
+            ui.strong("Label");
+            ui.strong("Value / {attr}");
+            ui.strong("");
+            ui.end_row();
+            for (i, c) in cells.iter_mut().enumerate() {
+                let target = if is_cover {
+                    FrameItemSel::CoverCell(i)
+                } else {
+                    FrameItemSel::TitleCell(i)
+                };
+                if ui.selectable_label(cur_sel == Some(target), format!("{}", i + 1)).clicked() {
+                    new_sel = Some(target);
                 }
-            });
+                if ui.add(egui::TextEdit::singleline(&mut c.label).desired_width(68.0)).changed() {
+                    new_sel = Some(target);
+                    changed = true;
+                }
+                let mut flat = c.value.replace('\n', "\\n");
+                if ui.add(egui::TextEdit::singleline(&mut flat).desired_width(145.0)).changed() {
+                    c.value = flat.replace("\\n", "\n");
+                    new_sel = Some(target);
+                    changed = true;
+                }
+                if ui.small_button("×").on_hover_text("Delete cell").clicked() {
+                    del_idx = Some(i);
+                }
+                ui.end_row();
+            }
+        });
         if let Some(i) = del_idx {
             cells.remove(i);
             new_sel = None;
@@ -2396,37 +1976,26 @@ impl App {
         let keys: Vec<String> = self.project.attributes.keys().cloned().collect();
         let mut del_key: Option<String> = None;
         let mut place_tok: Option<String> = None;
-        egui::Grid::new("fe_pattrs_grid")
-            .striped(true)
-            .num_columns(3)
-            .spacing([6.0, 4.0])
-            .show(ui, |ui| {
-                for k in keys {
-                    if ui
-                        .small_button(&k)
-                        .on_hover_text(format!("Click to place {{attr:{k}}} on the plot frame"))
-                        .clicked()
-                    {
-                        place_tok = Some(format!("{{attr:{k}}}"));
-                    }
-                    if let Some(v) = self.project.attributes.get_mut(&k) {
-                        if ui
-                            .add(egui::TextEdit::singleline(v).desired_width(155.0))
-                            .changed()
-                        {
-                            self.project.touch();
-                        }
-                    }
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("Remove attribute")
-                        .clicked()
-                    {
-                        del_key = Some(k);
-                    }
-                    ui.end_row();
+        egui::Grid::new("fe_pattrs_grid").striped(true).num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
+            for k in keys {
+                if ui
+                    .small_button(&k)
+                    .on_hover_text(format!("Click to place {{attr:{k}}} on the plot frame"))
+                    .clicked()
+                {
+                    place_tok = Some(format!("{{attr:{k}}}"));
                 }
-            });
+                if let Some(v) = self.project.attributes.get_mut(&k) {
+                    if ui.add(egui::TextEdit::singleline(v).desired_width(155.0)).changed() {
+                        self.project.touch();
+                    }
+                }
+                if ui.small_button("×").on_hover_text("Remove attribute").clicked() {
+                    del_key = Some(k);
+                }
+                ui.end_row();
+            }
+        });
         if let Some(k) = del_key {
             self.checkpoint();
             self.project.attributes.remove(&k);
@@ -2445,10 +2014,7 @@ impl App {
                     .desired_width(150.0),
             );
             if ui
-                .add_enabled(
-                    !self.frame_ed.new_pattr_name.trim().is_empty(),
-                    egui::Button::new("Add"),
-                )
+                .add_enabled(!self.frame_ed.new_pattr_name.trim().is_empty(), egui::Button::new("Add"))
                 .clicked()
             {
                 let k = self.frame_ed.new_pattr_name.trim().to_string();
@@ -2493,9 +2059,7 @@ impl App {
                 self.frame_ed.need_fit = true;
             }
         }
-        if resp.dragged_by(egui::PointerButton::Middle)
-            || resp.dragged_by(egui::PointerButton::Secondary)
-        {
+        if resp.dragged_by(egui::PointerButton::Middle) || resp.dragged_by(egui::PointerButton::Secondary) {
             self.frame_ed.pan += resp.drag_delta();
         }
 
@@ -2507,8 +2071,7 @@ impl App {
         self.frame_ed.mouse_mm = resp.hover_pos().map(to_mm);
 
         // Keyboard shortcuts when canvas or dialog is active (and no text field has focus)
-        let text_focused =
-            ui.ctx().memory(|m| m.focused().is_some()) && ui.ctx().egui_wants_keyboard_input();
+        let text_focused = ui.ctx().memory(|m| m.focused().is_some()) && ui.ctx().egui_wants_keyboard_input();
         if !text_focused {
             if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
                 self.frame_ed.delete_selected();
@@ -2554,25 +2117,15 @@ impl App {
                 let sel = self.frame_ed.sel.unwrap();
                 let base = self.frame_ed.draft.clone();
                 self.frame_ed.push_undo_state(base.clone());
-                self.frame_ed
-                    .move_item_from_base(sel, &base, nudge[0], nudge[1]);
+                self.frame_ed.move_item_from_base(sel, &base, nudge[0], nudge[1]);
             }
         }
 
         // Draw white paper drop-shadow & background
         let paper_rect = Rect::from_min_max(to_screen([0.0, 0.0]), to_screen(paper_sz));
-        painter.rect_filled(
-            paper_rect.translate(vec2(4.0, 4.0)),
-            0.0,
-            Color32::from_black_alpha(45),
-        );
+        painter.rect_filled(paper_rect.translate(vec2(4.0, 4.0)), 0.0, Color32::from_black_alpha(45));
         painter.rect_filled(paper_rect, 0.0, Color32::WHITE);
-        painter.rect_stroke(
-            paper_rect,
-            0.0,
-            Stroke::new(1.0, Color32::from_rgb(130, 135, 145)),
-            StrokeKind::Outside,
-        );
+        painter.rect_stroke(paper_rect, 0.0, Stroke::new(1.0, Color32::from_rgb(130, 135, 145)), StrokeKind::Outside);
 
         // Optional millimetre snap/reference grid on paper
         if self.frame_ed.show_grid {
@@ -2586,18 +2139,12 @@ impl App {
             let grid_col = Color32::from_rgb(236, 240, 246);
             let mut gx = g_step;
             while gx < paper_sz[0] {
-                painter.line_segment(
-                    [to_screen([gx, 0.0]), to_screen([gx, paper_sz[1]])],
-                    Stroke::new(1.0, grid_col),
-                );
+                painter.line_segment([to_screen([gx, 0.0]), to_screen([gx, paper_sz[1]])], Stroke::new(1.0, grid_col));
                 gx += g_step;
             }
             let mut gy = g_step;
             while gy < paper_sz[1] {
-                painter.line_segment(
-                    [to_screen([0.0, gy]), to_screen([paper_sz[0], gy])],
-                    Stroke::new(1.0, grid_col),
-                );
+                painter.line_segment([to_screen([0.0, gy]), to_screen([paper_sz[0], gy])], Stroke::new(1.0, grid_col));
                 gy += g_step;
             }
         }
@@ -2607,20 +2154,10 @@ impl App {
             .project
             .sheet(self.cur_sheet)
             .cloned()
-            .or_else(|| {
-                self.project
-                    .sheets
-                    .iter()
-                    .find(|s| (s.doc_type == DocType::Cover) == self.frame_ed.cover_mode)
-                    .cloned()
-            })
+            .or_else(|| self.project.sheets.iter().find(|s| (s.doc_type == DocType::Cover) == self.frame_ed.cover_mode).cloned())
             .unwrap_or_else(|| Sheet {
                 id: 1,
-                name: if self.frame_ed.cover_mode {
-                    "0".into()
-                } else {
-                    "1".into()
-                },
+                name: if self.frame_ed.cover_mode { "0".into() } else { "1".into() },
                 title: if self.frame_ed.cover_mode {
                     "Cover Sheet".into()
                 } else {
@@ -2694,17 +2231,14 @@ impl App {
                                     if let Some(g) = self.frame_ed.draft.graphics.get(gi).cloned() {
                                         match g {
                                             FrameGraphic::Line { a, b, .. } => {
-                                                if dist2(raw_mm, a) <= handle_tol_mm * handle_tol_mm
-                                                {
+                                                if dist2(raw_mm, a) <= handle_tol_mm * handle_tol_mm {
                                                     self.frame_ed.drag = Some(FrameDrag::LineEnd {
                                                         idx: gi,
                                                         end_b: false,
                                                         base: self.frame_ed.draft.clone(),
                                                     });
                                                     started_handle = true;
-                                                } else if dist2(raw_mm, b)
-                                                    <= handle_tol_mm * handle_tol_mm
-                                                {
+                                                } else if dist2(raw_mm, b) <= handle_tol_mm * handle_tol_mm {
                                                     self.frame_ed.drag = Some(FrameDrag::LineEnd {
                                                         idx: gi,
                                                         end_b: true,
@@ -2715,40 +2249,29 @@ impl App {
                                             }
                                             FrameGraphic::Circle { c, r, .. } => {
                                                 let hp = [c[0] + r, c[1]];
-                                                if dist2(raw_mm, hp)
-                                                    <= handle_tol_mm * handle_tol_mm
-                                                {
-                                                    self.frame_ed.drag =
-                                                        Some(FrameDrag::CircleRadius {
-                                                            idx: gi,
-                                                            base: self.frame_ed.draft.clone(),
-                                                        });
+                                                if dist2(raw_mm, hp) <= handle_tol_mm * handle_tol_mm {
+                                                    self.frame_ed.drag = Some(FrameDrag::CircleRadius {
+                                                        idx: gi,
+                                                        base: self.frame_ed.draft.clone(),
+                                                    });
                                                     started_handle = true;
                                                 }
                                             }
                                             FrameGraphic::Rect { a, b, .. } => {
                                                 let lo = [a[0].min(b[0]), a[1].min(b[1])];
                                                 let hi = [a[0].max(b[0]), a[1].max(b[1])];
-                                                let corners =
-                                                    [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+                                                let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
                                                 if let Some(ci) = (0..4).find(|&c_idx| {
-                                                    dist2(raw_mm, corners[c_idx])
-                                                        <= handle_tol_mm * handle_tol_mm
+                                                    dist2(raw_mm, corners[c_idx]) <= handle_tol_mm * handle_tol_mm
                                                 }) {
-                                                    self.frame_ed.drag =
-                                                        Some(FrameDrag::ResizeBox {
-                                                            sel: cur_sel,
-                                                            corner: ci as u8,
-                                                            start_mm: snapped_mm,
-                                                            orig_rect: [
-                                                                lo[0],
-                                                                lo[1],
-                                                                hi[0] - lo[0],
-                                                                hi[1] - lo[1],
-                                                            ],
-                                                            scale_x: 1.0,
-                                                            base: self.frame_ed.draft.clone(),
-                                                        });
+                                                    self.frame_ed.drag = Some(FrameDrag::ResizeBox {
+                                                        sel: cur_sel,
+                                                        corner: ci as u8,
+                                                        start_mm: snapped_mm,
+                                                        orig_rect: [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]],
+                                                        scale_x: 1.0,
+                                                        base: self.frame_ed.draft.clone(),
+                                                    });
                                                     started_handle = true;
                                                 }
                                             }
@@ -2763,10 +2286,9 @@ impl App {
                                     let _ = ci_idx;
                                     if let Some((lo, hi)) = self.frame_ed.item_bounds(cur_sel) {
                                         let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
-                                        if let Some(corner_i) = (0..4).find(|&k| {
-                                            dist2(raw_mm, corners[k])
-                                                <= handle_tol_mm * handle_tol_mm
-                                        }) {
+                                        if let Some(corner_i) =
+                                            (0..4).find(|&k| dist2(raw_mm, corners[k]) <= handle_tol_mm * handle_tol_mm)
+                                        {
                                             let (orig_r, kx) = match cur_sel {
                                                 FrameItemSel::TitleCell(idx) => {
                                                     let (_, k) = self.frame_ed.draft.title_origin();
@@ -2831,27 +2353,15 @@ impl App {
                 let snapped_mm = self.frame_ed.snap_pt(to_mm(pos));
                 if let Some(drag) = self.frame_ed.drag.clone() {
                     match drag {
-                        FrameDrag::Move {
-                            sel,
-                            start_mm,
-                            base,
-                        } => {
+                        FrameDrag::Move { sel, start_mm, base } => {
                             let dx = snapped_mm[0] - start_mm[0];
                             let dy = snapped_mm[1] - start_mm[1];
                             self.frame_ed.move_item_from_base(sel, &base, dx, dy);
                         }
-                        FrameDrag::ResizeBox {
-                            sel,
-                            corner,
-                            start_mm,
-                            orig_rect,
-                            scale_x,
-                            base,
-                        } => {
+                        FrameDrag::ResizeBox { sel, corner, start_mm, orig_rect, scale_x, base } => {
                             let dx = (snapped_mm[0] - start_mm[0]) / scale_x.max(0.05);
                             let dy = snapped_mm[1] - start_mm[1];
-                            let (mut x, mut y, mut w, mut h) =
-                                (orig_rect[0], orig_rect[1], orig_rect[2], orig_rect[3]);
+                            let (mut x, mut y, mut w, mut h) = (orig_rect[0], orig_rect[1], orig_rect[2], orig_rect[3]);
                             match corner {
                                 0 => {
                                     x += dx;
@@ -2909,9 +2419,7 @@ impl App {
                                     }
                                 }
                                 FrameItemSel::Graphic(i) => {
-                                    if let Some(FrameGraphic::Rect { a, b, .. }) =
-                                        self.frame_ed.draft.graphics.get_mut(i)
-                                    {
+                                    if let Some(FrameGraphic::Rect { a, b, .. }) = self.frame_ed.draft.graphics.get_mut(i) {
                                         *a = [round2(x), round2(y)];
                                         *b = [round2(x + w), round2(y + h)];
                                     }
@@ -2921,9 +2429,7 @@ impl App {
                         }
                         FrameDrag::LineEnd { idx, end_b, base } => {
                             self.frame_ed.draft = base;
-                            if let Some(FrameGraphic::Line { a, b, .. }) =
-                                self.frame_ed.draft.graphics.get_mut(idx)
-                            {
+                            if let Some(FrameGraphic::Line { a, b, .. }) = self.frame_ed.draft.graphics.get_mut(idx) {
                                 if end_b {
                                     *b = snapped_mm;
                                 } else {
@@ -2933,12 +2439,8 @@ impl App {
                         }
                         FrameDrag::CircleRadius { idx, base } => {
                             self.frame_ed.draft = base;
-                            if let Some(FrameGraphic::Circle { c, r, .. }) =
-                                self.frame_ed.draft.graphics.get_mut(idx)
-                            {
-                                let nr = ((snapped_mm[0] - c[0]).powi(2)
-                                    + (snapped_mm[1] - c[1]).powi(2))
-                                .sqrt();
+                            if let Some(FrameGraphic::Circle { c, r, .. }) = self.frame_ed.draft.graphics.get_mut(idx) {
+                                let nr = ((snapped_mm[0] - c[0]).powi(2) + (snapped_mm[1] - c[1]).powi(2)).sqrt();
                                 *r = round2(nr.max(0.5));
                             }
                         }
@@ -2965,11 +2467,7 @@ impl App {
                             self.frame_ed.push_undo_state(base);
                         }
                     }
-                    FrameDrag::CreateBox {
-                        tool,
-                        start_mm,
-                        cur_mm,
-                    } => {
+                    FrameDrag::CreateBox { tool, start_mm, cur_mm } => {
                         self.finish_create_box_tool(tool, start_mm, cur_mm);
                     }
                 }
@@ -3003,14 +2501,8 @@ impl App {
                                     value: tok.clone(),
                                     size: self.frame_ed.text_size,
                                     center: false,
-                                    fill: self
-                                        .frame_ed
-                                        .use_fill_color
-                                        .then_some(self.frame_ed.fill_color),
-                                    ink: self
-                                        .frame_ed
-                                        .use_stroke_color
-                                        .then_some(self.frame_ed.stroke_color),
+                                    fill: self.frame_ed.use_fill_color.then_some(self.frame_ed.fill_color),
+                                    ink: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                                 });
                                 self.frame_ed.sel = Some(FrameItemSel::CoverCell(idx));
                             } else {
@@ -3027,14 +2519,8 @@ impl App {
                                     value: tok.clone(),
                                     size: self.frame_ed.text_size,
                                     center: false,
-                                    fill: self
-                                        .frame_ed
-                                        .use_fill_color
-                                        .then_some(self.frame_ed.fill_color),
-                                    ink: self
-                                        .frame_ed
-                                        .use_stroke_color
-                                        .then_some(self.frame_ed.stroke_color),
+                                    fill: self.frame_ed.use_fill_color.then_some(self.frame_ed.fill_color),
+                                    ink: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                                 });
                                 self.frame_ed.sel = Some(FrameItemSel::TitleCell(idx));
                             }
@@ -3047,17 +2533,13 @@ impl App {
                                 size: self.frame_ed.text_size,
                                 align: Align::Left,
                                 vertical: false,
-                                color: self
-                                    .frame_ed
-                                    .use_stroke_color
-                                    .then_some(self.frame_ed.stroke_color),
+                                color: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                                 scope: self.frame_ed.active_scope(),
                             });
                             self.frame_ed.sel = Some(FrameItemSel::Text(idx));
                         }
                         self.frame_ed.right_tab = FrameInspectorTab::Inspector;
-                        self.frame_ed.status =
-                            format!("Placed {tok} at ({:.1}, {:.1}) mm", p[0], p[1]);
+                        self.frame_ed.status = format!("Placed {tok} at ({:.1}, {:.1}) mm", p[0], p[1]);
                     }
                     FrameTool::AddText => {
                         self.frame_ed.push_undo();
@@ -3069,10 +2551,7 @@ impl App {
                             size: self.frame_ed.text_size,
                             align: Align::Left,
                             vertical: false,
-                            color: self
-                                .frame_ed
-                                .use_stroke_color
-                                .then_some(self.frame_ed.stroke_color),
+                            color: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                             scope: self.frame_ed.active_scope(),
                         });
                         self.frame_ed.sel = Some(FrameItemSel::Text(idx));
@@ -3104,10 +2583,7 @@ impl App {
                 closed: self.frame_ed.poly_closed,
                 width: self.frame_ed.stroke_width,
                 style: self.frame_ed.stroke_style,
-                color: self
-                    .frame_ed
-                    .use_stroke_color
-                    .then_some(self.frame_ed.stroke_color),
+                color: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                 fill: (self.frame_ed.poly_closed && self.frame_ed.use_fill_color)
                     .then_some(self.frame_ed.fill_color),
                 scope: self.frame_ed.active_scope(),
@@ -3119,20 +2595,13 @@ impl App {
 
         // ── Draw Rubber-Band Tool Preview ──
         let preview_stroke = Stroke::new(1.5, Color32::from_rgb(0, 120, 215));
-        if let Some(FrameDrag::CreateBox {
-            tool,
-            start_mm,
-            cur_mm,
-        }) = &self.frame_ed.drag
-        {
+        if let Some(FrameDrag::CreateBox { tool, start_mm, cur_mm }) = &self.frame_ed.drag {
             match tool {
                 FrameTool::Line => {
-                    painter
-                        .line_segment([to_screen(*start_mm), to_screen(*cur_mm)], preview_stroke);
+                    painter.line_segment([to_screen(*start_mm), to_screen(*cur_mm)], preview_stroke);
                 }
                 FrameTool::Circle => {
-                    let r = ((cur_mm[0] - start_mm[0]).powi(2) + (cur_mm[1] - start_mm[1]).powi(2))
-                        .sqrt();
+                    let r = ((cur_mm[0] - start_mm[0]).powi(2) + (cur_mm[1] - start_mm[1]).powi(2)).sqrt();
                     painter.circle_stroke(to_screen(*start_mm), r * z, preview_stroke);
                 }
                 FrameTool::Rect | FrameTool::AddCell => {
@@ -3143,12 +2612,7 @@ impl App {
             }
         }
         if self.frame_ed.tool == FrameTool::Poly && !self.frame_ed.poly_pts.is_empty() {
-            let mut pts_s: Vec<Pos2> = self
-                .frame_ed
-                .poly_pts
-                .iter()
-                .map(|q| to_screen(*q))
-                .collect();
+            let mut pts_s: Vec<Pos2> = self.frame_ed.poly_pts.iter().map(|q| to_screen(*q)).collect();
             if let Some(m) = self.frame_ed.mouse_mm {
                 pts_s.push(to_screen(self.frame_ed.snap_pt(m)));
             }
@@ -3182,30 +2646,18 @@ impl App {
                     if let Some(g) = self.frame_ed.draft.graphics.get(gi) {
                         match g {
                             FrameGraphic::Line { a, b, .. } => {
-                                painter.line_segment(
-                                    [to_screen(*a), to_screen(*b)],
-                                    Stroke::new(2.0, sel_col),
-                                );
+                                painter.line_segment([to_screen(*a), to_screen(*b)], Stroke::new(2.0, sel_col));
                                 draw_handle(*a);
                                 draw_handle(*b);
                             }
                             FrameGraphic::Circle { c, r, .. } => {
-                                painter.circle_stroke(
-                                    to_screen(*c),
-                                    *r * z,
-                                    Stroke::new(1.6, sel_col),
-                                );
+                                painter.circle_stroke(to_screen(*c), *r * z, Stroke::new(1.6, sel_col));
                                 draw_handle([c[0] + *r, c[1]]);
                             }
                             _ => {
                                 if let Some((lo, hi)) = self.frame_ed.item_bounds(sel) {
                                     let r = Rect::from_min_max(to_screen(lo), to_screen(hi));
-                                    painter.rect_stroke(
-                                        r,
-                                        0.0,
-                                        Stroke::new(1.6, sel_col),
-                                        StrokeKind::Outside,
-                                    );
+                                    painter.rect_stroke(r, 0.0, Stroke::new(1.6, sel_col), StrokeKind::Outside);
                                     if matches!(g, FrameGraphic::Rect { .. }) {
                                         for hp in [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]] {
                                             draw_handle(hp);
@@ -3244,14 +2696,8 @@ impl App {
         let w = (hi[0] - lo[0]).max(2.0);
         let h = (hi[1] - lo[1]).max(2.0);
         let scope = self.frame_ed.active_scope();
-        let stroke_col = self
-            .frame_ed
-            .use_stroke_color
-            .then_some(self.frame_ed.stroke_color);
-        let fill_col = self
-            .frame_ed
-            .use_fill_color
-            .then_some(self.frame_ed.fill_color);
+        let stroke_col = self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color);
+        let fill_col = self.frame_ed.use_fill_color.then_some(self.frame_ed.fill_color);
 
         match tool {
             FrameTool::Line => {
@@ -3287,11 +2733,7 @@ impl App {
                 self.frame_ed.status = "Created rectangle".into();
             }
             FrameTool::Circle => {
-                let r = round2(
-                    ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2))
-                        .sqrt()
-                        .max(1.0),
-                );
+                let r = round2(((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt().max(1.0));
                 self.frame_ed.push_undo();
                 let idx = self.frame_ed.draft.graphics.len();
                 self.frame_ed.draft.graphics.push(FrameGraphic::Circle {
@@ -3346,8 +2788,7 @@ impl App {
                 }
                 self.frame_ed.tool = FrameTool::Select;
                 self.frame_ed.right_tab = FrameInspectorTab::Inspector;
-                self.frame_ed.status =
-                    "Created cell box — edit label & attribute in Inspector".into();
+                self.frame_ed.status = "Created cell box — edit label & attribute in Inspector".into();
             }
             _ => {}
         }
@@ -3363,18 +2804,9 @@ impl App {
         let first = reports::update_report_sheets(&mut self.project, &d, kind);
         self.derived = d;
         if let Some(first) = first {
-            let n = self
-                .project
-                .sheets
-                .iter()
-                .filter(|s| s.report == Some(kind))
-                .count();
+            let n = self.project.sheets.iter().filter(|s| s.report == Some(kind)).count();
             self.goto_sheet(first);
-            self.log(format!(
-                "I - {} {} as {n} sheet(s)",
-                kind.title(),
-                if existed { "updated" } else { "inserted" }
-            ));
+            self.log(format!("I - {} {} as {n} sheet(s)", kind.title(), if existed { "updated" } else { "inserted" }));
         }
     }
 
@@ -3405,12 +2837,7 @@ impl App {
     pub(crate) fn open_terminal_plan_dialog(&mut self) {
         let mut available: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for d in self.project.devices.values() {
-            if self
-                .project
-                .device_comp(d)
-                .map(|c| c.kind == CompKind::Terminal)
-                .unwrap_or(false)
-            {
+            if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
                 available.insert(self.project.designation(d));
             }
         }

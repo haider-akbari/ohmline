@@ -18,16 +18,7 @@ pub trait Pen {
     fn circle(&mut self, c: [f32; 2], r: f32, w: f32, col: Rgb, fill: Option<Rgb>);
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>);
     /// Text anchored vertically at its middle. `vertical` = rotated 90° (reads bottom→top).
-    fn text(
-        &mut self,
-        p: [f32; 2],
-        h: f32,
-        s: &str,
-        align: Align,
-        vertical: bool,
-        c: Rgb,
-        mono: bool,
-    );
+    fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool);
     /// Bitmap image inside `[a, b]` in sheet millimetres (G47).
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let _ = img;
@@ -65,13 +56,7 @@ pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
 
 /// Render a plot frame `f` for `sheet` (used both by live sheet/PDF rendering and by the Plot Frame Editor preview).
 /// When `expand_placeholders` is `false`, `{sheet}`, `{title}`, `{attr:...}` etc. are shown literally as `{...}` tags.
-pub fn draw_frame_with_mode(
-    p: &Project,
-    sheet: &Sheet,
-    f: &FrameDef,
-    expand_placeholders: bool,
-    pen: &mut dyn Pen,
-) {
+pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_placeholders: bool, pen: &mut dyn Pen) {
     let cb = f.col_bounds();
     let rb = f.row_bounds();
     let (lo, hi) = (f.frame_lo(), f.frame_hi());
@@ -86,24 +71,8 @@ pub fn draw_frame_with_mode(
             pen.line([x0, hi[1]], [x0, size[1]], 0.18, FRAME_INK);
         }
         let cx = (x0 + x1) / 2.0;
-        pen.text(
-            [cx, lo[1] / 2.0],
-            2.0,
-            &(i + 1).to_string(),
-            Align::Center,
-            false,
-            FRAME_INK,
-            false,
-        );
-        pen.text(
-            [cx, (hi[1] + size[1]) / 2.0],
-            2.0,
-            &(i + 1).to_string(),
-            Align::Center,
-            false,
-            FRAME_INK,
-            false,
-        );
+        pen.text([cx, lo[1] / 2.0], 2.0, &(i + 1).to_string(), Align::Center, false, FRAME_INK, false);
+        pen.text([cx, (hi[1] + size[1]) / 2.0], 2.0, &(i + 1).to_string(), Align::Center, false, FRAME_INK, false);
     }
     for i in 0..nr {
         let (y0, y1) = (rb[i], rb[i + 1]);
@@ -113,44 +82,20 @@ pub fn draw_frame_with_mode(
         }
         let cy = (y0 + y1) / 2.0;
         let n = f.row_label(i);
-        pen.text(
-            [lo[0] / 2.0, cy],
-            2.0,
-            &n,
-            Align::Center,
-            false,
-            FRAME_INK,
-            false,
-        );
-        pen.text(
-            [(hi[0] + size[0]) / 2.0, cy],
-            2.0,
-            &n,
-            Align::Center,
-            false,
-            FRAME_INK,
-            false,
-        );
+        pen.text([lo[0] / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
+        pen.text([(hi[0] + size[0]) / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
     }
     // note strip on the left: the legal note written upwards
     let sx = f.area_lo()[0];
     // the Utility cover sheet has its own left panel instead of the note strip (U14)
     let strip = !(f.template == FrameTemplate::Utility && sheet.doc_type == DocType::Cover);
     if strip && sx > lo[0] + 0.5 {
-        let ty = if sheet.doc_type == DocType::Cover {
-            hi[1]
-        } else {
-            f.title_y()
-        };
+        let ty = if sheet.doc_type == DocType::Cover { hi[1] } else { f.title_y() };
         let note_bottom = ty - 12.5;
         pen.line([sx, lo[1]], [sx, ty], 0.3, FRAME_INK);
         pen.line([lo[0], note_bottom], [sx, note_bottom], 0.18, FRAME_INK);
         let note = if expand_placeholders {
-            expand_frame_text(
-                p,
-                sheet,
-                &p.attributes.get("Disclaimer").cloned().unwrap_or_default(),
-            )
+            expand_frame_text(p, sheet, &p.attributes.get("Disclaimer").cloned().unwrap_or_default())
         } else {
             "{attr:Disclaimer}".into()
         };
@@ -159,39 +104,15 @@ pub fn draw_frame_with_mode(
         let x_first = (lo[0] + sx) / 2.0 - step * (lines.len() as f32 - 1.0) / 2.0;
         let cy = (lo[1] + note_bottom) / 2.0;
         for (i, l) in lines.iter().enumerate() {
-            pen.text(
-                [x_first + step * i as f32, cy],
-                2.0,
-                l,
-                Align::Center,
-                true,
-                INK,
-                false,
-            );
+            pen.text([x_first + step * i as f32, cy], 2.0, l, Align::Center, true, INK, false);
         }
         let path = p.attributes.get("File path").cloned().unwrap_or_default();
         if !path.is_empty() {
-            pen.text(
-                [lo[0] + 3.0, hi[1] - 1.0],
-                1.5,
-                &path,
-                Align::Left,
-                true,
-                INK,
-                false,
-            );
+            pen.text([lo[0] + 3.0, hi[1] - 1.0], 1.5, &path, Align::Left, true, INK, false);
         }
     }
     if sheet.doc_type == DocType::Cover {
-        draw_cells_mode(
-            p,
-            sheet,
-            &f.cover_cells,
-            [0.0, 0.0],
-            1.0,
-            expand_placeholders,
-            pen,
-        );
+        draw_cells_mode(p, sheet, &f.cover_cells, [0.0, 0.0], 1.0, expand_placeholders, pen);
     } else if f.title_h > 0.0 {
         let y0 = f.title_y();
         pen.line([lo[0], y0], [hi[0], y0], 0.35, FRAME_INK);
@@ -222,34 +143,16 @@ fn expand_depth(p: &Project, sheet: &Sheet, s: &str, depth: u8) -> String {
             "title" => p.tr(&sheet.title),
             // U14: a title "LINE 1 | LINE 2" is drawn in two lines
             "title1" => p.tr(sheet.title.split('|').next().unwrap_or("").trim()),
-            "title2" => p.tr(sheet
-                .title
-                .split_once('|')
-                .map(|x| x.1.trim())
-                .unwrap_or("")),
+            "title2" => p.tr(sheet.title.split_once('|').map(|x| x.1.trim()).unwrap_or("")),
             // U14: general notes, one per line or separated by ";", numbered
             "notes" => {
-                let n = p
-                    .attributes
-                    .get("General notes")
-                    .cloned()
-                    .unwrap_or_default();
-                n.split(['\n', ';'])
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .enumerate()
-                    .map(|(i, l)| format!("{}. {}", i + 1, p.tr(l)))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                let n = p.attributes.get("General notes").cloned().unwrap_or_default();
+                n.split(['\n', ';']).map(str::trim).filter(|l| !l.is_empty()).enumerate().map(|(i, l)| format!("{}. {}", i + 1, p.tr(l))).collect::<Vec<_>>().join("\n")
             }
             k if k.starts_with("logo:") => format!("{{{k}}}"),
             // the title when it adds something to the document type
             "subtitle" => {
-                if sheet
-                    .title
-                    .trim()
-                    .eq_ignore_ascii_case(doc_type_name(sheet))
-                {
+                if sheet.title.trim().eq_ignore_ascii_case(doc_type_name(sheet)) {
                     String::new()
                 } else {
                     p.tr(&sheet.title)
@@ -291,15 +194,9 @@ fn expand_depth(p: &Project, sheet: &Sheet, s: &str, depth: u8) -> String {
                     "checked" => 4,
                     _ => 5,
                 };
-                h.get(n.saturating_sub(1))
-                    .map(|r| r[i].clone())
-                    .unwrap_or_default()
+                h.get(n.saturating_sub(1)).map(|r| r[i].clone()).unwrap_or_default()
             }
-            "revision" => p
-                .revisions
-                .last()
-                .map(|r| r.index())
-                .unwrap_or_else(|| sheet.issue.clone()),
+            "revision" => p.revisions.last().map(|r| r.index()).unwrap_or_else(|| sheet.issue.clone()),
             k => format!("{{{k}}}"),
         };
         out += &v;
@@ -333,14 +230,7 @@ fn draw_title_block(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     draw_cells_mode(p, sheet, &f.cells, o, k, true, pen);
 }
 
-fn draw_styled_seg(
-    pen: &mut dyn Pen,
-    a: [f32; 2],
-    b: [f32; 2],
-    w: f32,
-    style: LineStyle,
-    col: Rgb,
-) {
+fn draw_styled_seg(pen: &mut dyn Pen, a: [f32; 2], b: [f32; 2], w: f32, style: LineStyle, col: Rgb) {
     match style {
         LineStyle::Solid => pen.line(a, b, w, col),
         LineStyle::Dashed => pen.dashed(a, b, w, col),
@@ -353,27 +243,12 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
     let su = (sx + sy) * 0.5;
     let map = |p: [f32; 2]| [ox + p[0] * sx, oy + p[1] * sy];
     match g {
-        FrameGraphic::Line {
-            a,
-            b,
-            width,
-            style,
-            color,
-            ..
-        } => {
+        FrameGraphic::Line { a, b, width, style, color, .. } => {
             let col = color.unwrap_or(FRAME_INK);
             let lw = (width * su).clamp(0.08, 5.0);
             draw_styled_seg(pen, map(*a), map(*b), lw, *style, col);
         }
-        FrameGraphic::Rect {
-            a,
-            b,
-            width,
-            style,
-            color,
-            fill,
-            ..
-        } => {
+        FrameGraphic::Rect { a, b, width, style, color, fill, .. } => {
             let col = color.unwrap_or(FRAME_INK);
             let lw = (width * su).clamp(0.08, 5.0);
             let (ma, mb) = (map(*a), map(*b));
@@ -391,15 +266,7 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
                 }
             }
         }
-        FrameGraphic::Circle {
-            c,
-            r,
-            width,
-            style,
-            color,
-            fill,
-            ..
-        } => {
+        FrameGraphic::Circle { c, r, width, style, color, fill, .. } => {
             let col = color.unwrap_or(FRAME_INK);
             let lw = (width * su).clamp(0.08, 5.0);
             let mc = map(*c);
@@ -422,15 +289,7 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
                 }
             }
         }
-        FrameGraphic::Poly {
-            pts,
-            closed,
-            width,
-            style,
-            color,
-            fill,
-            ..
-        } => {
+        FrameGraphic::Poly { pts, closed, width, style, color, fill, .. } => {
             if pts.len() < 2 {
                 return;
             }
@@ -495,13 +354,7 @@ fn draw_frame_text_item(
 }
 
 /// Draw custom frame images, DXF groups, vector primitives, and free/attribute texts matching `sheet.doc_type`.
-fn draw_frame_extras(
-    p: &Project,
-    sheet: &Sheet,
-    f: &FrameDef,
-    expand_placeholders: bool,
-    pen: &mut dyn Pen,
-) {
+fn draw_frame_extras(p: &Project, sheet: &Sheet, f: &FrameDef, expand_placeholders: bool, pen: &mut dyn Pen) {
     // 1. Embedded raster images (logos, stamps, diagrams)
     for im in &f.images {
         if !im.scope.matches(sheet.doc_type) {
@@ -547,12 +400,7 @@ fn draw_frame_extras(
 /// First-angle projection symbol (truncated cone seen from the side and from the end).
 fn draw_projection_symbol(c: [f32; 2], h: f32, pen: &mut dyn Pen) {
     let s = h / 8.0;
-    let cone = [
-        [c[0] - 9.0 * s, c[1] - 1.5 * s],
-        [c[0] - 1.5 * s, c[1] - 3.2 * s],
-        [c[0] - 1.5 * s, c[1] + 3.2 * s],
-        [c[0] - 9.0 * s, c[1] + 1.5 * s],
-    ];
+    let cone = [[c[0] - 9.0 * s, c[1] - 1.5 * s], [c[0] - 1.5 * s, c[1] - 3.2 * s], [c[0] - 1.5 * s, c[1] + 3.2 * s], [c[0] - 9.0 * s, c[1] + 1.5 * s]];
     pen.poly(&cone, true, 0.2, INK, None);
     pen.line([c[0] - 11.0 * s, c[1]], [c[0] + 0.0 * s, c[1]], 0.13, INK);
     let e = [c[0] + 5.5 * s, c[1]];
@@ -575,11 +423,7 @@ fn draw_cells_mode(
         let a = [origin[0] + c.x * k, origin[1] + c.y];
         let b = [origin[0] + (c.x + c.w) * k, origin[1] + c.y + c.h];
         // a coloured box on its own background (cover panel) needs no outline
-        if c.fill.is_some()
-            && c.fill == cells.first().and_then(|f| f.fill)
-            && c.ink.is_some()
-            && !std::ptr::eq(c, &cells[0])
-        {
+        if c.fill.is_some() && c.fill == cells.first().and_then(|f| f.fill) && c.ink.is_some() && !std::ptr::eq(c, &cells[0]) {
             pen.rect(a, b, 0.0, c.fill.unwrap(), c.fill);
         } else {
             pen.rect(a, b, 0.18, FRAME_INK, c.fill);
@@ -589,36 +433,15 @@ fn draw_cells_mode(
         let cell_label = p.tr(&c.label);
         if !cell_label.is_empty() {
             let lh = (c.size * 0.8).clamp(1.3, 3.0);
-            pen.text(
-                [a[0] + 1.0, a[1] + lh * 0.9],
-                lh,
-                &cell_label,
-                Align::Left,
-                false,
-                ink,
-                false,
-            );
+            pen.text([a[0] + 1.0, a[1] + lh * 0.9], lh, &cell_label, Align::Left, false, ink, false);
             if c.h > lh * 3.0 {
                 top += lh * 1.6;
             }
         }
         // U14: a logo cell shows the image from Project Settings, else the company name
-        if let Some(key) = c
-            .value
-            .trim()
-            .strip_prefix("{logo:")
-            .and_then(|k| k.strip_suffix('}'))
-        {
+        if let Some(key) = c.value.trim().strip_prefix("{logo:").and_then(|k| k.strip_suffix('}')) {
             if !expand_placeholders {
-                pen.text(
-                    [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
-                    c.size.clamp(0.8, 20.0),
-                    c.value.trim(),
-                    Align::Center,
-                    false,
-                    ink,
-                    true,
-                );
+                pen.text([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], c.size.clamp(0.8, 20.0), c.value.trim(), Align::Center, false, ink, true);
                 continue;
             }
             // "{logo:Client?}": nothing when no logo is set; otherwise the company name stands in
@@ -629,54 +452,26 @@ fn draw_cells_mode(
             if let Some(img) = p.logos.get(key) {
                 let (bw, bh) = (b[0] - a[0] - 2.0, b[1] - a[1] - 2.0);
                 let asp = img.height as f32 / img.width.max(1) as f32;
-                let (w, h) = if bw * asp <= bh {
-                    (bw, bw * asp)
-                } else {
-                    (bh / asp, bh)
-                };
+                let (w, h) = if bw * asp <= bh { (bw, bw * asp) } else { (bh / asp, bh) };
                 let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-                pen.image(
-                    [m[0] - w / 2.0, m[1] - h / 2.0],
-                    [m[0] + w / 2.0, m[1] + h / 2.0],
-                    img,
-                );
+                pen.image([m[0] - w / 2.0, m[1] - h / 2.0], [m[0] + w / 2.0, m[1] + h / 2.0], img);
                 continue;
             }
-            let name = if fallback && key == "Company" {
-                p.attributes.get("Company").cloned().unwrap_or_default()
-            } else {
-                String::new()
-            };
+            let name = if fallback && key == "Company" { p.attributes.get("Company").cloned().unwrap_or_default() } else { String::new() };
             if !name.is_empty() {
-                pen.text(
-                    [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
-                    c.size.clamp(0.8, 20.0),
-                    &p.tr(&name),
-                    Align::Center,
-                    false,
-                    ink,
-                    false,
-                );
+                pen.text([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], c.size.clamp(0.8, 20.0), &p.tr(&name), Align::Center, false, ink, false);
             }
             continue;
         }
         if c.value.trim() == "{symbol:projection}" {
-            draw_projection_symbol(
-                [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
-                (b[1] - a[1]).min(12.0),
-                pen,
-            );
+            draw_projection_symbol([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], (b[1] - a[1]).min(12.0), pen);
             continue;
         }
         let text = if !expand_placeholders {
             c.value.clone()
         } else {
             let expanded = expand_frame_text(p, sheet, &c.value);
-            if c.value.contains('{') {
-                expanded
-            } else {
-                p.tr(&expanded)
-            }
+            if c.value.contains('{') { expanded } else { p.tr(&expanded) }
         };
         // blank lines keep their space (as in the subject box), but a box of blanks draws nothing
         let lines: Vec<&str> = text.lines().collect();
@@ -686,38 +481,16 @@ fn draw_cells_mode(
         let size = c.size.clamp(0.8, 20.0);
         let step = size * 1.35;
         // a labelled box puts its text under the label, others centre it
-        let first_y = if !cell_label.is_empty() && c.h > size * 4.0 {
-            top + size * 1.6
-        } else {
-            (top + b[1]) / 2.0 - step * (lines.len() as f32 - 1.0) / 2.0
-        };
+        let first_y = if !cell_label.is_empty() && c.h > size * 4.0 { top + size * 1.6 } else { (top + b[1]) / 2.0 - step * (lines.len() as f32 - 1.0) / 2.0 };
         let mut y = first_y;
         // a labelled one-line box writes the value beside the label
         let beside = !cell_label.is_empty() && c.h <= size * 4.0;
-        let x_left = if beside {
-            a[0] + 1.0
-                + cell_label.chars().count() as f32 * (c.size * 0.8).clamp(1.3, 3.0) * 0.6
-                + 2.0
-        } else {
-            a[0] + 1.5
-        };
+        let x_left = if beside { a[0] + 1.0 + cell_label.chars().count() as f32 * (c.size * 0.8).clamp(1.3, 3.0) * 0.6 + 2.0 } else { a[0] + 1.5 };
         for l in lines {
             let max_chars = (((b[0] - x_left.max(a[0])) - 1.0) / (size * 0.6)).max(1.0) as usize;
-            let clipped: String = if l.chars().count() > max_chars {
-                l.chars().take(max_chars).collect()
-            } else {
-                l.to_string()
-            };
+            let clipped: String = if l.chars().count() > max_chars { l.chars().take(max_chars).collect() } else { l.to_string() };
             if c.center && !beside {
-                pen.text(
-                    [(a[0] + b[0]) / 2.0, y],
-                    size,
-                    &clipped,
-                    Align::Center,
-                    false,
-                    ink,
-                    false,
-                );
+                pen.text([(a[0] + b[0]) / 2.0, y], size, &clipped, Align::Center, false, ink, false);
             } else {
                 pen.text([x_left, y], size, &clipped, Align::Left, false, ink, false);
             }
@@ -754,15 +527,7 @@ fn draw_fields(p: &Project, sheet_id: Id, pen: &mut dyn Pen) {
             tag += &format!("  {}", p.tr(&f.text));
         }
         if !tag.is_empty() {
-            pen.text(
-                [lo[0] + 1.2, lo[1] + 2.4],
-                2.5,
-                &tag,
-                Align::Left,
-                false,
-                ink,
-                false,
-            );
+            pen.text([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, ink, false);
         }
     }
 }
@@ -772,12 +537,7 @@ fn dotted(pen: &mut dyn Pen, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb) {
     if len < 0.01 {
         return;
     }
-    let at = |t: f32| {
-        [
-            a[0] + (b[0] - a[0]) * t / len,
-            a[1] + (b[1] - a[1]) * t / len,
-        ]
-    };
+    let at = |t: f32| [a[0] + (b[0] - a[0]) * t / len, a[1] + (b[1] - a[1]) * t / len];
     let mut t = 0.0;
     while t < len {
         pen.line(at(t), at((t + 0.3).min(len)), w, c);
@@ -790,12 +550,7 @@ fn dash_dot(pen: &mut dyn Pen, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb) {
     if len < 0.01 {
         return;
     }
-    let at = |t: f32| {
-        [
-            a[0] + (b[0] - a[0]) * t / len,
-            a[1] + (b[1] - a[1]) * t / len,
-        ]
-    };
+    let at = |t: f32| [a[0] + (b[0] - a[0]) * t / len, a[1] + (b[1] - a[1]) * t / len];
     let mut t = 0.0;
     while t < len {
         let e = (t + 5.0).min(len);
@@ -842,38 +597,12 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     pen.line([x0, y2], [x1, y2], 0.2, INK);
     pen.line([x_desc, y0], [x_desc, bottom], 0.2, INK);
     pen.line([x_idx, y0], [x_idx, bottom], 0.2, INK);
-    pen.text(
-        [(x0 + x_desc) / 2.0, (y0 + y1) / 2.0 + 0.4],
-        4.0,
-        "PAGE",
-        Align::Center,
-        false,
-        INK,
-        false,
-    );
-    pen.text(
-        [(x_desc + x_idx) / 2.0, (y0 + y1) / 2.0 + 0.4],
-        4.0,
-        "DESCRIPTION",
-        Align::Center,
-        false,
-        INK,
-        false,
-    );
-    pen.text(
-        [(x_idx + x1) / 2.0 - 20.0, (y0 + y1) / 2.0 + 0.4],
-        4.0,
-        "INDEX MODIFICATION",
-        Align::Center,
-        false,
-        INK,
-        false,
-    );
+    pen.text([(x0 + x_desc) / 2.0, (y0 + y1) / 2.0 + 0.4], 4.0, "PAGE", Align::Center, false, INK, false);
+    pen.text([(x_desc + x_idx) / 2.0, (y0 + y1) / 2.0 + 0.4], 4.0, "DESCRIPTION", Align::Center, false, INK, false);
+    pen.text([(x_idx + x1) / 2.0 - 20.0, (y0 + y1) / 2.0 + 0.4], 4.0, "INDEX MODIFICATION", Align::Center, false, INK, false);
     // index columns: the releases (or A..J before the first release)
     let heads: Vec<String> = if p.revisions.is_empty() {
-        (0..10)
-            .map(|i| ((b'A' + i as u8) as char).to_string())
-            .collect()
+        (0..10).map(|i| ((b'A' + i as u8) as char).to_string()).collect()
     } else {
         let mut v: Vec<String> = p.revisions.iter().take(10).map(|r| r.index()).collect();
         v.resize(10, String::new());
@@ -885,15 +614,7 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
         if i > 0 {
             pen.line([x, y1], [x, bottom], 0.15, INK);
         }
-        pen.text(
-            [x + cw / 2.0, (y1 + y2) / 2.0],
-            3.6,
-            h,
-            Align::Center,
-            false,
-            INK,
-            false,
-        );
+        pen.text([x + cw / 2.0, (y1 + y2) / 2.0], 3.6, h, Align::Center, false, INK, false);
     }
     for r in 0..per {
         let y = y2 + rh * (r + 1) as f32;
@@ -902,54 +623,18 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     for (r, s) in p.sheets.iter().skip(page * per).take(per).enumerate() {
         let yc = y2 + rh * r as f32 + rh / 2.0;
         let i = p.sheet_index(s.id) + 1;
-        pen.text(
-            [x0 + 3.0, yc],
-            3.4,
-            &i.to_string(),
-            Align::Left,
-            false,
-            INK,
-            false,
-        );
+        pen.text([x0 + 3.0, yc], 3.4, &i.to_string(), Align::Left, false, INK, false);
         let dt = doc_type_name(s);
         let dt_tr = p.tr(dt);
         let st_tr = p.tr(&s.title);
-        let desc = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) {
-            dt_tr
-        } else {
-            format!("{dt_tr} – {st_tr}")
-        };
-        pen.text(
-            [x_desc + 5.0, yc],
-            3.4,
-            &fit(&desc, x_idx - x_desc - 5.0, 3.4),
-            Align::Left,
-            false,
-            INK,
-            false,
-        );
+        let desc = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt_tr } else { format!("{dt_tr} – {st_tr}") };
+        pen.text([x_desc + 5.0, yc], 3.4, &fit(&desc, x_idx - x_desc - 5.0, 3.4), Align::Left, false, INK, false);
         if p.revisions.is_empty() {
-            pen.text(
-                [x_idx + cw / 2.0, yc],
-                3.4,
-                &s.issue,
-                Align::Center,
-                false,
-                INK,
-                false,
-            );
+            pen.text([x_idx + cw / 2.0, yc], 3.4, &s.issue, Align::Center, false, INK, false);
         } else {
             for (c, rev) in p.revisions.iter().take(10).enumerate() {
                 if rev.applies_to(s.id) {
-                    pen.text(
-                        [x_idx + cw * c as f32 + cw / 2.0, yc],
-                        3.0,
-                        &rev.index(),
-                        Align::Center,
-                        false,
-                        INK,
-                        false,
-                    );
+                    pen.text([x_idx + cw * c as f32 + cw / 2.0, yc], 3.0, &rev.index(), Align::Center, false, INK, false);
                 }
             }
         }
@@ -960,57 +645,19 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
 fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let a = p.frame.area_lo();
     let hi = p.frame.frame_hi();
-    let qty = p
-        .attributes
-        .get("Quantity")
-        .cloned()
-        .unwrap_or_else(|| "1".into());
-    pen.text(
-        [a[0] + 6.8, a[1] + 5.6],
-        3.8,
-        &format!("Quantity:  {qty}    Nos."),
-        Align::Left,
-        false,
-        INK,
-        false,
-    );
+    let qty = p.attributes.get("Quantity").cloned().unwrap_or_else(|| "1".into());
+    pen.text([a[0] + 6.8, a[1] + 5.6], 3.8, &format!("Quantity:  {qty}    Nos."), Align::Left, false, INK, false);
     let top = a[1] + 12.0;
     let rh = crate::listpages::BOM_ROW_H;
     let per = crate::listpages::bom_rows_per_page(p);
     let rows = crate::listpages::bom_sheet_rows(p);
     let page = sheet.report_page as usize;
     let template = p.settings.bom_layout == BomLayout::Template;
-    let xs = if template {
-        [
-            a[0],
-            a[0] + 14.0,
-            a[0] + 28.0,
-            a[0] + 78.0,
-            a[0] + 218.0,
-            a[0] + 268.0,
-            hi[0],
-        ]
-    } else {
-        [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]]
-    };
+    let xs = if template { [a[0], a[0] + 14.0, a[0] + 28.0, a[0] + 78.0, a[0] + 218.0, a[0] + 268.0, hi[0]] } else { [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]] };
     let heads = if template {
-        [
-            "Pos",
-            "No.",
-            "Article Number",
-            "Description",
-            "Manufacturer",
-            "Device designation",
-        ]
+        ["Pos", "No.", "Article Number", "Description", "Manufacturer", "Device designation"]
     } else {
-        [
-            "(Quantity) Designation",
-            "Location",
-            "Article Number",
-            "Manufacturer",
-            "Description",
-            "HLA",
-        ]
+        ["(Quantity) Designation", "Location", "Article Number", "Manufacturer", "Description", "HLA"]
     };
     pen.line([a[0], top], [hi[0], top], 0.3, INK);
     let bottom = top + rh * (per as f32 + 1.0);
@@ -1024,41 +671,17 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     }
     let th = 3.3;
     for (i, h) in heads.iter().enumerate() {
-        pen.text(
-            [xs[i] + 1.5, top + rh / 2.0],
-            th,
-            h,
-            Align::Left,
-            false,
-            INK,
-            false,
-        );
+        pen.text([xs[i] + 1.5, top + rh / 2.0], th, h, Align::Left, false, INK, false);
     }
     for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
         let yc = top + rh * (r as f32 + 1.5);
         if row.len() == 2 && row[0] == "#" {
             // =HLA +Location group header (BOM_1)
-            pen.text(
-                [xs[2] + 1.5, yc],
-                3.6,
-                &row[1],
-                Align::Left,
-                false,
-                INK,
-                false,
-            );
+            pen.text([xs[2] + 1.5, yc], 3.6, &row[1], Align::Left, false, INK, false);
             continue;
         }
         for (i, cell) in row.iter().enumerate().take(6) {
-            pen.text(
-                [xs[i] + 1.5, yc],
-                th,
-                &fit(cell, xs[i + 1] - xs[i] - 1.5, th),
-                Align::Left,
-                false,
-                INK,
-                false,
-            );
+            pen.text([xs[i] + 1.5, yc], th, &fit(cell, xs[i + 1] - xs[i] - 1.5, th), Align::Left, false, INK, false);
         }
     }
 }
@@ -1066,16 +689,12 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
 /// Terminal list: one strip per page, one column per terminal (the reference's terminal plan).
 fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen) {
     let pages = crate::listpages::terminal_pages(p, d);
-    let Some(tp) = pages.get(sheet.report_page as usize) else {
-        return;
-    };
+    let Some(tp) = pages.get(sheet.report_page as usize) else { return };
     let x_left = p.frame.area_lo()[0];
     let (x_lab, x_cols) = (54.8, 88.9);
     let cw = crate::listpages::TERM_COL_W;
     let x_end = 371.0;
-    let ys = [
-        11.7, 16.8, 21.9, 27.0, 57.9, 119.0, 133.0, 145.8, 160.1, 224.7, 270.0,
-    ];
+    let ys = [11.7, 16.8, 21.9, 27.0, 57.9, 119.0, 133.0, 145.8, 160.1, 224.7, 270.0];
     // outline and row lines
     pen.rect([x_left, ys[0]], [x_end, ys[10]], 0.3, INK, None);
     for (i, y) in ys.iter().enumerate().skip(1).take(9) {
@@ -1091,146 +710,31 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
     }
     pen.line([x_lab, ys[9]], [x_lab, ys[10]], 0.15, INK);
     pen.line([83.8, ys[9]], [83.8, ys[10]], 0.15, INK);
-    for (y, a, b) in [
-        (ys[2] + 2.6, "cable type", "cable designations"),
-        (ys[9] + 2.0, "cable type", "cable designations"),
-    ] {
-        pen.text(
-            [(x_left + x_lab) / 2.0 + 6.0, y],
-            1.4,
-            a,
-            Align::Center,
-            false,
-            INK,
-            false,
-        );
-        pen.text(
-            [(x_lab + x_cols) / 2.0, y],
-            1.4,
-            b,
-            Align::Center,
-            false,
-            INK,
-            false,
-        );
+    for (y, a, b) in [(ys[2] + 2.6, "cable type", "cable designations"), (ys[9] + 2.0, "cable type", "cable designations")] {
+        pen.text([(x_left + x_lab) / 2.0 + 6.0, y], 1.4, a, Align::Center, false, INK, false);
+        pen.text([(x_lab + x_cols) / 2.0, y], 1.4, b, Align::Center, false, INK, false);
     }
-    pen.text(
-        [86.3, (ys[9] + ys[10]) / 2.0],
-        1.5,
-        "TERMINAL FUNCTION",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
+    pen.text([86.3, (ys[9] + ys[10]) / 2.0], 1.5, "TERMINAL FUNCTION", Align::Center, true, INK, false);
     // strip name, big and upright
-    pen.text(
-        [31.7, (ys[3] + ys[9]) / 2.0],
-        3.4,
-        "terminal strip",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
-    pen.text(
-        [45.6, (ys[3] + ys[9]) / 2.0],
-        6.5,
-        &tp.strip,
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
+    pen.text([31.7, (ys[3] + ys[9]) / 2.0], 3.4, "terminal strip", Align::Center, true, INK, false);
+    pen.text([45.6, (ys[3] + ys[9]) / 2.0], 6.5, &tp.strip, Align::Center, true, INK, false);
     // row labels
     let lx = (x_lab + x_cols) / 2.0;
-    pen.text(
-        [lx, (ys[3] + ys[4]) / 2.0],
-        1.6,
-        "Placement in Schematics",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx - 2.5, (ys[4] + ys[5]) / 2.0],
-        2.6,
-        "target",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx + 2.5, (ys[4] + ys[5]) / 2.0],
-        2.6,
-        "internal",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx, (ys[5] + ys[6]) / 2.0],
-        2.0,
-        "jumpers",
-        Align::Center,
-        false,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx, (ys[6] + ys[7]) / 2.0],
-        2.0,
-        "terminal number",
-        Align::Center,
-        false,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx, (ys[7] + ys[8]) / 2.0],
-        2.0,
-        "potential",
-        Align::Center,
-        false,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx - 2.5, (ys[8] + ys[9]) / 2.0],
-        2.6,
-        "target",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
-    pen.text(
-        [lx + 2.5, (ys[8] + ys[9]) / 2.0],
-        2.6,
-        "external",
-        Align::Center,
-        true,
-        INK,
-        false,
-    );
+    pen.text([lx, (ys[3] + ys[4]) / 2.0], 1.6, "Placement in Schematics", Align::Center, true, INK, false);
+    pen.text([lx - 2.5, (ys[4] + ys[5]) / 2.0], 2.6, "target", Align::Center, true, INK, false);
+    pen.text([lx + 2.5, (ys[4] + ys[5]) / 2.0], 2.6, "internal", Align::Center, true, INK, false);
+    pen.text([lx, (ys[5] + ys[6]) / 2.0], 2.0, "jumpers", Align::Center, false, INK, false);
+    pen.text([lx, (ys[6] + ys[7]) / 2.0], 2.0, "terminal number", Align::Center, false, INK, false);
+    pen.text([lx, (ys[7] + ys[8]) / 2.0], 2.0, "potential", Align::Center, false, INK, false);
+    pen.text([lx - 2.5, (ys[8] + ys[9]) / 2.0], 2.6, "target", Align::Center, true, INK, false);
+    pen.text([lx + 2.5, (ys[8] + ys[9]) / 2.0], 2.6, "external", Align::Center, true, INK, false);
     // one column per terminal
     let th = 2.0;
     for (i, t) in tp.cols.iter().enumerate() {
         let x = x_cols + cw * i as f32;
         pen.line([x + cw, ys[0]], [x + cw, ys[10]], 0.15, INK);
         let cx = x + cw / 2.0;
-        pen.text(
-            [cx, ys[4] - 1.5],
-            1.8,
-            &t.placement,
-            Align::Left,
-            true,
-            INK,
-            false,
-        );
+        pen.text([cx, ys[4] - 1.5], 1.8, &t.placement, Align::Left, true, INK, false);
         let side = |targets: &Vec<String>, pin_at: f32, dev_at: f32, pen: &mut dyn Pen| {
             if let Some(first) = targets.first() {
                 let (dev, pin) = match first.rfind(':') {
@@ -1238,20 +742,8 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
                     None => (first.as_str(), ""),
                 };
                 pen.text([cx, pin_at], th, pin, Align::Left, true, INK, false);
-                let more = if targets.len() > 1 {
-                    format!(" (+{})", targets.len() - 1)
-                } else {
-                    String::new()
-                };
-                pen.text(
-                    [cx, dev_at],
-                    th,
-                    &format!("{dev}{more}"),
-                    Align::Left,
-                    true,
-                    INK,
-                    false,
-                );
+                let more = if targets.len() > 1 { format!(" (+{})", targets.len() - 1) } else { String::new() };
+                pen.text([cx, dev_at], th, &format!("{dev}{more}"), Align::Left, true, INK, false);
             }
         };
         side(&t.internal, ys[4] + 21.0, ys[5] - 1.0, pen);
@@ -1261,49 +753,17 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
             pen.line([cx, jy], [cx + cw, jy], 0.4, INK);
             pen.circle([cx + cw, jy], 0.9, 0.2, INK, Some(INK));
         }
-        pen.text(
-            [cx, (ys[6] + ys[7]) / 2.0],
-            2.4,
-            &t.number,
-            Align::Center,
-            true,
-            INK,
-            false,
-        );
-        pen.text(
-            [cx, (ys[7] + ys[8]) / 2.0],
-            th,
-            &t.potential,
-            Align::Center,
-            true,
-            INK,
-            false,
-        );
+        pen.text([cx, (ys[6] + ys[7]) / 2.0], 2.4, &t.number, Align::Center, true, INK, false);
+        pen.text([cx, (ys[7] + ys[8]) / 2.0], th, &t.potential, Align::Center, true, INK, false);
         side(&t.external, ys[8] + 18.0, ys[9] - 1.0, pen);
     }
     // terminal types on the right
-    pen.text(
-        [377.0, 225.0],
-        2.4,
-        "Terminal type",
-        Align::Left,
-        true,
-        INK,
-        false,
-    );
+    pen.text([377.0, 225.0], 2.4, "Terminal type", Align::Left, true, INK, false);
     for (i, ty) in tp.types.iter().enumerate() {
         let x = 383.0 + 6.0 * i as f32;
         pen.line([x + 3.0, 65.0], [x + 3.0, 200.0], 0.15, INK);
         pen.text([x, 195.0], 2.0, ty, Align::Left, true, INK, false);
-        pen.text(
-            [x + 1.5, 210.0],
-            1.6,
-            "terminal",
-            Align::Left,
-            true,
-            INK,
-            false,
-        );
+        pen.text([x + 1.5, 210.0], 1.6, "terminal", Align::Left, true, INK, false);
     }
 }
 
@@ -1314,15 +774,7 @@ fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &m
     let x0 = lo[0] + 5.0;
     let x1 = hi[0] - 5.0;
     let top = lo[1] + 14.0;
-    pen.text(
-        [x0, lo[1] + 7.0],
-        4.5,
-        t.title,
-        Align::Left,
-        false,
-        INK,
-        false,
-    );
+    pen.text([x0, lo[1] + 7.0], 4.5, t.title, Align::Left, false, INK, false);
     let per = crate::reports::rows_per_page(p);
     let pages = t.rows.len().div_ceil(per).max(1);
     let page = (sheet.report_page as usize).min(pages - 1);
@@ -1340,15 +792,7 @@ fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &m
     pen.rect([x0, top], [x1, top + rh], 0.3, INK, None);
     let mut x = x0;
     for (i, h) in t.header.iter().enumerate() {
-        pen.text(
-            [x + 1.0, top + rh / 2.0],
-            2.6,
-            h,
-            Align::Left,
-            false,
-            INK,
-            false,
-        );
+        pen.text([x + 1.0, top + rh / 2.0], 2.6, h, Align::Left, false, INK, false);
         x += ws[i];
         if i + 1 < ncol {
             pen.line([x, top], [x, top + rh * (1.0 + per as f32)], 0.15, INK);
@@ -1359,33 +803,17 @@ fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &m
     for r in rows {
         let mut x = x0;
         for (i, c) in r.iter().enumerate().take(ncol) {
-            pen.text(
-                [x + 1.0, y + rh / 2.0],
-                2.2,
-                &fit(c, ws[i] - 1.0, 2.2),
-                Align::Left,
-                false,
-                INK,
-                false,
-            );
+            pen.text([x + 1.0, y + rh / 2.0], 2.2, &fit(c, ws[i] - 1.0, 2.2), Align::Left, false, INK, false);
             x += ws[i];
         }
         pen.line([x0, y + rh], [x1, y + rh], 0.12, INK);
         y += rh;
     }
-    pen.rect(
-        [x0, top],
-        [x1, top + rh * (1.0 + per as f32)],
-        0.3,
-        INK,
-        None,
-    );
+    pen.rect([x0, top], [x1, top + rh * (1.0 + per as f32)], 0.3, INK, None);
 }
 
 pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
-    let Some(sheet) = p.sheet(sheet_id) else {
-        return;
-    };
+    let Some(sheet) = p.sheet(sheet_id) else { return };
     draw_border(p, sheet, pen);
     if let (DocType::Report, Some(kind)) = (sheet.doc_type, sheet.report) {
         draw_report(p, d, sheet, kind, pen);
@@ -1410,9 +838,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     // wires
     let mut marked_nets = std::collections::HashSet::new();
     for w in p.wires.values().filter(|w| w.sheet == sheet_id) {
-        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else {
-            continue;
-        };
+        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
         pen.line(pa, pb, LW, WIRE);
         let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
@@ -1420,37 +846,14 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
             // reference rule: label each straight segment at least 2 × grid long, at its middle
             let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
             if (pa[0] - pb[0]).abs() < 0.01 {
-                pen.text(
-                    [m[0] - 1.2, m[1]],
-                    2.0,
-                    &w.number,
-                    Align::Center,
-                    true,
-                    NUM_INK,
-                    false,
-                );
+                pen.text([m[0] - 1.2, m[1]], 2.0, &w.number, Align::Center, true, NUM_INK, false);
             } else {
-                pen.text(
-                    [m[0], m[1] - 1.4],
-                    2.0,
-                    &w.number,
-                    Align::Center,
-                    false,
-                    NUM_INK,
-                    false,
-                );
+                pen.text([m[0], m[1] - 1.4], 2.0, &w.number, Align::Center, false, NUM_INK, false);
             }
         }
         // G5 / G23: mid-wire wire-type marker when "connect and use default wire" is enabled
-        if p.settings.use_default_wire
-            && (!w.color.is_empty() || !w.section.is_empty())
-            && len >= 2.5 * p.settings.grid_mm
-        {
-            let net_key = d
-                .wirenet_of_wire
-                .get(&w.id)
-                .copied()
-                .unwrap_or(usize::MAX - w.id as usize);
+        if p.settings.use_default_wire && (!w.color.is_empty() || !w.section.is_empty()) && len >= 2.5 * p.settings.grid_mm {
+            let net_key = d.wirenet_of_wire.get(&w.id).copied().unwrap_or(usize::MAX - w.id as usize);
             if marked_nets.insert((sheet_id, net_key)) {
                 let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
                 let fam = p.settings.default_wire_type.trim();
@@ -1470,42 +873,16 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
                 let label = parts.join(" ");
                 let vert = (pa[0] - pb[0]).abs() < (pa[1] - pb[1]).abs();
                 // slash tick across the wire + dashed marker box (W4)
-                pen.line(
-                    [m[0] - 1.1, m[1] + 1.1],
-                    [m[0] + 1.1, m[1] - 1.1],
-                    0.2,
-                    NUM_INK,
-                );
-                let (bx0, by0, bx1, by1) = (
-                    [m[0] - 1.8, m[1] - 1.8],
-                    [m[0] + 1.8, m[1] - 1.8],
-                    [m[0] + 1.8, m[1] + 1.8],
-                    [m[0] - 1.8, m[1] + 1.8],
-                );
+                pen.line([m[0] - 1.1, m[1] + 1.1], [m[0] + 1.1, m[1] - 1.1], 0.2, NUM_INK);
+                let (bx0, by0, bx1, by1) = ([m[0] - 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] + 1.8], [m[0] - 1.8, m[1] + 1.8]);
                 pen.dashed(bx0, bx1, 0.14, NUM_INK);
                 pen.dashed(bx1, by0, 0.14, NUM_INK);
                 pen.dashed(by0, by1, 0.14, NUM_INK);
                 pen.dashed(by1, bx0, 0.14, NUM_INK);
                 if vert {
-                    pen.text(
-                        [m[0] + 2.4, m[1]],
-                        1.8,
-                        &label,
-                        Align::Center,
-                        true,
-                        NUM_INK,
-                        false,
-                    );
+                    pen.text([m[0] + 2.4, m[1]], 1.8, &label, Align::Center, true, NUM_INK, false);
                 } else {
-                    pen.text(
-                        [m[0], m[1] + 2.6],
-                        1.8,
-                        &label,
-                        Align::Center,
-                        false,
-                        NUM_INK,
-                        false,
-                    );
+                    pen.text([m[0], m[1] + 2.6], 1.8, &label, Align::Center, false, NUM_INK, false);
                 }
             }
         }
@@ -1524,34 +901,14 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_gate(p, d, g, pen);
     }
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
-        pen.text(
-            [t.x, t.y],
-            t.h,
-            &p.tr(&t.text),
-            Align::Left,
-            false,
-            INK,
-            false,
-        );
+        pen.text([t.x, t.y], t.h, &p.tr(&t.text), Align::Left, false, INK, false);
     }
     // change marks of the last modification release: a triangle with the index
     for m in p.change_marks.iter().filter(|m| m.sheet == sheet_id) {
         let c = [m.at[0] - 5.0, m.at[1] - 5.0];
-        let tri = [
-            [c[0], c[1] - 2.6],
-            [c[0] - 3.0, c[1] + 2.2],
-            [c[0] + 3.0, c[1] + 2.2],
-        ];
+        let tri = [[c[0], c[1] - 2.6], [c[0] - 3.0, c[1] + 2.2], [c[0] + 3.0, c[1] + 2.2]];
         pen.poly(&tri, true, 0.3, MARK_INK, None);
-        pen.text(
-            [c[0], c[1] + 0.6],
-            1.6,
-            &m.index,
-            Align::Center,
-            false,
-            MARK_INK,
-            false,
-        );
+        pen.text([c[0], c[1] + 0.6], 1.6, &m.index, Align::Center, false, MARK_INK, false);
     }
 }
 
@@ -1569,16 +926,12 @@ pub fn draw_symbol_graphics(sym: &SymbolDef, rot: u8, at: [f32; 2], pen: &mut dy
                 let hi = [pa[0].max(pb[0]), pa[1].max(pb[1])];
                 pen.rect(lo, hi, LW, col, if *fill { Some(col) } else { None })
             }
-            Graphic::Circle { c, r, fill } => {
-                pen.circle(x(*c), *r, LW, col, if *fill { Some(col) } else { None })
-            }
+            Graphic::Circle { c, r, fill } => pen.circle(x(*c), *r, LW, col, if *fill { Some(col) } else { None }),
             Graphic::Poly { pts, closed, fill } => {
                 let v: Vec<[f32; 2]> = pts.iter().map(|p| x(*p)).collect();
                 pen.poly(&v, *closed, LW, col, if *fill { Some(col) } else { None })
             }
-            Graphic::Label { p, h, text, align } => {
-                pen.text(x(*p), *h, text, *align, false, col, false)
-            }
+            Graphic::Label { p, h, text, align } => pen.text(x(*p), *h, text, *align, false, col, false),
         }
     }
 }
@@ -1603,32 +956,19 @@ impl GateText {
             Align::Center => self.pos[0] - w / 2.0,
             Align::Right => self.pos[0] - w,
         };
-        (
-            [x0, self.pos[1] - self.h * 0.6],
-            [x0 + w, self.pos[1] + self.h * 0.6],
-        )
+        ([x0, self.pos[1] - self.h * 0.6], [x0 + w, self.pos[1] + self.h * 0.6])
     }
     /// Texts the user can pick and move on their own (G2), as the device designation in the
     /// reference: not pin names or signal names, which belong to their connection points.
     pub fn movable(&self) -> bool {
-        matches!(
-            self.ttype,
-            TextType::DeviceTag
-                | TextType::Function
-                | TextType::ComponentCode
-                | TextType::RefToMaster
-                | TextType::RefToSlave
-                | TextType::Fixed
-        )
+        matches!(self.ttype, TextType::DeviceTag | TextType::Function | TextType::ComponentCode | TextType::RefToMaster | TextType::RefToSlave | TextType::Fixed)
     }
 }
 
 /// The texts of a placed symbol with their values and sheet positions, including any shift
 /// the user gave them. The contact mirror is not a text and is left out.
 pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
-    let Some((comp, gd, sym)) = p.gate_def(g) else {
-        return vec![];
-    };
+    let Some((comp, gd, sym)) = p.gate_def(g) else { return vec![] };
     let dev = &p.devices[&g.device];
     let at = [g.x, g.y];
     let slaves = engine::slave_refs(p, g);
@@ -1644,19 +984,12 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             TextType::ComponentCode => comp.part_number.clone(),
             TextType::Function => p.tr(&dev.function),
             TextType::Fixed => p.tr(&t.text),
-            TextType::PinName => t
-                .node
-                .and_then(|n| gd.map.iter().find(|m| m.0 == n))
-                .map(|m| p.pin_name(dev, m.1))
-                .unwrap_or_default(),
+            TextType::PinName => t.node.and_then(|n| gd.map.iter().find(|m| m.0 == n)).map(|m| p.pin_name(dev, m.1)).unwrap_or_default(),
             TextType::SignalName => {
                 if comp.kind == CompKind::SignalRef {
                     dev.name.clone()
                 } else {
-                    t.node
-                        .and_then(|n| d.pin_index.get(&(g.id, n)))
-                        .map(|&i| d.potentials[d.pot_of_pin[i]].signal.clone())
-                        .unwrap_or_default()
+                    t.node.and_then(|n| d.pin_index.get(&(g.id, n))).map(|&i| d.potentials[d.pot_of_pin[i]].signal.clone()).unwrap_or_default()
                 }
             }
             TextType::RefToMaster => engine::master_ref(p, g),
@@ -1683,23 +1016,11 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
         } else {
             t.align
         };
-        out.push(GateText {
-            slot: i as u32,
-            ttype: t.ttype,
-            pos,
-            h: t.h,
-            text: s,
-            align,
-        });
+        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align });
     }
     // U4: ticked attributes, one line each under the designation, on the master symbol (or
     // the first one placed when the device has no master); they move like other texts
-    let first_placed = p
-        .device_gates(dev.id)
-        .into_iter()
-        .filter(|x| x.sheet.is_some())
-        .min_by_key(|x| (!comp.is_master(x.gate_no), x.id))
-        .map(|x| x.id);
+    let first_placed = p.device_gates(dev.id).into_iter().filter(|x| x.sheet.is_some()).min_by_key(|x| (!comp.is_master(x.gate_no), x.id)).map(|x| x.id);
     if !dev.shown_attrs.is_empty() && first_placed == Some(g.id) {
         let tag = sym.texts.iter().find(|t| t.ttype == TextType::DeviceTag);
         let (base, h, align) = match tag {
@@ -1708,12 +1029,7 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
         };
         let mut row = 1.0;
         for (i, k) in dev.shown_attrs.iter().enumerate() {
-            let v = dev
-                .attributes
-                .get(k)
-                .cloned()
-                .or_else(|| comp.attributes.get(k).cloned())
-                .unwrap_or_default();
+            let v = dev.attributes.get(k).cloned().or_else(|| comp.attributes.get(k).cloned()).unwrap_or_default();
             if v.is_empty() {
                 continue;
             }
@@ -1722,14 +1038,7 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             if let Some(m) = g.text_moves.get(&slot) {
                 pos = [pos[0] + m[0], pos[1] + m[1]];
             }
-            out.push(GateText {
-                slot,
-                ttype: TextType::Fixed,
-                pos,
-                h,
-                text: p.tr(&v),
-                align,
-            });
+            out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align });
             row += 1.0;
         }
     }
@@ -1740,9 +1049,7 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
 pub const ATTR_SLOT: u32 = 1000;
 
 fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
-    let Some((_, _, sym)) = p.gate_def(g) else {
-        return;
-    };
+    let Some((_, _, sym)) = p.gate_def(g) else { return };
     let at = [g.x, g.y];
     draw_symbol_graphics(sym, g.rot, at, pen, INK);
     for (i, t) in sym.texts.iter().enumerate() {
@@ -1767,52 +1074,28 @@ fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
 /// G38: address and comment of each PLC channel, written along its connection line outside
 /// the card (above inputs, below outputs).
 fn draw_plc_channels(p: &Project, g: &GateInst, pen: &mut dyn Pen) {
-    let Some((_, gd, sym)) = p.gate_def(g) else {
-        return;
-    };
+    let Some((_, gd, sym)) = p.gate_def(g) else { return };
     if plc_kind(&gd.symbol).is_none() {
         return;
     }
-    let Some(dev) = p.devices.get(&g.device) else {
-        return;
-    };
+    let Some(dev) = p.devices.get(&g.device) else { return };
     let (lo, hi) = sym.bbox();
     let (ymin, ymax) = (lo[1], hi[1]);
     let ymid = (ymin + ymax) / 2.0;
     for (node, pin) in &gd.map {
         let Some(n) = sym.node(*node) else { continue };
         let addr = p.plc_address(dev, *pin);
-        let comment = dev
-            .channels
-            .get(pin)
-            .map(|c| p.tr(&c.comment))
-            .unwrap_or_default();
-        let s = [addr, comment]
-            .into_iter()
-            .filter(|x| !x.is_empty())
-            .collect::<Vec<_>>()
-            .join("  ");
+        let comment = dev.channels.get(pin).map(|c| p.tr(&c.comment)).unwrap_or_default();
+        let s = [addr, comment].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ");
         if s.is_empty() {
             continue;
         }
-        // pins on top of the card: text upwards from above the pin; below: downwards
+        // pins on top of the card: text upwards from above the pin; below: downwards, past the pin numbers
         let top = n.y <= ymid;
-        let local = if top {
-            [n.x + 1.6, n.y.min(ymin) - 1.0]
-        } else {
-            [n.x + 1.6, n.y.max(ymax) + 5.0]
-        };
+        let local = if top { [n.x + 1.6, n.y.min(ymin) - 1.0] } else { [n.x + 1.6, n.y.max(ymax) + 5.0] };
         let pos = xform(local, g.rot, [g.x, g.y]);
         let vertical = g.rot % 2 == 0;
-        pen.text(
-            pos,
-            1.8,
-            &s,
-            if top { Align::Left } else { Align::Right },
-            vertical,
-            REF_INK,
-            false,
-        );
+        pen.text(pos, 1.8, &s, if top { Align::Left } else { Align::Right }, vertical, REF_INK, false);
     }
 }
 
@@ -1828,12 +1111,7 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
     pen.line([x0, at[1]], [x0 + w, at[1]], 0.18, INK);
     let mut y = at[1] + row * 0.6;
     for l in &lines {
-        let pins = l
-            .pins
-            .iter()
-            .map(|(a, b)| format!("{a}-{b}"))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let pins = l.pins.iter().map(|(a, b)| format!("{a}-{b}")).collect::<Vec<_>>().join(" ");
         // small contact glyph
         let gx = x0 + 1.5;
         match l.kind.as_str() {
@@ -1845,32 +1123,11 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
                 pen.line([gx, y + h * 0.45], [gx + 1.6, y - h * 0.45], 0.15, INK);
             }
         }
-        pen.text(
-            [x0 + 4.5, y],
-            h,
-            &format!("{} {}", l.kind, pins),
-            Align::Left,
-            false,
-            INK,
-            false,
-        );
-        pen.text(
-            [x0 + w, y],
-            h,
-            &l.reference,
-            Align::Right,
-            false,
-            REF_INK,
-            false,
-        );
+        pen.text([x0 + 4.5, y], h, &format!("{} {}", l.kind, pins), Align::Left, false, INK, false);
+        pen.text([x0 + w, y], h, &l.reference, Align::Right, false, REF_INK, false);
         y += row;
     }
-    pen.line(
-        [x0 + w * 0.62, at[1]],
-        [x0 + w * 0.62, y - row * 0.4],
-        0.12,
-        [120, 120, 120],
-    );
+    pen.line([x0 + w * 0.62, at[1]], [x0 + w * 0.62, y - row * 0.4], 0.12, [120, 120, 120]);
 }
 
 // ───────────────────────────── PDF ─────────────────────────────
@@ -1898,15 +1155,7 @@ pub struct PdfOptions {
 
 impl Default for PdfOptions {
     fn default() -> Self {
-        PdfOptions {
-            color_mode: PdfColorMode::Color,
-            pdf_a: false,
-            compress: true,
-            user_password: String::new(),
-            owner_password: String::new(),
-            allow_print: true,
-            allow_copy: true,
-        }
+        PdfOptions { color_mode: PdfColorMode::Color, pdf_a: false, compress: true, user_password: String::new(), owner_password: String::new(), allow_print: true, allow_copy: true }
     }
 }
 
@@ -2113,12 +1362,7 @@ impl PdfPen {
     fn fill_cfg(&mut self, c: Rgb) {
         match self.color_mode {
             PdfColorMode::Color => {
-                self.ops += &format!(
-                    "{:.3} {:.3} {:.3} rg\n",
-                    c[0] as f32 / 255.0,
-                    c[1] as f32 / 255.0,
-                    c[2] as f32 / 255.0
-                );
+                self.ops += &format!("{:.3} {:.3} {:.3} rg\n", c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
             }
             PdfColorMode::Grayscale => {
                 let g = (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0;
@@ -2150,13 +1394,7 @@ impl Pen for PdfPen {
         } else {
             "S"
         };
-        self.ops += &format!(
-            "{:.2} {:.2} {:.2} {:.2} re {op}\n",
-            ax.min(bx),
-            ay.min(by),
-            (bx - ax).abs(),
-            (by - ay).abs()
-        );
+        self.ops += &format!("{:.2} {:.2} {:.2} {:.2} re {op}\n", ax.min(bx), ay.min(by), (bx - ax).abs(), (by - ay).abs());
     }
     fn circle(&mut self, c: [f32; 2], r: f32, w: f32, col: Rgb, fill: Option<Rgb>) {
         self.stroke_cfg(w, col);
@@ -2198,16 +1436,7 @@ impl Pen for PdfPen {
             self.ops += "S\n";
         }
     }
-    fn text(
-        &mut self,
-        p: [f32; 2],
-        h: f32,
-        s: &str,
-        align: Align,
-        vertical: bool,
-        c: Rgb,
-        mono: bool,
-    ) {
+    fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
         if s.is_empty() {
             return;
         }
@@ -2223,16 +1452,7 @@ impl Pen for PdfPen {
         let font = if mono { "F2" } else { "F1" };
         // a cross-reference ("/2.D2") becomes a link to that place (G34)
         if c == REF_INK && s.contains('/') {
-            let r = if vertical {
-                [
-                    x - size * 0.15,
-                    y + shift,
-                    x + size * 0.85,
-                    y + shift + width,
-                ]
-            } else {
-                [x + shift, y - size * 0.6, x + shift + width, y + size * 0.6]
-            };
+            let r = if vertical { [x - size * 0.15, y + shift, x + size * 0.85, y + shift + width] } else { [x + shift, y - size * 0.6, x + shift + width, y + size * 0.6] };
             self.links.push((r, s.to_string()));
         }
         self.fill_cfg(c);
@@ -2244,11 +1464,7 @@ impl Pen for PdfPen {
                 y + shift,
             );
         } else {
-            self.ops += &format!(
-                "BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n",
-                x + shift,
-                y - size * 0.35
-            );
+            self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
         }
     }
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
@@ -2262,18 +1478,12 @@ impl Pen for PdfPen {
         let mut rgb = Vec::with_capacity((img.width * img.height * 3) as usize);
         for px in rgba.chunks_exact(4) {
             let alpha = px[3] as f32 / 255.0;
-            let blend = |v: u8| {
-                ((v as f32 * alpha + 255.0 * (1.0 - alpha))
-                    .round()
-                    .clamp(0.0, 255.0)) as u8
-            };
+            let blend = |v: u8| ((v as f32 * alpha + 255.0 * (1.0 - alpha)).round().clamp(0.0, 255.0)) as u8;
             let (mut r, mut g, mut b_ch) = (blend(px[0]), blend(px[1]), blend(px[2]));
             match self.color_mode {
                 PdfColorMode::Color => {}
                 PdfColorMode::Grayscale => {
-                    let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b_ch as f32)
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
+                    let lum = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b_ch as f32).round().clamp(0.0, 255.0) as u8;
                     r = lum;
                     g = lum;
                     b_ch = lum;
@@ -2307,33 +1517,22 @@ pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
     // the sheet name may itself contain dots: try the longest matching name
     let mut best: Option<(usize, usize)> = None;
     for (i, sh) in p.sheets.iter().enumerate() {
-        if let Some(cell) = rest
-            .strip_prefix(sh.name.as_str())
-            .and_then(|r| r.strip_prefix('.'))
-        {
+        if let Some(cell) = rest.strip_prefix(sh.name.as_str()).and_then(|r| r.strip_prefix('.')) {
             let letters = cell.chars().take_while(|c| c.is_ascii_alphabetic()).count();
             let digits = &cell[letters..];
-            if letters > 0
-                && !digits.is_empty()
-                && digits.chars().all(|c| c.is_ascii_digit())
-                && best.map(|b| sh.name.len() > b.1).unwrap_or(true)
-            {
+            if letters > 0 && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && best.map(|b| sh.name.len() > b.1).unwrap_or(true) {
                 best = Some((i, sh.name.len()));
             }
         }
     }
     let (i, n) = best?;
     let cell = &rest[n + 1..];
-    let letters: String = cell
-        .chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect();
+    let letters: String = cell.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
     let col: usize = cell[letters.len()..].parse().ok()?;
     let sf = p.sheet_frame(p.sheets[i].id);
     let rows = sf.row_bounds();
     let cols = sf.col_bounds();
-    let row = (0..rows.len().saturating_sub(1))
-        .find(|r| sf.row_label(*r).eq_ignore_ascii_case(&letters))?;
+    let row = (0..rows.len().saturating_sub(1)).find(|r| sf.row_label(*r).eq_ignore_ascii_case(&letters))?;
     let x = *cols.get(col.saturating_sub(1))?;
     Some((i, [x, rows[row]]))
 }
@@ -2349,31 +1548,14 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
 /// Only the given sheets, in project order (G19 range). Links to sheets not in the file are left
 /// as plain text.
 pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
-    export_pdf_sheets_with_options(
-        p,
-        d,
-        which,
-        PdfOptions {
-            compress: false,
-            ..PdfOptions::default()
-        },
-    )
+    export_pdf_sheets_with_options(p, d, which, PdfOptions { compress: false, ..PdfOptions::default() })
 }
 
 /// Export selected sheets with explicit colour/grayscale/monochrome and PDF/A options (G19, G35, G47).
-pub fn export_pdf_sheets_with_options(
-    p: &Project,
-    d: &Derived,
-    which: &[Id],
-    opts: PdfOptions,
-) -> Vec<u8> {
+pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], opts: PdfOptions) -> Vec<u8> {
     let sheets: Vec<&Sheet> = p.sheets.iter().filter(|s| which.contains(&s.id)).collect();
     // project sheet index -> page index in this file
-    let page_of: std::collections::HashMap<usize, usize> = sheets
-        .iter()
-        .enumerate()
-        .map(|(k, s)| (p.sheet_index(s.id), k))
-        .collect();
+    let page_of: std::collections::HashMap<usize, usize> = sheets.iter().enumerate().map(|(k, s)| (p.sheet_index(s.id), k)).collect();
     let mut pages = vec![];
     let mut page_sizes: Vec<[f32; 2]> = vec![];
     let mut page_links: Vec<Vec<([f32; 4], String)>> = vec![];
@@ -2411,19 +1593,10 @@ pub fn export_pdf_sheets_with_options(
     let mut annots: Vec<Vec<(usize, String)>> = vec![vec![]; n];
     for (pi, links) in page_links.iter().enumerate() {
         for (r, text) in links {
-            let Some((sheet_ix, at)) = reference_target(p, text) else {
-                continue;
-            };
-            let Some(&target) = page_of.get(&sheet_ix) else {
-                continue;
-            };
+            let Some((sheet_ix, at)) = reference_target(p, text) else { continue };
+            let Some(&target) = page_of.get(&sheet_ix) else { continue };
             let t_ph = page_sizes[target][1];
-            let dest = format!(
-                "[{} 0 R /XYZ {:.2} {:.2} 0]",
-                page_id(target),
-                at[0] * K,
-                (t_ph - at[1]) * K
-            );
+            let dest = format!("[{} 0 R /XYZ {:.2} {:.2} 0]", page_id(target), at[0] * K, (t_ph - at[1]) * K);
             let body = format!(
                 "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /F 4 /Dest {dest} >>",
                 r[0].min(r[2]),
@@ -2463,9 +1636,7 @@ pub fn export_pdf_sheets_with_options(
     };
 
     let mut objs: Vec<Vec<u8>> = vec![];
-    let mut catalog = format!(
-        "<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines"
-    );
+    let mut catalog = format!("<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines");
     if let (Some(m), Some(oi)) = (meta_id, intent_id) {
         catalog += &format!(" /Metadata {m} 0 R /OutputIntents [{oi} 0 R]");
     }
@@ -2473,13 +1644,8 @@ pub fn export_pdf_sheets_with_options(
     objs.push(catalog.into_bytes());
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_id(i))).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), n).into_bytes());
-    objs.push(
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
-            .to_vec(),
-    );
-    objs.push(
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec(),
-    );
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
+    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
     objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_vec());
     if has_unicode {
         // Objects 6..=10: Type0 + CIDFontType2 + ToUnicode CMap + FontDescriptor + embedded minimal TrueType program
@@ -2492,12 +1658,7 @@ pub fn export_pdf_sheets_with_options(
         objs.push(cmap_obj);
         objs.push(b"<< /Type /FontDescriptor /FontName /OhmlineUnicode /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 10 0 R >>".to_vec());
         let ttf = build_minimal_unicode_ttf(unicode_list.len());
-        let mut ttf_obj = format!(
-            "<< /Length {} /Length1 {} >>\nstream\n",
-            ttf.len(),
-            ttf.len()
-        )
-        .into_bytes();
+        let mut ttf_obj = format!("<< /Length {} /Length1 {} >>\nstream\n", ttf.len(), ttf.len()).into_bytes();
         ttf_obj.extend_from_slice(&ttf);
         ttf_obj.extend_from_slice(b"\nendstream");
         objs.push(ttf_obj);
@@ -2512,22 +1673,12 @@ pub fn export_pdf_sheets_with_options(
         let annot_ref = if annots[i].is_empty() {
             String::new()
         } else {
-            format!(
-                " /Annots [{}]",
-                annots[i]
-                    .iter()
-                    .map(|(id, _)| format!("{id} 0 R"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            )
+            format!(" /Annots [{}]", annots[i].iter().map(|(id, _)| format!("{id} 0 R")).collect::<Vec<_>>().join(" "))
         };
         let xobj_ref = if ximg_objs[i].is_empty() {
             String::new()
         } else {
-            let entries: Vec<String> = ximg_objs[i]
-                .iter()
-                .map(|(li, oid, _)| format!("/Im{li} {oid} 0 R"))
-                .collect();
+            let entries: Vec<String> = ximg_objs[i].iter().map(|(li, oid, _)| format!("/Im{li} {oid} 0 R")).collect();
             format!(" /XObject << {} >>", entries.join(" "))
         };
         objs.push(
@@ -2556,27 +1707,12 @@ pub fn export_pdf_sheets_with_options(
     if n == 0 {
         objs.push(b"<< /Type /Outlines /Count 0 >>".to_vec());
     } else {
-        objs.push(
-            format!(
-                "<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {n} >>",
-                first_item,
-                first_item + n.saturating_sub(1)
-            )
-            .into_bytes(),
-        );
+        objs.push(format!("<< /Type /Outlines /First {} 0 R /Last {} 0 R /Count {n} >>", first_item, first_item + n.saturating_sub(1)).into_bytes());
     }
     for (i, s) in sheets.iter().enumerate() {
         let st_title = p.tr(&s.title);
-        let title = if st_title.trim().is_empty() {
-            s.name.clone()
-        } else {
-            format!("{} - {}", s.name, st_title)
-        };
-        let mut item = format!(
-            "<< /Title ({}) /Parent {outline_root} 0 R /Dest [{} 0 R /Fit]",
-            outline_text(&title),
-            page_id(i)
-        );
+        let title = if st_title.trim().is_empty() { s.name.clone() } else { format!("{} - {}", s.name, st_title) };
+        let mut item = format!("<< /Title ({}) /Parent {outline_root} 0 R /Dest [{} 0 R /Fit]", outline_text(&title), page_id(i));
         if i > 0 {
             item += &format!(" /Prev {} 0 R", first_item + i - 1);
         }
@@ -2603,11 +1739,7 @@ pub fn export_pdf_sheets_with_options(
 <?xpacket end=\"w\"?>",
             xml_escape(&p.tr(&p.name))
         );
-        let mut xmp_obj = format!(
-            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n",
-            xmp.len()
-        )
-        .into_bytes();
+        let mut xmp_obj = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n", xmp.len()).into_bytes();
         xmp_obj.extend_from_slice(xmp.as_bytes());
         xmp_obj.extend_from_slice(b"\nendstream");
         objs.push(xmp_obj);
@@ -2615,11 +1747,7 @@ pub fn export_pdf_sheets_with_options(
             b"<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) >>".to_vec(),
         );
         objs.push(
-            format!(
-                "<< /Title ({}) /Producer (Ohmline) /Creator (Ohmline) >>",
-                outline_text(&p.tr(&p.name))
-            )
-            .into_bytes(),
+            format!("<< /Title ({}) /Producer (Ohmline) /Creator (Ohmline) >>", outline_text(&p.tr(&p.name))).into_bytes(),
         );
     }
     if opts.compress {
@@ -2632,18 +1760,8 @@ pub fn export_pdf_sheets_with_options(
     };
     let mut encrypt_id = None;
     if opts.encrypted() {
-        let perms = crate::pdfpost::Permissions {
-            print: opts.allow_print,
-            copy: opts.allow_copy,
-            modify: false,
-        };
-        let dict = crate::pdfpost::encrypt(
-            &mut objs,
-            &opts.user_password,
-            &opts.owner_password,
-            perms,
-            &file_id,
-        );
+        let perms = crate::pdfpost::Permissions { print: opts.allow_print, copy: opts.allow_copy, modify: false };
+        let dict = crate::pdfpost::encrypt(&mut objs, &opts.user_password, &opts.owner_password, perms, &file_id);
         objs.push(dict.into_bytes());
         encrypt_id = Some(objs.len());
     }
@@ -2660,25 +1778,15 @@ pub fn export_pdf_sheets_with_options(
     for o in offsets {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
-    let info_entry = info_id
-        .map(|id| format!(" /Info {id} 0 R"))
-        .unwrap_or_default();
+    let info_entry = info_id.map(|id| format!(" /Info {id} 0 R")).unwrap_or_default();
     let id_entry = if opts.pdf_a || encrypt_id.is_some() {
         let h = crate::pdfpost::hex(&file_id);
-        let enc = encrypt_id
-            .map(|e| format!(" /Encrypt {e} 0 R"))
-            .unwrap_or_default();
+        let enc = encrypt_id.map(|e| format!(" /Encrypt {e} 0 R")).unwrap_or_default();
         format!(" /ID [<{h}> <{h}>]{enc}")
     } else {
         String::new()
     };
-    out.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R{info_entry}{id_entry} >>\nstartxref\n{xref}\n%%EOF\n",
-            objs.len() + 1
-        )
-        .as_bytes(),
-    );
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R{info_entry}{id_entry} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
 }
 

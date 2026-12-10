@@ -32,11 +32,7 @@ pub fn mirror_x(rot: u8) -> u8 {
 
 /// Rotate a symbol-local point by quarter turns clockwise (Y down), optionally mirrored, and translate.
 pub fn xform(p: [f32; 2], rot: u8, at: [f32; 2]) -> [f32; 2] {
-    let (x, y) = if rot & MIRROR != 0 {
-        (-p[0], p[1])
-    } else {
-        (p[0], p[1])
-    };
+    let (x, y) = if rot & MIRROR != 0 { (-p[0], p[1]) } else { (p[0], p[1]) };
     let (rx, ry) = match rot & 3 {
         0 => (x, y),
         1 => (-y, x),
@@ -67,14 +63,8 @@ mod tests {
             // mirror on Y flips x on the sheet, mirror on X flips y
             let qy = xform(p, mirror_y(r), [0.0, 0.0]);
             let qx = xform(p, mirror_x(r), [0.0, 0.0]);
-            assert!(
-                (qy[0] + q[0]).abs() < 1e-5 && (qy[1] - q[1]).abs() < 1e-5,
-                "mirror_y {r}"
-            );
-            assert!(
-                (qx[0] - q[0]).abs() < 1e-5 && (qx[1] + q[1]).abs() < 1e-5,
-                "mirror_x {r}"
-            );
+            assert!((qy[0] + q[0]).abs() < 1e-5 && (qy[1] - q[1]).abs() < 1e-5, "mirror_y {r}");
+            assert!((qx[0] - q[0]).abs() < 1e-5 && (qx[1] + q[1]).abs() < 1e-5, "mirror_x {r}");
             assert_eq!(rot_next(rot_next(rot_next(rot_next(r)))), r);
         }
     }

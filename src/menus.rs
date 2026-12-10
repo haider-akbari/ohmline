@@ -182,12 +182,7 @@ impl App {
                 if item(ui, "Search...", "F3", true) {
                     self.show_search = true;
                 }
-                if item(
-                    ui,
-                    "Reset Highlight",
-                    "Shift+F3",
-                    self.hi_net.is_some() || !self.hi_gates.is_empty(),
-                ) {
+                if item(ui, "Reset Highlight", "Shift+F3", self.hi_net.is_some() || !self.hi_gates.is_empty()) {
                     self.hi_net = None;
                     self.hi_gates.clear();
                 }
@@ -204,8 +199,7 @@ impl App {
                 }
                 if item(ui, "Full Screen", "F11", true) {
                     self.fullscreen = !self.fullscreen;
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 ui.separator();
                 item(ui, "Levels...", "L", false);
@@ -300,12 +294,7 @@ impl App {
                     self.open_terminal_plan_dialog();
                 }
                 ui.separator();
-                if item(
-                    ui,
-                    "Last Symbol",
-                    "D",
-                    has_sheet && self.last_comp.is_some(),
-                ) {
+                if item(ui, "Last Symbol", "D", has_sheet && self.last_comp.is_some()) {
                     if let Some((n, v)) = self.last_comp.clone() {
                         self.start_place_comp(&n, v);
                     }
@@ -344,25 +333,13 @@ impl App {
                 ui.add_enabled_ui(has_sheet, |ui| {
                     ui.menu_button("Autoconnect", |ui| {
                         if item(ui, "Inside Area", "", true) {
-                            self.tool = Tool::Autoconnect {
-                                vertical: true,
-                                horizontal: true,
-                                start: None,
-                            };
+                            self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
                         }
                         if item(ui, "Inside Area Vertical", "", true) {
-                            self.tool = Tool::Autoconnect {
-                                vertical: true,
-                                horizontal: false,
-                                start: None,
-                            };
+                            self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
                         }
                         if item(ui, "Inside Area Horizontal", "", true) {
-                            self.tool = Tool::Autoconnect {
-                                vertical: false,
-                                horizontal: true,
-                                start: None,
-                            };
+                            self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
                         }
                     });
                 });
@@ -387,12 +364,7 @@ impl App {
                 item(ui, "File...", "", false);
             });
             ui.menu_button("Format", |ui| {
-                if item(
-                    ui,
-                    "Connection Properties...",
-                    "",
-                    matches!(self.sel, Some(Sel::Wire(_))),
-                ) {
+                if item(ui, "Connection Properties...", "", matches!(self.sel, Some(Sel::Wire(_)))) {
                     self.open_props_for_sel();
                 }
                 item(ui, "Assembly Properties...", "", false);
@@ -400,40 +372,20 @@ impl App {
                     self.open_props_for_sel();
                 }
                 item(ui, "Symbol Properties...", "", false);
-                if item(
-                    ui,
-                    "Text Properties...",
-                    "",
-                    matches!(self.sel, Some(Sel::Text(_))),
-                ) {
+                if item(ui, "Text Properties...", "", matches!(self.sel, Some(Sel::Text(_)))) {
                     self.open_props_for_sel();
                 }
-                if item(
-                    ui,
-                    "Graphic Properties...",
-                    "",
-                    matches!(self.sel, Some(Sel::Image(_))),
-                ) {
+                if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
                     self.open_props_for_sel();
                 }
                 if item(ui, "Sheet Properties...", "", has_sheet) {
                     self.checkpoint();
                     self.props = Some(Props::Sheet(self.cur_sheet));
                 }
-                if item(
-                    ui,
-                    "Properties of Selected Sheets...",
-                    "",
-                    has_sheet || !self.sheet_sel.is_empty(),
-                ) {
+                if item(ui, "Properties of Selected Sheets...", "", has_sheet || !self.sheet_sel.is_empty()) {
                     self.open_multi_sheet_props();
                 }
-                if item(
-                    ui,
-                    "Field Properties...",
-                    "",
-                    matches!(self.sel, Some(Sel::Field(_))),
-                ) {
+                if item(ui, "Field Properties...", "", matches!(self.sel, Some(Sel::Field(_)))) {
                     self.open_props_for_sel();
                 }
                 item(ui, "Signal Class Properties...", "", false);
@@ -497,16 +449,7 @@ impl App {
                         ui.menu_button("Access", |_ui| {});
                     });
                     ui.menu_button("ASCII", |ui| {
-                        for (i, n) in [
-                            "Bill of Material",
-                            "Device List",
-                            "Connection List",
-                            "Terminal Plan",
-                            "Table of Contents",
-                        ]
-                        .iter()
-                        .enumerate()
-                        {
+                        for (i, n) in ["Bill of Material", "Device List", "Connection List", "Terminal Plan", "Table of Contents"].iter().enumerate() {
                             if item(ui, n, "", true) {
                                 self.open_report(i);
                             }
@@ -575,28 +518,13 @@ impl App {
                     if item(ui, "Project Release...", "", true) {
                         self.open_release(crate::revision::ReleaseKind::Project);
                     }
-                    if item(
-                        ui,
-                        "Modification Release...",
-                        "",
-                        !self.project.revisions.is_empty(),
-                    ) {
+                    if item(ui, "Modification Release...", "", !self.project.revisions.is_empty()) {
                         self.open_release(crate::revision::ReleaseKind::Modification);
                     }
-                    if item(
-                        ui,
-                        "Free Comparison",
-                        "",
-                        !self.project.revisions.is_empty(),
-                    ) {
+                    if item(ui, "Free Comparison", "", !self.project.revisions.is_empty()) {
                         self.free_comparison();
                     }
-                    if item(
-                        ui,
-                        "Delete Modification Information",
-                        "",
-                        !self.project.change_marks.is_empty(),
-                    ) {
+                    if item(ui, "Delete Modification Information", "", !self.project.change_marks.is_empty()) {
                         self.delete_change_marks();
                     }
                     ui.separator();
@@ -617,21 +545,12 @@ impl App {
                     let open_list: Vec<(Id, String, String)> = self
                         .open_sheets
                         .iter()
-                        .filter_map(|id| {
-                            self.project
-                                .sheet(*id)
-                                .map(|s| (*id, s.name.clone(), s.title.clone()))
-                        })
+                        .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
                         .collect();
                     let mut pick = None;
                     for (idx, (id, name, title)) in open_list.into_iter().enumerate() {
                         let mark = if id == self.cur_sheet { "✔ " } else { "   " };
-                        if item(
-                            ui,
-                            &format!("{mark}{} Sheet {name} – {title}", idx + 1),
-                            "",
-                            true,
-                        ) {
+                        if item(ui, &format!("{mark}{} Sheet {name} – {title}", idx + 1), "", true) {
                             pick = Some(id);
                         }
                     }
@@ -643,11 +562,7 @@ impl App {
                 ui.radio_value(&mut self.left_tab, LeftTab::Sheet, "Sheets");
                 ui.radio_value(&mut self.left_tab, LeftTab::Devices, "Devices");
                 ui.radio_value(&mut self.left_tab, LeftTab::PanelPlaced, "Panel - Placed");
-                ui.radio_value(
-                    &mut self.left_tab,
-                    LeftTab::PanelNotPlaced,
-                    "Panel - Not Placed",
-                );
+                ui.radio_value(&mut self.left_tab, LeftTab::PanelNotPlaced, "Panel - Not Placed");
                 ui.radio_value(&mut self.left_tab, LeftTab::Signals, "Signal tree");
                 ui.separator();
                 ui.radio_value(&mut self.bottom_tab, BottomTab::Messages, "Messages");
@@ -671,12 +586,7 @@ impl App {
     /// Add-ons → Create Cover Sheet: make sure the project starts with a cover sheet (its
     /// table of contents is generated from the sheet list).
     pub(crate) fn ensure_cover_sheet(&mut self) {
-        if self
-            .project
-            .sheets
-            .iter()
-            .any(|s| s.doc_type == DocType::Cover)
-        {
+        if self.project.sheets.iter().any(|s| s.doc_type == DocType::Cover) {
             self.log("I - The project already has a cover sheet; its table of contents is always up to date");
             return;
         }
@@ -762,25 +672,13 @@ impl App {
             }
             ui.menu_button("Auto Route", |ui| {
                 if item(ui, "Inside Area", "", true) {
-                    self.tool = Tool::Autoconnect {
-                        vertical: true,
-                        horizontal: true,
-                        start: None,
-                    };
+                    self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
                 }
                 if item(ui, "Inside Area Vertical", "", true) {
-                    self.tool = Tool::Autoconnect {
-                        vertical: true,
-                        horizontal: false,
-                        start: None,
-                    };
+                    self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
                 }
                 if item(ui, "Inside Area Horizontal", "", true) {
-                    self.tool = Tool::Autoconnect {
-                        vertical: false,
-                        horizontal: true,
-                        start: None,
-                    };
+                    self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
                 }
             });
             // places the device's next symbol that is not on a sheet yet
@@ -790,13 +688,7 @@ impl App {
             if item(ui, "Highlight all symbols", "", gate) {
                 if let Some(Sel::Gate(g)) = self.sel {
                     let dev = self.project.gates[&g].device;
-                    self.hi_gates = self
-                        .project
-                        .device_gates(dev)
-                        .iter()
-                        .filter(|x| x.sheet.is_some())
-                        .map(|x| x.id)
-                        .collect();
+                    self.hi_gates = self.project.device_gates(dev).iter().filter(|x| x.sheet.is_some()).map(|x| x.id).collect();
                 }
             }
             item(ui, "Swap Symbol", "", false);
@@ -806,11 +698,7 @@ impl App {
                 Some(Sel::Gate(g)) => {
                     let gi = self.project.gates[&g].clone();
                     let dev = self.project.devices.get(&gi.device).cloned();
-                    let is_sig = dev
-                        .as_ref()
-                        .and_then(|d| self.project.device_comp(d))
-                        .map(|c| c.kind == CompKind::SignalRef)
-                        .unwrap_or(false);
+                    let is_sig = dev.as_ref().and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
                     let mut v: Vec<(String, Id)> = self
                         .project
                         .gates
@@ -818,24 +706,11 @@ impl App {
                         .filter(|x| x.id != g && x.sheet.is_some())
                         .filter(|x| {
                             x.device == gi.device
-                                || (is_sig
-                                    && self
-                                        .project
-                                        .devices
-                                        .get(&x.device)
-                                        .map(|o| Some(&o.name) == dev.as_ref().map(|d| &d.name))
-                                        .unwrap_or(false))
+                                || (is_sig && self.project.devices.get(&x.device).map(|o| Some(&o.name) == dev.as_ref().map(|d| &d.name)).unwrap_or(false))
                         })
                         .map(|x| {
-                            let sym = self
-                                .project
-                                .gate_def(x)
-                                .map(|(_, gd, _)| gd.symbol.clone())
-                                .unwrap_or_default();
-                            (
-                                format!("{}  {sym}", engine::gate_ref(&self.project, x, None)),
-                                x.id,
-                            )
+                            let sym = self.project.gate_def(x).map(|(_, gd, _)| gd.symbol.clone()).unwrap_or_default();
+                            (format!("{}  {sym}", engine::gate_ref(&self.project, x, None)), x.id)
                         })
                         .collect();
                     v.sort();
@@ -868,13 +743,7 @@ impl App {
                 self.props = Some(Props::Sheet(self.cur_sheet));
             }
             let is_term = match self.sel {
-                Some(Sel::Gate(g)) => self
-                    .project
-                    .devices
-                    .get(&self.project.gates[&g].device)
-                    .and_then(|d| self.project.device_comp(d))
-                    .map(|c| c.kind == CompKind::Terminal)
-                    .unwrap_or(false),
+                Some(Sel::Gate(g)) => self.project.devices.get(&self.project.gates[&g].device).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false),
                 _ => false,
             };
             if item(ui, "Cabling Table...", "", is_term) {
@@ -886,12 +755,7 @@ impl App {
             if item(ui, "Device Properties...", "", gate) {
                 self.open_props_for_sel();
             }
-            if item(
-                ui,
-                "Graphic Properties...",
-                "",
-                matches!(self.sel, Some(Sel::Image(_))),
-            ) {
+            if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
                 self.open_props_for_sel();
             }
             // U9: a selected field's outline colour and line style
@@ -900,12 +764,7 @@ impl App {
                     self.open_props_for_sel();
                 }
                 ui.menu_button("Field Line Style", |ui| {
-                    let cur = self
-                        .project
-                        .fields
-                        .get(&fid)
-                        .map(|f| f.style)
-                        .unwrap_or_default();
+                    let cur = self.project.fields.get(&fid).map(|f| f.style).unwrap_or_default();
                     for s in LineStyle::ALL {
                         if ui.radio(cur == s, s.label()).clicked() {
                             self.checkpoint();

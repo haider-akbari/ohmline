@@ -19,12 +19,7 @@ impl Table {
                 s.to_string()
             }
         };
-        let mut out = self
-            .header
-            .iter()
-            .map(|h| esc(h))
-            .collect::<Vec<_>>()
-            .join(";");
+        let mut out = self.header.iter().map(|h| esc(h)).collect::<Vec<_>>().join(";");
         out.push('\n');
         for r in &self.rows {
             out += &r.iter().map(|c| esc(c)).collect::<Vec<_>>().join(";");
@@ -37,9 +32,7 @@ impl Table {
 pub fn natural_key(s: &str) -> (String, u64, String) {
     let digits_at = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
     let (pre, rest) = s.split_at(digits_at);
-    let end = rest
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(rest.len());
+    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
     let n = rest[..end].parse::<u64>().unwrap_or(0);
     (pre.to_string(), n, rest[end..].to_string())
 }
@@ -47,14 +40,8 @@ pub fn natural_key(s: &str) -> (String, u64, String) {
 pub fn bom(p: &Project) -> Table {
     let mut groups: BTreeMap<(String, u32), Vec<&Device>> = BTreeMap::new();
     for d in p.devices.values() {
-        if p.device_comp(d)
-            .map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic())
-            .unwrap_or(false)
-        {
-            groups
-                .entry((d.component.clone(), d.comp_version))
-                .or_default()
-                .push(d);
+        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
+            groups.entry((d.component.clone(), d.comp_version)).or_default().push(d);
         }
     }
     let mut rows = vec![];
@@ -65,11 +52,7 @@ pub fn bom(p: &Project) -> Table {
             .iter()
             .map(|d| {
                 if c.kind == CompKind::Terminal {
-                    format!(
-                        "{}:{}",
-                        p.designation(d),
-                        d.pin_names.values().next().cloned().unwrap_or_default()
-                    )
+                    format!("{}:{}", p.designation(d), d.pin_names.values().next().cloned().unwrap_or_default())
                 } else {
                     p.designation(d)
                 }
@@ -91,28 +74,10 @@ pub fn bom(p: &Project) -> Table {
             names.join(", "),
         ]);
     }
-    rows.push(vec![
-        "".into(),
-        "".into(),
-        "".into(),
-        "Total".into(),
-        "".into(),
-        "".into(),
-        format!("{:.2}", total),
-        "".into(),
-    ]);
+    rows.push(vec!["".into(), "".into(), "".into(), "Total".into(), "".into(), "".into(), format!("{:.2}", total), "".into()]);
     Table {
         title: "Bill of materials",
-        header: vec![
-            "Pos",
-            "Qty",
-            "Article number",
-            "Description",
-            "Supplier",
-            "Unit price",
-            "Total",
-            "Devices",
-        ],
+        header: vec!["Pos", "Qty", "Article number", "Description", "Supplier", "Unit price", "Total", "Devices"],
         rows,
     }
 }
@@ -128,17 +93,9 @@ pub fn devices(p: &Project) -> Table {
         }
         let gates = p.device_gates(d.id);
         let placed = gates.iter().filter(|g| g.sheet.is_some()).count();
-        let refs: Vec<String> = gates
-            .iter()
-            .filter(|g| g.sheet.is_some())
-            .map(|g| gate_ref(p, g, None))
-            .collect();
+        let refs: Vec<String> = gates.iter().filter(|g| g.sheet.is_some()).map(|g| gate_ref(p, g, None)).collect();
         let name = if c.kind == CompKind::Terminal {
-            format!(
-                "{}:{}",
-                p.designation(d),
-                d.pin_names.values().next().cloned().unwrap_or_default()
-            )
+            format!("{}:{}", p.designation(d), d.pin_names.values().next().cloned().unwrap_or_default())
         } else {
             p.designation(d)
         };
@@ -152,36 +109,16 @@ pub fn devices(p: &Project) -> Table {
             refs.join(" "),
         ]);
     }
-    Table {
-        title: "Device list",
-        header: vec![
-            "Device",
-            "Component",
-            "Article number",
-            "Description",
-            "Function",
-            "Symbols placed",
-            "Location",
-        ],
-        rows,
-    }
+    Table { title: "Device list", header: vec!["Device", "Component", "Article number", "Description", "Function", "Symbols placed", "Location"], rows }
 }
 
 pub fn pin_label(p: &Project, d: &Derived, i: usize) -> String {
     let pp = &d.pins[i];
     let dev = &p.devices[&pp.device];
-    if p.device_comp(dev)
-        .map(|c| c.kind == CompKind::SignalRef)
-        .unwrap_or(false)
-    {
+    if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
         return format!("→{}", dev.name);
     }
-    format!(
-        "{}{}{}",
-        p.designation(dev),
-        p.settings.sep_pin,
-        p.pin_name(dev, pp.pin_no)
-    )
+    format!("{}{}{}", p.designation(dev), p.settings.sep_pin, p.pin_name(dev, pp.pin_no))
 }
 
 pub fn wires(p: &Project, d: &Derived) -> Table {
@@ -189,53 +126,30 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
     let mut nets: Vec<usize> = (0..d.wirenets.len()).collect();
     nets.sort_by_key(|&k| {
         let w = &d.wirenets[k];
-        let num = w
-            .wires
-            .iter()
-            .filter_map(|x| p.wires.get(x))
-            .map(|x| x.number.clone())
-            .next()
-            .unwrap_or_default();
+        let num = w.wires.iter().filter_map(|x| p.wires.get(x)).map(|x| x.number.clone()).next().unwrap_or_default();
         natural_key(&num)
     });
     for k in nets {
         let wn = &d.wirenets[k];
         let first = wn.wires.iter().filter_map(|x| p.wires.get(x)).next();
         let Some(first) = first else { continue };
-        let signal = d
-            .potentials
-            .get(wn.potential)
-            .map(|x| x.signal.clone())
-            .unwrap_or_default();
-        let sheet = p
-            .sheet(first.sheet)
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
+        let signal = d.potentials.get(wn.potential).map(|x| x.signal.clone()).unwrap_or_default();
+        let sheet = p.sheet(first.sheet).map(|s| s.name.clone()).unwrap_or_default();
         let real: Vec<usize> = wn
             .pins
             .iter()
             .copied()
             .filter(|&i| {
-                p.devices
-                    .get(&d.pins[i].device)
-                    .and_then(|x| p.device_comp(x))
-                    .map(|c| c.kind != CompKind::SignalRef)
-                    .unwrap_or(false)
+                p.devices.get(&d.pins[i].device).and_then(|x| p.device_comp(x)).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)
             })
             .collect();
         // a single device pin wired to a signal reference runs to that reference
-        let ends: Vec<usize> = if real.len() < 2 {
-            wn.pins.clone()
-        } else {
-            real
-        };
+        let ends: Vec<usize> = if real.len() < 2 { wn.pins.clone() } else { real };
         if ends.len() < 2 {
             rows.push(vec![
                 first.number.clone(),
                 signal,
-                ends.first()
-                    .map(|&i| pin_label(p, d, i))
-                    .unwrap_or_else(|| "open".into()),
+                ends.first().map(|&i| pin_label(p, d, i)).unwrap_or_else(|| "open".into()),
                 "open".into(),
                 first.color.clone(),
                 first.section.clone(),
@@ -246,11 +160,7 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
         for (from, to, wire) in connections(p, d, wn, &ends) {
             let w = wire.and_then(|w| p.wires.get(&w)).unwrap_or(first);
             let sheet = p.sheet(w.sheet).map(|s| s.name.clone()).unwrap_or_default();
-            let number = if w.number.is_empty() {
-                first.number.clone()
-            } else {
-                w.number.clone()
-            };
+            let number = if w.number.is_empty() { first.number.clone() } else { w.number.clone() };
             rows.push(vec![
                 number,
                 signal.clone(),
@@ -262,39 +172,20 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
             ]);
         }
     }
-    Table {
-        title: "Connection list",
-        header: vec![
-            "Wire no.",
-            "Signal",
-            "From",
-            "To",
-            "Colour",
-            "Cross-section",
-            "Sheet",
-        ],
-        rows,
-    }
+    Table { title: "Connection list", header: vec!["Wire no.", "Signal", "From", "To", "Colour", "Cross-section", "Sheet"], rows }
 }
 
 /// The pin-to-pin connections of one wire net, following the drawn conductors (G24): a walk
 /// from the first pin pairs every other end pin with the nearest end pin before it on the
 /// path, so a T-branch gives A–B and A–C and a daisy chain A–B, B–C. Each connection carries
 /// the wire segment it arrives on, whose colour, cross-section and sheet are its own.
-pub fn connections(
-    p: &Project,
-    d: &Derived,
-    wn: &crate::engine::WireNet,
-    ends: &[usize],
-) -> Vec<(usize, usize, Option<Id>)> {
+pub fn connections(p: &Project, d: &Derived, wn: &crate::engine::WireNet, ends: &[usize]) -> Vec<(usize, usize, Option<Id>)> {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
     enum V {
         Node(Id),
         Pin(usize),
     }
-    let close = |s1: Id, a: [f32; 2], s2: Id, b: [f32; 2]| {
-        s1 == s2 && (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
-    };
+    let close = |s1: Id, a: [f32; 2], s2: Id, b: [f32; 2]| s1 == s2 && (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
     let mut adj: std::collections::HashMap<V, Vec<(V, Option<Id>)>> = Default::default();
     let mut link = |a: V, b: V, w: Option<Id>| {
         adj.entry(a).or_default().push((b, w));
@@ -327,16 +218,8 @@ pub fn connections(
     // neighbours in drawing order, so the result does not depend on hash order
     let pos = |v: &V| -> (Id, i64, i64) {
         match v {
-            V::Pin(i) => (
-                d.pins[*i].sheet,
-                (d.pins[*i].pos[0] * 100.0) as i64,
-                (d.pins[*i].pos[1] * 100.0) as i64,
-            ),
-            V::Node(n) => p
-                .nodes
-                .get(n)
-                .map(|n| (n.sheet, (n.x * 100.0) as i64, (n.y * 100.0) as i64))
-                .unwrap_or_default(),
+            V::Pin(i) => (d.pins[*i].sheet, (d.pins[*i].pos[0] * 100.0) as i64, (d.pins[*i].pos[1] * 100.0) as i64),
+            V::Node(n) => p.nodes.get(n).map(|n| (n.sheet, (n.x * 100.0) as i64, (n.y * 100.0) as i64)).unwrap_or_default(),
         }
     };
     for list in adj.values_mut() {
@@ -362,16 +245,10 @@ pub fn connections(
             if let V::Node(_) = v {
                 let here: Vec<usize> = adj
                     .get(&v)
-                    .map(|l| {
-                        l.iter()
-                            .filter_map(|(n, w)| match n {
-                                V::Pin(i) if w.is_none() && is_end(*n) && !seen.contains(n) => {
-                                    Some(*i)
-                                }
-                                _ => None,
-                            })
-                            .collect()
-                    })
+                    .map(|l| l.iter().filter_map(|(n, w)| match n {
+                        V::Pin(i) if w.is_none() && is_end(*n) && !seen.contains(n) => Some(*i),
+                        _ => None,
+                    }).collect())
                     .unwrap_or_default();
                 for i in here {
                     seen.insert(V::Pin(i));
@@ -423,9 +300,7 @@ pub fn connections(
 pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<String>; 2] {
     let mut dest: Vec<(usize, Option<bool>, String)> = vec![];
     for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
-        let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else {
-            continue;
-        };
+        let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
         // follow the drawn conductors from this connection point only, never through the
         // terminal itself, so the numbering setting cannot move destinations between sides
         for o in reached_from(p, d, pi, t.id) {
@@ -434,11 +309,7 @@ pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Ve
             }
             let od = &p.devices[&d.pins[o].device];
             // a signal reference has no place of its own
-            let same = if p
-                .device_comp(od)
-                .map(|c| c.kind == CompKind::SignalRef)
-                .unwrap_or(false)
-            {
+            let same = if p.device_comp(od).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
                 None
             } else {
                 Some(od.hla == t.hla && od.loc == t.loc)
@@ -465,10 +336,7 @@ pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Ve
 pub fn terminals(p: &Project, d: &Derived) -> Table {
     let mut strips: BTreeMap<(String, u64, String), String> = BTreeMap::new();
     for dev in p.devices.values() {
-        if p.device_comp(dev)
-            .map(|c| c.kind == CompKind::Terminal)
-            .unwrap_or(false)
-        {
+        if p.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
             let des = p.designation(dev);
             strips.entry(natural_key(&des)).or_insert(des);
         }
@@ -477,20 +345,11 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
     for (_, strip) in strips {
         let term_ids = p.strip_terminals_by_designation(&strip);
         for id in term_ids {
-            let Some(t) = p.devices.get(&id) else {
-                continue;
-            };
+            let Some(t) = p.devices.get(&id) else { continue };
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
             let gate = p.device_gates(t.id).into_iter().find(|g| g.sheet.is_some());
             let Some(g) = gate else {
-                rows.push(vec![
-                    strip.clone(),
-                    tno,
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                    "not placed".into(),
-                ]);
+                rows.push(vec![strip.clone(), tno, String::new(), String::new(), String::new(), "not placed".into()]);
                 continue;
             };
             let mut signal = String::new();
@@ -500,28 +359,10 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
                 }
             }
             let sides = terminal_sides(p, d, t, g);
-            rows.push(vec![
-                strip.clone(),
-                tno,
-                signal,
-                sides[0].join(", "),
-                sides[1].join(", "),
-                gate_ref(p, g, None),
-            ]);
+            rows.push(vec![strip.clone(), tno, signal, sides[0].join(", "), sides[1].join(", "), gate_ref(p, g, None)]);
         }
     }
-    Table {
-        title: "Terminal plan",
-        header: vec![
-            "Strip",
-            "Terminal",
-            "Signal",
-            "Internal destination",
-            "External destination",
-            "Location",
-        ],
-        rows,
-    }
+    Table { title: "Terminal plan", header: vec!["Strip", "Terminal", "Signal", "Internal destination", "External destination", "Location"], rows }
 }
 
 pub fn sheets(p: &Project) -> Table {
@@ -543,18 +384,7 @@ pub fn sheets(p: &Project) -> Table {
             ]
         })
         .collect();
-    Table {
-        title: "Table of contents",
-        header: vec![
-            "Sheet",
-            "Title",
-            "Document type",
-            "Issue",
-            "Date",
-            "Drawn by",
-        ],
-        rows,
-    }
+    Table { title: "Table of contents", header: vec!["Sheet", "Title", "Document type", "Issue", "Date", "Drawn by"], rows }
 }
 
 /// Row height of report sheets (mm).
@@ -606,26 +436,10 @@ pub fn report_sheet_name(p: &Project, kind: ReportKind, page: u32) -> String {
 pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> Option<Id> {
     let titles = page_titles(p, d, kind);
     let need = titles.len();
-    let have: Vec<Id> = p
-        .sheets
-        .iter()
-        .filter(|s| s.report == Some(kind))
-        .map(|s| s.id)
-        .collect();
+    let have: Vec<Id> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| s.id).collect();
     // a new table of contents goes right after the cover sheet, other lists at the end
-    let default_at = if kind == ReportKind::Contents {
-        p.sheets
-            .iter()
-            .position(|s| s.doc_type != DocType::Cover)
-            .unwrap_or(p.sheets.len())
-    } else {
-        p.sheets.len()
-    };
-    let insert_at = p
-        .sheets
-        .iter()
-        .position(|s| s.report == Some(kind))
-        .unwrap_or(default_at);
+    let default_at = if kind == ReportKind::Contents { p.sheets.iter().position(|s| s.doc_type != DocType::Cover).unwrap_or(p.sheets.len()) } else { p.sheets.len() };
+    let insert_at = p.sheets.iter().position(|s| s.report == Some(kind)).unwrap_or(default_at);
     // drop surplus pages
     if have.len() > need {
         for id in &have[need..] {
@@ -648,27 +462,16 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
     }
     // number pages and names: BOM.1, BOM.2, ... (or custom prefix/start for Terminals, G43)
     let mut page = 0u32;
-    let names: Vec<String> = (0..need as u32)
-        .map(|pg| report_sheet_name(p, kind, pg))
-        .collect();
+    let names: Vec<String> = (0..need as u32).map(|pg| report_sheet_name(p, kind, pg)).collect();
     for s in p.sheets.iter_mut().filter(|s| s.report == Some(kind)) {
         s.report_page = page;
-        s.title = titles
-            .get(page as usize)
-            .cloned()
-            .unwrap_or_else(|| kind.title().to_string());
+        s.title = titles.get(page as usize).cloned().unwrap_or_else(|| kind.title().to_string());
         s.doc_type = DocType::Report;
-        s.name = names
-            .get(page as usize)
-            .cloned()
-            .unwrap_or_else(|| format!("{}.{}", kind.prefix(), page + 1));
+        s.name = names.get(page as usize).cloned().unwrap_or_else(|| format!("{}.{}", kind.prefix(), page + 1));
         page += 1;
     }
     p.touch();
-    p.sheets
-        .iter()
-        .find(|s| s.report == Some(kind))
-        .map(|s| s.id)
+    p.sheets.iter().find(|s| s.report == Some(kind)).map(|s| s.id)
 }
 
 /// Bring every list that has report sheets up to date when its page set (count, titles or names)
@@ -681,21 +484,12 @@ pub fn sync_report_sheets(p: &mut Project, d: &Derived) -> bool {
     kinds.retain(|k| *k != ReportKind::Contents);
     kinds.push(ReportKind::Contents);
     for kind in kinds {
-        let have: Vec<(String, String)> = p
-            .sheets
-            .iter()
-            .filter(|s| s.report == Some(kind))
-            .map(|s| (s.title.clone(), s.name.clone()))
-            .collect();
+        let have: Vec<(String, String)> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| (s.title.clone(), s.name.clone())).collect();
         if have.is_empty() {
             continue;
         }
         let want_titles = page_titles(p, d, kind);
-        let want: Vec<(String, String)> = want_titles
-            .into_iter()
-            .enumerate()
-            .map(|(i, t)| (t, report_sheet_name(p, kind, i as u32)))
-            .collect();
+        let want: Vec<(String, String)> = want_titles.into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
         if want != have {
             update_report_sheets(p, d, kind);
             changed = true;
@@ -709,36 +503,14 @@ pub fn changes(p: &Project) -> Table {
     let mut rows = vec![];
     for r in p.revisions.iter().rev() {
         if r.changes.is_empty() {
-            rows.push(vec![
-                r.index(),
-                r.date.clone(),
-                r.user.clone(),
-                String::new(),
-                String::new(),
-                if r.text.is_empty() {
-                    "release".into()
-                } else {
-                    r.text.clone()
-                },
-            ]);
+            rows.push(vec![r.index(), r.date.clone(), r.user.clone(), String::new(), String::new(), if r.text.is_empty() { "release".into() } else { r.text.clone() }]);
             continue;
         }
         for c in &r.changes {
-            rows.push(vec![
-                r.index(),
-                r.date.clone(),
-                r.user.clone(),
-                c.sheet_name.clone(),
-                c.object.clone(),
-                c.what.clone(),
-            ]);
+            rows.push(vec![r.index(), r.date.clone(), r.user.clone(), c.sheet_name.clone(), c.object.clone(), c.what.clone()]);
         }
     }
-    Table {
-        title: "Modification list",
-        header: vec!["Index", "Date", "Name", "Sheet", "Object", "Change"],
-        rows,
-    }
+    Table { title: "Modification list", header: vec!["Index", "Date", "Name", "Sheet", "Object", "Change"], rows }
 }
 
 /// Device pins reached from pin `start` along drawn connection lines on its sheet, not passing
@@ -758,9 +530,7 @@ pub fn reached_from(p: &Project, d: &Derived, start: usize, stop: Id) -> Vec<usi
     // wire adjacency by node position
     let mut adj: std::collections::HashMap<(i64, i64), Vec<(i64, i64)>> = Default::default();
     for w in p.wires.values().filter(|w| w.sheet == sheet) {
-        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else {
-            continue;
-        };
+        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (ka, kb) = (key([a.x, a.y]), key([b.x, b.y]));
         adj.entry(ka).or_default().push(kb);
         adj.entry(kb).or_default().push(ka);

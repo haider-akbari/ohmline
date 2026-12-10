@@ -23,11 +23,7 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn ohm_proj_open() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn ohm_proj_save(
-        text: String,
-        as_new: bool,
-        suggested: String,
-    ) -> Result<JsValue, JsValue>;
+    async fn ohm_proj_save(text: String, as_new: bool, suggested: String) -> Result<JsValue, JsValue>;
     fn ohm_proj_forget();
     #[wasm_bindgen(catch)]
     async fn ohm_pick_png() -> Result<JsValue, JsValue>;
@@ -54,44 +50,21 @@ pub enum PngTarget {
 /// Results of finished requests, applied by `App::poll_web`.
 pub enum Incoming {
     /// The linked library file was read.
-    LibLoaded {
-        name: String,
-        text: String,
-    },
+    LibLoaded { name: String, text: String },
     /// A library is remembered but the browser wants a click to allow access again.
-    LibNeedsReconnect {
-        name: String,
-    },
+    LibNeedsReconnect { name: String },
     /// No library is linked yet (first visit).
     LibNone,
-    LibSaved {
-        name: String,
-    },
-    ProjectOpened {
-        name: String,
-        text: String,
-    },
+    LibSaved { name: String },
+    ProjectOpened { name: String, text: String },
     /// The project at revision `rev` was written to `name`.
-    ProjectSaved {
-        name: String,
-        rev: u64,
-    },
+    ProjectSaved { name: String, rev: u64 },
     /// A project save was cancelled or failed.
     ProjectSaveAborted,
-    Png {
-        target: PngTarget,
-        name: String,
-        bytes: Vec<u8>,
-    },
-    FrameDxf {
-        name: String,
-        text: String,
-    },
+    Png { target: PngTarget, name: String, bytes: Vec<u8> },
+    FrameDxf { name: String, text: String },
     /// A DXF drawing to place on the current sheet (G47).
-    SheetDxf {
-        name: String,
-        text: String,
-    },
+    SheetDxf { name: String, text: String },
     Info(String),
     Error(String),
 }
@@ -115,19 +88,12 @@ pub fn drain() -> Vec<Incoming> {
 }
 
 fn get_str(v: &JsValue, key: &str) -> String {
-    js_sys::Reflect::get(v, &key.into())
-        .ok()
-        .and_then(|s| s.as_string())
-        .unwrap_or_default()
+    js_sys::Reflect::get(v, &key.into()).ok().and_then(|s| s.as_string()).unwrap_or_default()
 }
 
 fn err_text(e: JsValue) -> String {
     e.as_string()
-        .or_else(|| {
-            js_sys::Reflect::get(&e, &"message".into())
-                .ok()
-                .and_then(|m| m.as_string())
-        })
+        .or_else(|| js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()))
         .unwrap_or_else(|| format!("{e:?}"))
 }
 
@@ -160,13 +126,8 @@ pub fn start(ctx: &egui::Context) {
     run("Linking the component database", ohm_lib_restore(), |v| {
         let Some(v) = v else { return };
         match get_str(&v, "state").as_str() {
-            "ok" => push(Incoming::LibLoaded {
-                name: get_str(&v, "name"),
-                text: get_str(&v, "text"),
-            }),
-            "prompt" => push(Incoming::LibNeedsReconnect {
-                name: get_str(&v, "name"),
-            }),
+            "ok" => push(Incoming::LibLoaded { name: get_str(&v, "name"), text: get_str(&v, "text") }),
+            "prompt" => push(Incoming::LibNeedsReconnect { name: get_str(&v, "name") }),
             _ => push(Incoming::LibNone),
         }
     });
@@ -174,19 +135,12 @@ pub fn start(ctx: &egui::Context) {
 
 fn lib_loaded(v: Option<JsValue>) {
     if let Some(v) = v {
-        push(Incoming::LibLoaded {
-            name: get_str(&v, "name"),
-            text: get_str(&v, "text"),
-        });
+        push(Incoming::LibLoaded { name: get_str(&v, "name"), text: get_str(&v, "text") });
     }
 }
 
 pub fn lib_reconnect() {
-    run(
-        "Reconnecting the component database",
-        ohm_lib_reconnect(),
-        lib_loaded,
-    );
+    run("Reconnecting the component database", ohm_lib_reconnect(), lib_loaded);
 }
 
 pub fn lib_pick() {
@@ -194,15 +148,11 @@ pub fn lib_pick() {
 }
 
 pub fn lib_save(text: String, as_new: bool) {
-    run(
-        "Saving the component database",
-        ohm_lib_save(text, as_new),
-        |v| {
-            if let Some(name) = v.and_then(|v| v.as_string()) {
-                push(Incoming::LibSaved { name });
-            }
-        },
-    );
+    run("Saving the component database", ohm_lib_save(text, as_new), |v| {
+        if let Some(name) = v.and_then(|v| v.as_string()) {
+            push(Incoming::LibSaved { name });
+        }
+    });
 }
 
 pub fn lib_forget() {
@@ -212,23 +162,16 @@ pub fn lib_forget() {
 pub fn project_open() {
     run("Opening the project", ohm_proj_open(), |v| {
         if let Some(v) = v {
-            push(Incoming::ProjectOpened {
-                name: get_str(&v, "name"),
-                text: get_str(&v, "text"),
-            });
+            push(Incoming::ProjectOpened { name: get_str(&v, "name"), text: get_str(&v, "text") });
         }
     });
 }
 
 pub fn project_save(text: String, as_new: bool, suggested: String, rev: u64) {
-    run(
-        "Saving the project",
-        ohm_proj_save(text, as_new, suggested),
-        move |v| match v.and_then(|v| v.as_string()) {
-            Some(name) => push(Incoming::ProjectSaved { name, rev }),
-            None => push(Incoming::ProjectSaveAborted),
-        },
-    );
+    run("Saving the project", ohm_proj_save(text, as_new, suggested), move |v| match v.and_then(|v| v.as_string()) {
+        Some(name) => push(Incoming::ProjectSaved { name, rev }),
+        None => push(Incoming::ProjectSaveAborted),
+    });
 }
 
 /// The next save asks for a file name (New / Close).
@@ -243,21 +186,14 @@ pub fn pick_png(target: PngTarget) {
             .ok()
             .map(|b| js_sys::Uint8Array::new(&b).to_vec())
             .unwrap_or_default();
-        push(Incoming::Png {
-            target,
-            name: get_str(&v, "name"),
-            bytes,
-        });
+        push(Incoming::Png { target, name: get_str(&v, "name"), bytes });
     });
 }
 
 pub fn pick_dxf() {
     run("Loading the DXF drawing", ohm_pick_dxf(), move |v| {
         let Some(v) = v else { return };
-        push(Incoming::FrameDxf {
-            name: get_str(&v, "name"),
-            text: get_str(&v, "text"),
-        });
+        push(Incoming::FrameDxf { name: get_str(&v, "name"), text: get_str(&v, "text") });
     });
 }
 
@@ -269,10 +205,7 @@ pub fn print_pdf(bytes: &[u8]) {
 pub fn pick_sheet_dxf() {
     run("Loading the DXF drawing", ohm_pick_dxf(), move |v| {
         let Some(v) = v else { return };
-        push(Incoming::SheetDxf {
-            name: get_str(&v, "name"),
-            text: get_str(&v, "text"),
-        });
+        push(Incoming::SheetDxf { name: get_str(&v, "name"), text: get_str(&v, "text") });
     });
 }
 
@@ -281,14 +214,8 @@ pub fn write_folder(files: Vec<(String, String)>) {
     let json = serde_json::to_string(&files).unwrap_or_else(|_| "[]".into());
     run("Writing the files", ohm_write_folder(json), |v| {
         if let Some(v) = v {
-            let n = js_sys::Reflect::get(&v, &"count".into())
-                .ok()
-                .and_then(|c| c.as_f64())
-                .unwrap_or(0.0);
-            push(Incoming::Info(format!(
-                "I - {n} reports written as CSV to folder '{}'",
-                get_str(&v, "name")
-            )));
+            let n = js_sys::Reflect::get(&v, &"count".into()).ok().and_then(|c| c.as_f64()).unwrap_or(0.0);
+            push(Incoming::Info(format!("I - {n} reports written as CSV to folder '{}'", get_str(&v, "name"))));
         }
     });
 }

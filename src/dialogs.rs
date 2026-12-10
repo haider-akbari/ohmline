@@ -22,9 +22,7 @@ impl App {
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
         match self.props {
-            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => {
-                self.props_base = Some((pr, self.project.clone()))
-            }
+            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => self.props_base = Some((pr, self.project.clone())),
             None => self.props_base = None,
             _ => {}
         }
@@ -40,35 +38,23 @@ impl App {
                 Props::Field(_) => "Field Properties",
                 Props::Image(_) => "Image Properties",
             };
-            crate::dialog::Dialog::new(title)
-                .open(&mut open)
-                .resizable(true)
-                .default_width(420.0)
-                .show(ctx, |ui| {
-                    changed = self.props_ui(ui, pr);
-                    // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
-                    match crate::dialog::buttons(
-                        ui,
-                        &[
-                            ("OK", true),
-                            ("Cancel", true),
-                            ("Apply", true),
-                            ("Help", false),
-                        ],
-                    ) {
-                        Some(0) => {
-                            self.sheet_area_follow(pr);
-                            self.props = None;
-                        }
-                        Some(1) => cancel = true,
-                        // Apply: keep what is there now as the state Cancel returns to
-                        Some(2) => {
-                            self.sheet_area_follow(pr);
-                            self.props_base = Some((pr, self.project.clone()));
-                        }
-                        _ => {}
+            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(420.0).show(ctx, |ui| {
+                changed = self.props_ui(ui, pr);
+                // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
+                match crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]) {
+                    Some(0) => {
+                        self.sheet_area_follow(pr);
+                        self.props = None;
                     }
-                });
+                    Some(1) => cancel = true,
+                    // Apply: keep what is there now as the state Cancel returns to
+                    Some(2) => {
+                        self.sheet_area_follow(pr);
+                        self.props_base = Some((pr, self.project.clone()));
+                    }
+                    _ => {}
+                }
+            });
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 cancel = true;
             }
@@ -261,9 +247,7 @@ impl App {
             if let Some((strip, start)) = strip_renum {
                 self.checkpoint();
                 let n = self.project.renumber_terminal_strip(&strip, start);
-                self.log(format!(
-                    "I - {n} terminal(s) on {strip} renumbered from {start}"
-                ));
+                self.log(format!("I - {n} terminal(s) on {strip} renumbered from {start}"));
             }
             if open_tp_cfg {
                 self.open_terminal_plan_dialog();
@@ -274,9 +258,7 @@ impl App {
         self.pin_warning_window(ctx);
         self.terminal_plan_window(ctx);
         if let EditorAction::Saved(name, v) = self.editor.ui(ctx, &mut self.lib) {
-            self.log(format!(
-                "I - Component {name} saved to library as version {v}"
-            ));
+            self.log(format!("I - Component {name} saved to library as version {v}"));
             self.save_library();
         }
     }
@@ -289,19 +271,9 @@ impl App {
             }
             Props::Wire(id) => {
                 let k = self.derived.wirenet_of_wire.get(&id).copied();
-                let sig = k
-                    .map(|k| {
-                        self.derived.potentials[self.derived.wirenets[k].potential]
-                            .signal
-                            .clone()
-                    })
-                    .unwrap_or_default();
-                let net_wires: Vec<Id> = k
-                    .map(|k| self.derived.wirenets[k].wires.clone())
-                    .unwrap_or_default();
-                let Some(w) = self.project.wires.get(&id).cloned() else {
-                    return false;
-                };
+                let sig = k.map(|k| self.derived.potentials[self.derived.wirenets[k].potential].signal.clone()).unwrap_or_default();
+                let net_wires: Vec<Id> = k.map(|k| self.derived.wirenets[k].wires.clone()).unwrap_or_default();
+                let Some(w) = self.project.wires.get(&id).cloned() else { return false };
                 let mut w2 = w.clone();
                 egui::Grid::new("wirep").num_columns(2).show(ui, |ui| {
                     ui.label("Wire number");
@@ -337,9 +309,7 @@ impl App {
                     changed |= ui.text_edit_multiline(&mut t.text).changed();
                     ui.horizontal(|ui| {
                         ui.label("Height (mm)");
-                        changed |= ui
-                            .add(egui::DragValue::new(&mut t.h).speed(0.1).range(1.0..=20.0))
-                            .changed();
+                        changed |= ui.add(egui::DragValue::new(&mut t.h).speed(0.1).range(1.0..=20.0)).changed();
                     });
                 }
             }
@@ -361,74 +331,41 @@ impl App {
                             None => format!("{def_frame_name} (project default)"),
                             Some(n) => n.to_string(),
                         };
-                        egui::ComboBox::from_id_salt("sheetp_frame")
-                            .selected_text(fr_lbl)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        s.frame_name.is_none(),
-                                        format!("{def_frame_name} (project default)"),
-                                    )
-                                    .clicked()
-                                {
-                                    s.frame_name = None;
+                        egui::ComboBox::from_id_salt("sheetp_frame").selected_text(fr_lbl).show_ui(ui, |ui| {
+                            if ui.selectable_label(s.frame_name.is_none(), format!("{def_frame_name} (project default)")).clicked() {
+                                s.frame_name = None;
+                                changed = true;
+                            }
+                            for fname in &avail_frames {
+                                let is_sel = s.frame_name.as_deref() == Some(fname.as_str());
+                                if ui.selectable_label(is_sel, fname).clicked() {
+                                    s.frame_name = Some(fname.clone());
+                                    picked_new_frame = Some(fname.clone());
                                     changed = true;
                                 }
-                                for fname in &avail_frames {
-                                    let is_sel = s.frame_name.as_deref() == Some(fname.as_str());
-                                    if ui.selectable_label(is_sel, fname).clicked() {
-                                        s.frame_name = Some(fname.clone());
-                                        picked_new_frame = Some(fname.clone());
-                                        changed = true;
-                                    }
-                                }
-                            });
+                            }
+                        });
                         ui.end_row();
                         ui.label("Format");
                         let fmt_lbl = match s.paper {
                             None => format!("{} (project default)", def_paper.name()),
                             Some(p) => p.name().to_string(),
                         };
-                        egui::ComboBox::from_id_salt("sheetp_fmt")
-                            .selected_text(fmt_lbl)
-                            .show_ui(ui, |ui| {
-                                changed |= ui
-                                    .selectable_value(
-                                        &mut s.paper,
-                                        None,
-                                        format!("{} (project default)", def_paper.name()),
-                                    )
-                                    .changed();
-                                for p in Paper::ALL {
-                                    changed |= ui
-                                        .selectable_value(&mut s.paper, Some(p), p.name())
-                                        .changed();
-                                }
-                            });
+                        egui::ComboBox::from_id_salt("sheetp_fmt").selected_text(fmt_lbl).show_ui(ui, |ui| {
+                            changed |= ui.selectable_value(&mut s.paper, None, format!("{} (project default)", def_paper.name())).changed();
+                            for p in Paper::ALL {
+                                changed |= ui.selectable_value(&mut s.paper, Some(p), p.name()).changed();
+                            }
+                        });
                         ui.end_row();
                         ui.label("Characteristic");
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut s.characteristic)
-                                    .hint_text("<no entry>"),
-                            )
-                            .changed();
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.characteristic).hint_text("<no entry>")).changed();
                         ui.end_row();
                         ui.label("Document type");
-                        egui::ComboBox::from_id_salt("doct")
-                            .selected_text(format!("{:?}", s.doc_type))
-                            .show_ui(ui, |ui| {
-                                changed |= ui
-                                    .selectable_value(
-                                        &mut s.doc_type,
-                                        DocType::Schematic,
-                                        "Schematic",
-                                    )
-                                    .changed();
-                                changed |= ui
-                                    .selectable_value(&mut s.doc_type, DocType::Cover, "Cover")
-                                    .changed();
-                            });
+                        egui::ComboBox::from_id_salt("doct").selected_text(format!("{:?}", s.doc_type)).show_ui(ui, |ui| {
+                            changed |= ui.selectable_value(&mut s.doc_type, DocType::Schematic, "Schematic").changed();
+                            changed |= ui.selectable_value(&mut s.doc_type, DocType::Cover, "Cover").changed();
+                        });
                         ui.end_row();
                         ui.label("Higher level assignment (=)");
                         changed |= ui.text_edit_singleline(&mut s.hla).changed();
@@ -451,10 +388,7 @@ impl App {
                     if let Some(fdef) = self.resolve_frame_by_name(&fname) {
                         if fdef.template == FrameTemplate::Utility {
                             for (k, v) in utility_attributes() {
-                                self.project
-                                    .attributes
-                                    .entry(k.to_string())
-                                    .or_insert_with(|| v.to_string());
+                                self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
                             }
                         }
                         self.project.library.save_frame(fdef);
@@ -471,13 +405,7 @@ impl App {
                 // the Sheet Properties dialog for several sheets at once: a value the sheets
                 // share is shown, one that differs is left blank; whatever is typed goes to
                 // every selected sheet on OK / Apply (guide p. 781)
-                let names: Vec<String> = self
-                    .project
-                    .sheets
-                    .iter()
-                    .filter(|s| self.sheet_sel.contains(&s.id))
-                    .map(|s| s.name.clone())
-                    .collect();
+                let names: Vec<String> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.name.clone()).collect();
                 ui.label(format!("{} sheets: {}", names.len(), names.join(", ")));
                 ui.add_space(4.0);
                 let d = &mut self.sheet_draft;
@@ -532,9 +460,7 @@ impl App {
                 ui.label(egui::RichText::new("Devices drawn on these sheets with a sheet's old = and + take the new ones.").weak());
             }
             Props::Field(id) => {
-                let Some(f) = self.project.fields.get(&id).cloned() else {
-                    return false;
-                };
+                let Some(f) = self.project.fields.get(&id).cloned() else { return false };
                 let mut f2 = f.clone();
                 egui::Grid::new("fieldp").num_columns(2).show(ui, |ui| {
                     ui.label("Higher level assignment (=)");
@@ -547,11 +473,7 @@ impl App {
                     ui.text_edit_singleline(&mut f2.text);
                     ui.end_row();
                     ui.label("Size (mm)");
-                    ui.label(format!(
-                        "{:.0} × {:.0}",
-                        (f2.hi[0] - f2.lo[0]).abs(),
-                        (f2.hi[1] - f2.lo[1]).abs()
-                    ));
+                    ui.label(format!("{:.0} × {:.0}", (f2.hi[0] - f2.lo[0]).abs(), (f2.hi[1] - f2.lo[1]).abs()));
                     ui.end_row();
                     // U9: colour, line style and width of the outline
                     ui.label("Colour");
@@ -566,25 +488,15 @@ impl App {
                     });
                     ui.end_row();
                     ui.label("Line style");
-                    egui::ComboBox::from_id_salt("field_style")
-                        .selected_text(f2.style.label())
-                        .show_ui(ui, |ui| {
-                            for s in LineStyle::ALL {
-                                ui.selectable_value(&mut f2.style, s, s.label());
-                            }
-                        });
+                    egui::ComboBox::from_id_salt("field_style").selected_text(f2.style.label()).show_ui(ui, |ui| {
+                        for s in LineStyle::ALL {
+                            ui.selectable_value(&mut f2.style, s, s.label());
+                        }
+                    });
                     ui.end_row();
                     ui.label("Line width (mm)");
                     let mut w = if f2.width > 0.0 { f2.width } else { 0.25 };
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut w)
-                                .speed(0.05)
-                                .range(0.1..=2.0)
-                                .max_decimals(2),
-                        )
-                        .changed()
-                    {
+                    if ui.add(egui::DragValue::new(&mut w).speed(0.05).range(0.1..=2.0).max_decimals(2)).changed() {
                         f2.width = w;
                     }
                     ui.end_row();
@@ -596,89 +508,49 @@ impl App {
                 }
                 let devs = self.project.devices_in_field(id);
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(format!("Apply to the {} devices inside", devs.len()))
-                        .clicked()
-                    {
+                    if ui.button(format!("Apply to the {} devices inside", devs.len())).clicked() {
                         self.checkpoint();
-                        let (sh_h, sh_l) = self
-                            .project
-                            .sheet(f2.sheet)
-                            .map(|s| (s.hla.clone(), s.loc.clone()))
-                            .unwrap_or_default();
-                        let eff_h = if f2.hla.is_empty() {
-                            sh_h
-                        } else {
-                            f2.hla.clone()
-                        };
-                        let eff_l = if f2.loc.is_empty() {
-                            sh_l
-                        } else {
-                            f2.loc.clone()
-                        };
+                        let (sh_h, sh_l) = self.project.sheet(f2.sheet).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+                        let eff_h = if f2.hla.is_empty() { sh_h } else { f2.hla.clone() };
+                        let eff_l = if f2.loc.is_empty() { sh_l } else { f2.loc.clone() };
                         for d in &devs {
                             self.project.assign_area(*d, &eff_h, &eff_l);
                         }
-                        self.messages.push(format!(
-                            "I - {} devices in the field now ={} +{}",
-                            devs.len(),
-                            eff_h,
-                            eff_l
-                        ));
+                        self.messages.push(format!("I - {} devices in the field now ={} +{}", devs.len(), eff_h, eff_l));
                         changed = true;
                     }
-                    if ui.button("Delete field").clicked() {
-                        self.checkpoint();
-                        self.project.fields.remove(&id);
-                        self.sel = None;
-                        changed = true;
-                    }
-                });
+                        if ui.button("Delete field").clicked() {
+                            self.checkpoint();
+                            self.project.fields.remove(&id);
+                            self.sel = None;
+                            changed = true;
+                        }
+                    });
             }
             Props::Image(id) => {
-                let Some(im) = self.project.images.get(&id).cloned() else {
-                    return false;
-                };
+                let Some(im) = self.project.images.get(&id).cloned() else { return false };
                 let mut im2 = im.clone();
-                egui::Grid::new("imagep")
-                    .num_columns(2)
-                    .spacing([10.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label("Name");
-                        ui.text_edit_singleline(&mut im2.name);
-                        ui.end_row();
-                        ui.label("Position X / Y (mm)");
-                        ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut im2.x).speed(0.5).suffix(" mm"));
-                            ui.add(egui::DragValue::new(&mut im2.y).speed(0.5).suffix(" mm"));
-                        });
-                        ui.end_row();
-                        ui.label("Width / Height (mm)");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut im2.w)
-                                    .speed(0.5)
-                                    .range(1.0..=500.0)
-                                    .suffix(" mm"),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut im2.h)
-                                    .speed(0.5)
-                                    .range(1.0..=500.0)
-                                    .suffix(" mm"),
-                            );
-                        });
-                        ui.end_row();
-                        ui.label("Pixels");
-                        ui.label(format!("{} × {} px", im2.image.width, im2.image.height));
-                        ui.end_row();
+                egui::Grid::new("imagep").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut im2.name);
+                    ui.end_row();
+                    ui.label("Position X / Y (mm)");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut im2.x).speed(0.5).suffix(" mm"));
+                        ui.add(egui::DragValue::new(&mut im2.y).speed(0.5).suffix(" mm"));
                     });
-                if im2.x != im.x
-                    || im2.y != im.y
-                    || im2.w != im.w
-                    || im2.h != im.h
-                    || im2.name != im.name
-                {
+                    ui.end_row();
+                    ui.label("Width / Height (mm)");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut im2.w).speed(0.5).range(1.0..=500.0).suffix(" mm"));
+                        ui.add(egui::DragValue::new(&mut im2.h).speed(0.5).range(1.0..=500.0).suffix(" mm"));
+                    });
+                    ui.end_row();
+                    ui.label("Pixels");
+                    ui.label(format!("{} × {} px", im2.image.width, im2.image.height));
+                    ui.end_row();
+                });
+                if im2.x != im.x || im2.y != im.y || im2.w != im.w || im2.h != im.h || im2.name != im.name {
                     self.project.images.insert(id, im2);
                     changed = true;
                 }
@@ -814,55 +686,39 @@ impl App {
     }
 
     pub(crate) fn pin_warning_window(&mut self, ctx: &egui::Context) {
-        let Some(warn) = self.pending_pin_warn.clone() else {
-            return;
-        };
+        let Some(warn) = self.pending_pin_warn.clone() else { return };
         let mut open = true;
         let mut answer = None;
         let title = match &warn.action {
             PendingPinAction::ChangeComponent { .. } => "Component Change – Pin Signal Warning",
             PendingPinAction::UpdateFromLibrary => "Update from Library – Pin Signal Warning",
         };
-        crate::dialog::Dialog::new(title)
-            .open(&mut open)
-            .default_width(520.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                ui.label("The following connected pins will change signal or connection position:");
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        egui::Grid::new("pin_warn_grid")
-                            .striped(true)
-                            .num_columns(3)
-                            .spacing([10.0, 3.0])
-                            .show(ui, |ui| {
-                                ui.strong("Device");
-                                ui.strong("Pin");
-                                ui.strong("Impact");
-                                ui.end_row();
-                                for imp in &warn.impacts {
-                                    ui.label(&imp.designation);
-                                    ui.label(&imp.pin_name);
-                                    ui.label(&imp.detail);
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                ui.add_space(8.0);
-                ui.label("Proceed with this change?");
-                answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        crate::dialog::Dialog::new(title).open(&mut open).default_width(520.0).resizable(true).show(ctx, |ui| {
+            ui.label("The following connected pins will change signal or connection position:");
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                egui::Grid::new("pin_warn_grid").striped(true).num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
+                    ui.strong("Device");
+                    ui.strong("Pin");
+                    ui.strong("Impact");
+                    ui.end_row();
+                    for imp in &warn.impacts {
+                        ui.label(&imp.designation);
+                        ui.label(&imp.pin_name);
+                        ui.label(&imp.detail);
+                        ui.end_row();
+                    }
+                });
             });
+            ui.add_space(8.0);
+            ui.label("Proceed with this change?");
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
         match (answer, open) {
             (Some(0), _) => {
                 self.pending_pin_warn = None;
                 match warn.action {
-                    PendingPinAction::ChangeComponent {
-                        dev_id,
-                        name,
-                        version,
-                    } => {
+                    PendingPinAction::ChangeComponent { dev_id, name, version } => {
                         self.apply_change_component(dev_id, &name, version);
                     }
                     PendingPinAction::UpdateFromLibrary => {
@@ -879,71 +735,51 @@ impl App {
     }
 
     pub(crate) fn terminal_plan_window(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = self.term_plan_dialog.clone() else {
-            return;
-        };
+        let Some(mut dlg) = self.term_plan_dialog.clone() else { return };
         let mut open = true;
         let mut answer = None;
         let mut available: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for d in self.project.devices.values() {
-            if self
-                .project
-                .device_comp(d)
-                .map(|c| c.kind == CompKind::Terminal)
-                .unwrap_or(false)
-            {
+            if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
                 available.insert(self.project.designation(d));
             }
         }
-        crate::dialog::Dialog::new("Insert Terminal Plan")
-            .open(&mut open)
-            .default_width(380.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                egui::Grid::new("tp_cfg_grid")
-                    .num_columns(2)
-                    .spacing([10.0, 5.0])
-                    .show(ui, |ui| {
-                        ui.label("Sheet name prefix:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut dlg.prefix)
-                                .hint_text("TP (or empty for plain numbers)")
-                                .desired_width(120.0),
-                        );
-                        ui.end_row();
-                        ui.label("Start number:");
-                        ui.add(egui::DragValue::new(&mut dlg.start).range(1..=99999));
-                        ui.end_row();
-                        ui.label("Show jumpers:");
-                        ui.checkbox(&mut dlg.jumpers, "Draw jumper bridges on shared potentials");
-                        ui.end_row();
-                    });
-                ui.separator();
-                ui.checkbox(&mut dlg.all_strips, "Include all terminal strips");
-                if !dlg.all_strips {
-                    ui.add_space(4.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(180.0)
-                        .show(ui, |ui| {
-                            if available.is_empty() {
-                                ui.label("No terminal strips in project.");
-                            }
-                            for s in &available {
-                                let mut on = dlg.strips.contains(s);
-                                if ui.checkbox(&mut on, s).changed() {
-                                    if on {
-                                        dlg.strips.insert(s.clone());
-                                    } else {
-                                        dlg.strips.remove(s);
-                                    }
-                                }
-                            }
-                        });
-                }
-                ui.add_space(8.0);
-                let ok_enabled = dlg.all_strips || !dlg.strips.is_empty() || available.is_empty();
-                answer = crate::dialog::buttons(ui, &[("OK", ok_enabled), ("Cancel", true)]);
+        crate::dialog::Dialog::new("Insert Terminal Plan").open(&mut open).default_width(380.0).resizable(true).show(ctx, |ui| {
+            egui::Grid::new("tp_cfg_grid").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+                ui.label("Sheet name prefix:");
+                ui.add(egui::TextEdit::singleline(&mut dlg.prefix).hint_text("TP (or empty for plain numbers)").desired_width(120.0));
+                ui.end_row();
+                ui.label("Start number:");
+                ui.add(egui::DragValue::new(&mut dlg.start).range(1..=99999));
+                ui.end_row();
+                ui.label("Show jumpers:");
+                ui.checkbox(&mut dlg.jumpers, "Draw jumper bridges on shared potentials");
+                ui.end_row();
             });
+            ui.separator();
+            ui.checkbox(&mut dlg.all_strips, "Include all terminal strips");
+            if !dlg.all_strips {
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    if available.is_empty() {
+                        ui.label("No terminal strips in project.");
+                    }
+                    for s in &available {
+                        let mut on = dlg.strips.contains(s);
+                        if ui.checkbox(&mut on, s).changed() {
+                            if on {
+                                dlg.strips.insert(s.clone());
+                            } else {
+                                dlg.strips.remove(s);
+                            }
+                        }
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            let ok_enabled = dlg.all_strips || !dlg.strips.is_empty() || available.is_empty();
+            answer = crate::dialog::buttons(ui, &[("OK", ok_enabled), ("Cancel", true)]);
+        });
         match (answer, open) {
             (Some(0), _) => {
                 self.term_plan_dialog = None;
@@ -958,30 +794,14 @@ impl App {
                 };
                 self.project.touch();
                 self.refresh();
-                let existed = self
-                    .project
-                    .sheets
-                    .iter()
-                    .any(|s| s.report == Some(ReportKind::Terminals));
+                let existed = self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Terminals));
                 let d = std::mem::take(&mut self.derived);
-                let first = crate::reports::update_report_sheets(
-                    &mut self.project,
-                    &d,
-                    ReportKind::Terminals,
-                );
+                let first = crate::reports::update_report_sheets(&mut self.project, &d, ReportKind::Terminals);
                 self.derived = d;
                 if let Some(first) = first {
-                    let n = self
-                        .project
-                        .sheets
-                        .iter()
-                        .filter(|s| s.report == Some(ReportKind::Terminals))
-                        .count();
+                    let n = self.project.sheets.iter().filter(|s| s.report == Some(ReportKind::Terminals)).count();
                     self.goto_sheet(first);
-                    self.log(format!(
-                        "I - Terminal List {} as {n} sheet(s)",
-                        if existed { "updated" } else { "inserted" }
-                    ));
+                    self.log(format!("I - Terminal List {} as {n} sheet(s)", if existed { "updated" } else { "inserted" }));
                 }
             }
             (Some(_), _) | (None, false) => {
@@ -999,160 +819,107 @@ impl App {
         }
         let mut open = true;
         let mut close_clicked = false;
-        crate::dialog::Dialog::new("Project Translations")
-            .open(&mut open)
-            .default_width(580.0)
-            .resizable(true)
-            .show(ctx, |ui| {
-                let mut langs_set = std::collections::BTreeSet::new();
-                for m in self.project.translations.values() {
-                    for l in m.keys() {
-                        langs_set.insert(l.clone());
-                    }
+        crate::dialog::Dialog::new("Project Translations").open(&mut open).default_width(580.0).resizable(true).show(ctx, |ui| {
+            let mut langs_set = std::collections::BTreeSet::new();
+            for m in self.project.translations.values() {
+                for l in m.keys() {
+                    langs_set.insert(l.clone());
                 }
-                ui.horizontal(|ui| {
-                    ui.label("Active language:");
-                    let cur_lang = if self.project.settings.language.is_empty() {
-                        "Default (source)".to_string()
-                    } else {
-                        self.project.settings.language.clone()
-                    };
-                    let mut picked = self.project.settings.language.clone();
-                    egui::ComboBox::from_id_salt("tr_active_lang")
-                        .selected_text(cur_lang)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut picked, String::new(), "Default (source)");
-                            for l in &langs_set {
-                                ui.selectable_value(&mut picked, l.clone(), l);
-                            }
-                        });
-                    if picked != self.project.settings.language {
-                        self.checkpoint();
-                        self.project.settings.language = picked;
-                        self.project.touch();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Active language:");
+                let cur_lang = if self.project.settings.language.is_empty() {
+                    "Default (source)".to_string()
+                } else {
+                    self.project.settings.language.clone()
+                };
+                let mut picked = self.project.settings.language.clone();
+                egui::ComboBox::from_id_salt("tr_active_lang").selected_text(cur_lang).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut picked, String::new(), "Default (source)");
+                    for l in &langs_set {
+                        ui.selectable_value(&mut picked, l.clone(), l);
                     }
                 });
-                ui.separator();
-                ui.strong("Add or update translation (key or #ID, e.g. 400 or Pump 3)");
-                ui.horizontal(|ui| {
-                    ui.label("Lang:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.tr_draft.0)
-                            .desired_width(50.0)
-                            .hint_text("de"),
-                    );
-                    ui.label("Key / Source:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.tr_draft.1)
-                            .desired_width(170.0)
-                            .hint_text("400 or Conveyor Drive"),
-                    );
-                    ui.label("Translated:");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.tr_draft.2)
-                            .desired_width(170.0)
-                            .hint_text("Förderantrieb"),
-                    );
-                    let can_add =
-                        !self.tr_draft.0.trim().is_empty() && !self.tr_draft.1.trim().is_empty();
-                    if ui
-                        .add_enabled(can_add, egui::Button::new("Add / Update"))
-                        .clicked()
-                    {
-                        self.checkpoint();
-                        let lang = self.tr_draft.0.trim().to_string();
-                        let src = self.tr_draft.1.clone();
-                        let dst = self.tr_draft.2.clone();
-                        self.project
-                            .translations
-                            .entry(src)
-                            .or_default()
-                            .insert(lang, dst);
-                        self.tr_draft.1.clear();
-                        self.tr_draft.2.clear();
-                        self.project.touch();
-                    }
-                });
-                ui.separator();
-                let mut remove_entry: Option<(String, String)> = None;
-                egui::ScrollArea::vertical()
-                    .max_height(280.0)
-                    .show(ui, |ui| {
-                        if self.project.translations.is_empty() {
-                            ui.weak("No translation entries defined yet.");
-                        } else {
-                            egui::Grid::new("tr_table_grid")
-                                .striped(true)
-                                .num_columns(4)
-                                .spacing([10.0, 4.0])
-                                .show(ui, |ui| {
-                                    ui.strong("Key / Source");
-                                    ui.strong("Lang");
-                                    ui.strong("Translation");
-                                    ui.strong("");
-                                    ui.end_row();
-                                    let keys: Vec<String> =
-                                        self.project.translations.keys().cloned().collect();
-                                    for key in keys {
-                                        let langs: Vec<String> = self
-                                            .project
-                                            .translations
-                                            .get(&key)
-                                            .map(|m| m.keys().cloned().collect())
-                                            .unwrap_or_default();
-                                        for lang in langs {
-                                            ui.label(&key);
-                                            ui.label(&lang);
-                                            if let Some(val) = self
-                                                .project
-                                                .translations
-                                                .get_mut(&key)
-                                                .and_then(|m| m.get_mut(&lang))
-                                            {
-                                                let mut v = val.clone();
-                                                if ui
-                                                    .add(
-                                                        egui::TextEdit::singleline(&mut v)
-                                                            .desired_width(200.0),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    *val = v;
-                                                    self.project.touch();
-                                                }
-                                            }
-                                            if ui.small_button("×").clicked() {
-                                                remove_entry = Some((key.clone(), lang.clone()));
-                                            }
-                                            ui.end_row();
-                                        }
-                                    }
-                                });
-                        }
-                    });
-                if let Some((key, lang)) = remove_entry {
+                if picked != self.project.settings.language {
                     self.checkpoint();
-                    if let Some(m) = self.project.translations.get_mut(&key) {
-                        m.remove(&lang);
-                        if m.is_empty() {
-                            self.project.translations.remove(&key);
-                        }
-                    }
-                    let still_has_lang = self
-                        .project
-                        .translations
-                        .values()
-                        .any(|m| m.contains_key(&lang));
-                    if !still_has_lang && self.project.settings.language == lang {
-                        self.project.settings.language.clear();
-                    }
+                    self.project.settings.language = picked;
                     self.project.touch();
                 }
-                ui.add_space(6.0);
-                if crate::dialog::buttons(ui, &[("Close", true)]) == Some(0) {
-                    close_clicked = true;
+            });
+            ui.separator();
+            ui.strong("Add or update translation (key or #ID, e.g. 400 or Pump 3)");
+            ui.horizontal(|ui| {
+                ui.label("Lang:");
+                ui.add(egui::TextEdit::singleline(&mut self.tr_draft.0).desired_width(50.0).hint_text("de"));
+                ui.label("Key / Source:");
+                ui.add(egui::TextEdit::singleline(&mut self.tr_draft.1).desired_width(170.0).hint_text("400 or Conveyor Drive"));
+                ui.label("Translated:");
+                ui.add(egui::TextEdit::singleline(&mut self.tr_draft.2).desired_width(170.0).hint_text("Förderantrieb"));
+                let can_add = !self.tr_draft.0.trim().is_empty() && !self.tr_draft.1.trim().is_empty();
+                if ui.add_enabled(can_add, egui::Button::new("Add / Update")).clicked() {
+                    self.checkpoint();
+                    let lang = self.tr_draft.0.trim().to_string();
+                    let src = self.tr_draft.1.clone();
+                    let dst = self.tr_draft.2.clone();
+                    self.project.translations.entry(src).or_default().insert(lang, dst);
+                    self.tr_draft.1.clear();
+                    self.tr_draft.2.clear();
+                    self.project.touch();
                 }
             });
+            ui.separator();
+            let mut remove_entry: Option<(String, String)> = None;
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                if self.project.translations.is_empty() {
+                    ui.weak("No translation entries defined yet.");
+                } else {
+                    egui::Grid::new("tr_table_grid").striped(true).num_columns(4).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.strong("Key / Source");
+                        ui.strong("Lang");
+                        ui.strong("Translation");
+                        ui.strong("");
+                        ui.end_row();
+                        let keys: Vec<String> = self.project.translations.keys().cloned().collect();
+                        for key in keys {
+                            let langs: Vec<String> = self.project.translations.get(&key).map(|m| m.keys().cloned().collect()).unwrap_or_default();
+                            for lang in langs {
+                                ui.label(&key);
+                                ui.label(&lang);
+                                if let Some(val) = self.project.translations.get_mut(&key).and_then(|m| m.get_mut(&lang)) {
+                                    let mut v = val.clone();
+                                    if ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0)).changed() {
+                                        *val = v;
+                                        self.project.touch();
+                                    }
+                                }
+                                if ui.small_button("×").clicked() {
+                                    remove_entry = Some((key.clone(), lang.clone()));
+                                }
+                                ui.end_row();
+                            }
+                        }
+                    });
+                }
+            });
+            if let Some((key, lang)) = remove_entry {
+                self.checkpoint();
+                if let Some(m) = self.project.translations.get_mut(&key) {
+                    m.remove(&lang);
+                    if m.is_empty() {
+                        self.project.translations.remove(&key);
+                    }
+                }
+                let still_has_lang = self.project.translations.values().any(|m| m.contains_key(&lang));
+                if !still_has_lang && self.project.settings.language == lang {
+                    self.project.settings.language.clear();
+                }
+                self.project.touch();
+            }
+            ui.add_space(6.0);
+            if crate::dialog::buttons(ui, &[("Close", true)]) == Some(0) {
+                close_clicked = true;
+            }
+        });
         self.show_translations = open && !close_clicked;
     }
 }

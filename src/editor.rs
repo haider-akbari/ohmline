@@ -3,9 +3,7 @@
 
 use crate::model::*;
 use crate::render;
-use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind,
-};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum SymTool {
@@ -94,67 +92,20 @@ impl CompEditor {
             class: "User".into(),
             description: "Custom symbol".into(),
             kind: SymKind::Normal,
-            graphics: vec![Graphic::Rect {
-                a: [-4.0, 0.0],
-                b: [4.0, 12.0],
-                fill: false,
-            }],
+            graphics: vec![Graphic::Rect { a: [-4.0, 0.0], b: [4.0, 12.0], fill: false }],
             nodes: vec![
-                SymNode {
-                    no: 1,
-                    x: 0.0,
-                    y: 0.0,
-                    dir: PinDir::Up,
-                },
-                SymNode {
-                    no: 2,
-                    x: 0.0,
-                    y: 12.0,
-                    dir: PinDir::Down,
-                },
+                SymNode { no: 1, x: 0.0, y: 0.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 12.0, dir: PinDir::Down },
             ],
             texts: vec![
-                TextSlot {
-                    ttype: TextType::DeviceTag,
-                    x: -5.5,
-                    y: 5.0,
-                    h: 2.5,
-                    align: Align::Right,
-                    node: None,
-                    text: String::new(),
-                },
-                TextSlot {
-                    ttype: TextType::Function,
-                    x: -5.5,
-                    y: 8.5,
-                    h: 2.0,
-                    align: Align::Right,
-                    node: None,
-                    text: String::new(),
-                },
-                TextSlot {
-                    ttype: TextType::PinName,
-                    x: 1.2,
-                    y: 1.8,
-                    h: 2.0,
-                    align: Align::Left,
-                    node: Some(1),
-                    text: String::new(),
-                },
-                TextSlot {
-                    ttype: TextType::PinName,
-                    x: 1.2,
-                    y: 10.6,
-                    h: 2.0,
-                    align: Align::Left,
-                    node: Some(2),
-                    text: String::new(),
-                },
+                TextSlot { ttype: TextType::DeviceTag, x: -5.5, y: 5.0, h: 2.5, align: Align::Right, node: None, text: String::new() },
+                TextSlot { ttype: TextType::Function, x: -5.5, y: 8.5, h: 2.0, align: Align::Right, node: None, text: String::new() },
+                TextSlot { ttype: TextType::PinName, x: 1.2, y: 1.8, h: 2.0, align: Align::Left, node: Some(1), text: String::new() },
+                TextSlot { ttype: TextType::PinName, x: 1.2, y: 10.6, h: 2.0, align: Align::Left, node: Some(2), text: String::new() },
             ],
             bounds: None,
         });
-        self.sym_status =
-            "New symbol – draw graphics, set connection points & text slots, then save".into();
+        self.sym_status = "New symbol – draw graphics, set connection points & text slots, then save".into();
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, lib: &mut Library) -> EditorAction {
@@ -168,11 +119,7 @@ impl CompEditor {
             .default_size([980.0, 680.0])
             .resizable(true)
             .show(ctx, |ui| {
-                crate::dialog::tabs(
-                    ui,
-                    &mut self.tab,
-                    &["Components", "Symbols (Graphical Editor)"],
-                );
+                crate::dialog::tabs(ui, &mut self.tab, &["Components", "Symbols (Graphical Editor)"]);
                 if self.tab == 0 {
                     action = self.components_ui(ui, lib);
                 } else {
@@ -187,73 +134,46 @@ impl CompEditor {
 
     fn components_ui(&mut self, ui: &mut egui::Ui, lib: &mut Library) -> EditorAction {
         let mut action = EditorAction::None;
-        egui::Panel::left("ce_list")
-            .default_size(230.0)
-            .resizable(true)
-            .show(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search component…"));
-                if ui.button("New empty component").clicked() {
-                    self.draft = Some(ComponentDef {
-                        name: "NEW-COMPONENT".into(),
-                        version: 0,
-                        status: VersionStatus::Current,
-                        kind: CompKind::Device,
-                        part_number: String::new(),
-                        supplier: String::new(),
-                        description: String::new(),
-                        class_path: vec!["User".into()],
-                        letter_code: "A".into(),
-                        price: 0.0,
-                        attributes: Default::default(),
-                        pins: vec![
-                            PinDef {
-                                no: 1,
-                                name: "1".into(),
-                            },
-                            PinDef {
-                                no: 2,
-                                name: "2".into(),
-                            },
-                        ],
-                        gates: vec![GateDef {
-                            no: 1,
-                            symbol: "FUSE".into(),
-                            map: vec![(1, 1), (2, 2)],
-                            slaves: vec![],
-                        }],
-                        image_path: String::new(),
-                        picture: None,
-                    });
-                    self.class_text = "User".into();
-                    self.selected = None;
-                    self.status = "New component – fill in the fields and save".into();
+        egui::Panel::left("ce_list").default_size(230.0).resizable(true).show(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search component…"));
+            if ui.button("New empty component").clicked() {
+                self.draft = Some(ComponentDef {
+                    name: "NEW-COMPONENT".into(),
+                    version: 0,
+                    status: VersionStatus::Current,
+                    kind: CompKind::Device,
+                    part_number: String::new(),
+                    supplier: String::new(),
+                    description: String::new(),
+                    class_path: vec!["User".into()],
+                    letter_code: "A".into(),
+                    price: 0.0,
+                    attributes: Default::default(),
+                    pins: vec![PinDef { no: 1, name: "1".into() }, PinDef { no: 2, name: "2".into() }],
+                    gates: vec![GateDef { no: 1, symbol: "FUSE".into(), map: vec![(1, 1), (2, 2)], slaves: vec![] }],
+                    image_path: String::new(),
+                    picture: None,
+                });
+                self.class_text = "User".into();
+                self.selected = None;
+                self.status = "New component – fill in the fields and save".into();
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let f = self.filter.to_lowercase();
+                let names: Vec<(String, u32, String)> = lib
+                    .current_components()
+                    .filter(|c| f.is_empty() || crate::model::text_matches(&c.name, &f) || crate::model::text_matches(&c.description, &f))
+                    .map(|c| (c.name.clone(), c.version, c.part_number.clone()))
+                    .collect();
+                for (n, v, pn) in names {
+                    let sel = self.selected.as_deref() == Some(n.as_str());
+                    if ui.selectable_label(sel, format!("{n}  v{v}")).on_hover_text(pn).clicked() {
+                        self.load(lib, &n);
+                    }
                 }
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let f = self.filter.to_lowercase();
-                        let names: Vec<(String, u32, String)> = lib
-                            .current_components()
-                            .filter(|c| {
-                                f.is_empty()
-                                    || crate::model::text_matches(&c.name, &f)
-                                    || crate::model::text_matches(&c.description, &f)
-                            })
-                            .map(|c| (c.name.clone(), c.version, c.part_number.clone()))
-                            .collect();
-                        for (n, v, pn) in names {
-                            let sel = self.selected.as_deref() == Some(n.as_str());
-                            if ui
-                                .selectable_label(sel, format!("{n}  v{v}"))
-                                .on_hover_text(pn)
-                                .clicked()
-                            {
-                                self.load(lib, &n);
-                            }
-                        }
-                    });
             });
+        });
         egui::CentralPanel::default().show(ui, |ui| {
             let symbol_names: Vec<String> = lib.symbols.iter().map(|s| s.name.clone()).collect();
             let Some(d) = self.draft.as_mut() else {
@@ -480,39 +400,28 @@ impl CompEditor {
     /// text slots, origin shift, explicit bounds, save to library).
     fn symbols_ui(&mut self, ui: &mut egui::Ui, lib: &mut Library) -> Option<(String, u32)> {
         let mut saved = None;
-        egui::Panel::left("se_list")
-            .default_size(210.0)
-            .resizable(true)
-            .show(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.sym_filter).hint_text("Search symbol…"),
-                );
-                if ui.button("New symbol").clicked() {
-                    self.new_empty_symbol();
+        egui::Panel::left("se_list").default_size(210.0).resizable(true).show(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.sym_filter).hint_text("Search symbol…"));
+            if ui.button("New symbol").clicked() {
+                self.new_empty_symbol();
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let f = self.sym_filter.to_lowercase();
+                let list: Vec<(String, String)> = lib
+                    .symbols
+                    .iter()
+                    .filter(|s| f.is_empty() || crate::model::text_matches(&s.name, &f) || crate::model::text_matches(&s.description, &f))
+                    .map(|s| (s.name.clone(), s.description.clone()))
+                    .collect();
+                for (n, desc) in list {
+                    let sel = self.sym_selected.as_deref() == Some(n.as_str());
+                    if ui.selectable_label(sel, &n).on_hover_text(desc).clicked() {
+                        self.load_sym(lib, &n);
+                    }
                 }
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let f = self.sym_filter.to_lowercase();
-                        let list: Vec<(String, String)> = lib
-                            .symbols
-                            .iter()
-                            .filter(|s| {
-                                f.is_empty()
-                                    || crate::model::text_matches(&s.name, &f)
-                                    || crate::model::text_matches(&s.description, &f)
-                            })
-                            .map(|s| (s.name.clone(), s.description.clone()))
-                            .collect();
-                        for (n, desc) in list {
-                            let sel = self.sym_selected.as_deref() == Some(n.as_str());
-                            if ui.selectable_label(sel, &n).on_hover_text(desc).clicked() {
-                                self.load_sym(lib, &n);
-                            }
-                        }
-                    });
             });
+        });
 
         egui::CentralPanel::default().show(ui, |ui| {
             let Some(sym) = self.sym_draft.as_mut() else {
@@ -526,14 +435,11 @@ impl CompEditor {
                 ui.add(egui::TextEdit::singleline(&mut sym.class).desired_width(90.0));
                 ui.label("Description:");
                 ui.add(egui::TextEdit::singleline(&mut sym.description).desired_width(150.0));
-                egui::ComboBox::from_id_salt("se_kind")
-                    .selected_text(format!("{:?}", sym.kind))
-                    .width(90.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut sym.kind, SymKind::Normal, "Normal");
-                        ui.selectable_value(&mut sym.kind, SymKind::Terminal, "Terminal");
-                        ui.selectable_value(&mut sym.kind, SymKind::SignalRef, "SignalRef");
-                    });
+                egui::ComboBox::from_id_salt("se_kind").selected_text(format!("{:?}", sym.kind)).width(90.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut sym.kind, SymKind::Normal, "Normal");
+                    ui.selectable_value(&mut sym.kind, SymKind::Terminal, "Terminal");
+                    ui.selectable_value(&mut sym.kind, SymKind::SignalRef, "SignalRef");
+                });
                 if ui.button("Save Symbol").clicked() {
                     if sym.name.trim().is_empty() {
                         self.sym_status = "Symbol needs a name".into();
@@ -569,63 +475,35 @@ impl CompEditor {
                     ui.checkbox(&mut self.sym_fill, "Fill");
                 }
                 if self.sym_tool == SymTool::Pin {
-                    egui::ComboBox::from_id_salt("se_pdir")
-                        .selected_text(self.sym_pin_dir.label())
-                        .width(70.0)
-                        .show_ui(ui, |ui| {
-                            for pd in PinDir::ALL {
-                                ui.selectable_value(&mut self.sym_pin_dir, pd, pd.label());
-                            }
-                        });
+                    egui::ComboBox::from_id_salt("se_pdir").selected_text(self.sym_pin_dir.label()).width(70.0).show_ui(ui, |ui| {
+                        for pd in PinDir::ALL {
+                            ui.selectable_value(&mut self.sym_pin_dir, pd, pd.label());
+                        }
+                    });
                 }
                 if self.sym_tool == SymTool::Text {
                     let cur_tt = self.sym_text_type.unwrap_or(TextType::DeviceTag);
-                    egui::ComboBox::from_id_salt("se_tt")
-                        .selected_text(format!("{cur_tt:?}"))
-                        .width(110.0)
-                        .show_ui(ui, |ui| {
-                            for tt in [
-                                TextType::DeviceTag,
-                                TextType::Function,
-                                TextType::PinName,
-                                TextType::ComponentCode,
-                                TextType::SignalName,
-                                TextType::Fixed,
-                                TextType::RefToMaster,
-                                TextType::RefToSlave,
-                                TextType::ContactMirror,
-                            ] {
-                                if ui
-                                    .selectable_label(cur_tt == tt, format!("{tt:?}"))
-                                    .clicked()
-                                {
-                                    self.sym_text_type = Some(tt);
-                                }
+                    egui::ComboBox::from_id_salt("se_tt").selected_text(format!("{cur_tt:?}")).width(110.0).show_ui(ui, |ui| {
+                        for tt in [TextType::DeviceTag, TextType::Function, TextType::PinName, TextType::ComponentCode, TextType::SignalName, TextType::Fixed, TextType::RefToMaster, TextType::RefToSlave, TextType::ContactMirror] {
+                            if ui.selectable_label(cur_tt == tt, format!("{tt:?}")).clicked() {
+                                self.sym_text_type = Some(tt);
                             }
-                        });
+                        }
+                    });
                 }
             });
             ui.separator();
 
             // Interactive 2D symbol canvas on the left, structured lists on the right
             ui.columns(2, |cols| {
-                let (rect, resp) = cols[0].allocate_exact_size(
-                    vec2(cols[0].available_width(), 340.0),
-                    Sense::click_and_drag(),
-                );
+                let (rect, resp) = cols[0].allocate_exact_size(vec2(cols[0].available_width(), 340.0), Sense::click_and_drag());
                 let painter = cols[0].painter_at(rect);
                 painter.rect_filled(rect, 2.0, Color32::WHITE);
-                painter.rect_stroke(
-                    rect,
-                    2.0,
-                    Stroke::new(1.0, Color32::from_rgb(160, 160, 160)),
-                    StrokeKind::Inside,
-                );
+                painter.rect_stroke(rect, 2.0, Stroke::new(1.0, Color32::from_rgb(160, 160, 160)), StrokeKind::Inside);
 
                 let z = 11.0_f32; // 11 px per mm
                 let center = pos2(rect.center().x, rect.center().y - 30.0);
-                let to_scr =
-                    |p: [f32; 2]| -> Pos2 { pos2(center.x + p[0] * z, center.y + p[1] * z) };
+                let to_scr = |p: [f32; 2]| -> Pos2 { pos2(center.x + p[0] * z, center.y + p[1] * z) };
                 let to_mm = |p: Pos2| -> [f32; 2] {
                     let snap05 = |v: f32| (v * 2.0).round() / 2.0;
                     [snap05((p.x - center.x) / z), snap05((p.y - center.y) / z)]
@@ -638,48 +516,22 @@ impl CompEditor {
                     while gy <= 20.0 {
                         let sp = to_scr([gx, gy]);
                         if rect.contains(sp) {
-                            painter.rect_filled(
-                                Rect::from_center_size(sp, vec2(1.5, 1.5)),
-                                0.0,
-                                Color32::from_rgb(205, 205, 205),
-                            );
+                            painter.rect_filled(Rect::from_center_size(sp, vec2(1.5, 1.5)), 0.0, Color32::from_rgb(205, 205, 205));
                         }
                         gy += 2.0;
                     }
                     gx += 2.0;
                 }
-                painter.line_segment(
-                    [
-                        pos2(center.x - 8.0, center.y),
-                        pos2(center.x + 8.0, center.y),
-                    ],
-                    Stroke::new(1.0, Color32::from_rgb(220, 80, 80)),
-                );
-                painter.line_segment(
-                    [
-                        pos2(center.x, center.y - 8.0),
-                        pos2(center.x, center.y + 8.0),
-                    ],
-                    Stroke::new(1.0, Color32::from_rgb(220, 80, 80)),
-                );
+                painter.line_segment([pos2(center.x - 8.0, center.y), pos2(center.x + 8.0, center.y)], Stroke::new(1.0, Color32::from_rgb(220, 80, 80)));
+                painter.line_segment([pos2(center.x, center.y - 8.0), pos2(center.x, center.y + 8.0)], Stroke::new(1.0, Color32::from_rgb(220, 80, 80)));
 
                 // Explicit bounds preview box
                 let (blo, bhi) = sym.bbox();
                 let brect = Rect::from_min_max(to_scr(blo), to_scr(bhi));
-                painter.rect_stroke(
-                    brect,
-                    0.0,
-                    Stroke::new(1.0, Color32::from_rgb(210, 225, 245)),
-                    StrokeKind::Outside,
-                );
+                painter.rect_stroke(brect, 0.0, Stroke::new(1.0, Color32::from_rgb(210, 225, 245)), StrokeKind::Outside);
 
                 // Symbol graphics
-                let mut pen = crate::app::EguiPen {
-                    painter: painter.clone(),
-                    origin: center,
-                    z,
-                    open_ends: false,
-                };
+                let mut pen = crate::app::EguiPen { painter: painter.clone(), origin: center, z, open_ends: false };
                 render::draw_symbol_graphics(sym, 0, [0.0, 0.0], &mut pen, render::INK);
 
                 // Connection points + direction arrows
@@ -694,34 +546,15 @@ impl CompEditor {
                         PinDir::Any => vec2(0.0, 0.0),
                     };
                     if dv != vec2(0.0, 0.0) {
-                        painter.line_segment(
-                            [sp, sp + dv],
-                            Stroke::new(1.5, Color32::from_rgb(0, 105, 220)),
-                        );
+                        painter.line_segment([sp, sp + dv], Stroke::new(1.5, Color32::from_rgb(0, 105, 220)));
                     }
-                    painter.text(
-                        sp + vec2(5.0, -5.0),
-                        Align2::LEFT_BOTTOM,
-                        format!("#{}", n.no),
-                        FontId::proportional(10.0),
-                        Color32::from_rgb(0, 80, 180),
-                    );
+                    painter.text(sp + vec2(5.0, -5.0), Align2::LEFT_BOTTOM, format!("#{}", n.no), FontId::proportional(10.0), Color32::from_rgb(0, 80, 180));
                 }
                 // Text slots
                 for ts in &sym.texts {
                     let sp = to_scr([ts.x, ts.y]);
-                    let lbl = if ts.text.is_empty() {
-                        format!("<{:?}>", ts.ttype)
-                    } else {
-                        ts.text.clone()
-                    };
-                    painter.text(
-                        sp,
-                        Align2::LEFT_CENTER,
-                        lbl,
-                        FontId::proportional((ts.h * z * 0.45).clamp(9.0, 14.0)),
-                        Color32::from_rgb(40, 130, 60),
-                    );
+                    let lbl = if ts.text.is_empty() { format!("<{:?}>", ts.ttype) } else { ts.text.clone() };
+                    painter.text(sp, Align2::LEFT_CENTER, lbl, FontId::proportional((ts.h * z * 0.45).clamp(9.0, 14.0)), Color32::from_rgb(40, 130, 60));
                 }
 
                 // Rubber-band preview & click handling
@@ -730,13 +563,9 @@ impl CompEditor {
                     if let Some(st) = self.sym_start {
                         let a = to_scr(st);
                         let b = to_scr(cur);
-                        painter
-                            .line_segment([a, b], Stroke::new(1.2, Color32::from_rgb(0, 120, 215)));
+                        painter.line_segment([a, b], Stroke::new(1.2, Color32::from_rgb(0, 120, 215)));
                     }
-                    cols[0].label(format!(
-                        "Cursor: ({:.1}, {:.1}) mm  |  {}",
-                        cur[0], cur[1], self.sym_status
-                    ));
+                    cols[0].label(format!("Cursor: ({:.1}, {:.1}) mm  |  {}", cur[0], cur[1], self.sym_status));
                 } else {
                     cols[0].label(&self.sym_status);
                 }
@@ -751,21 +580,10 @@ impl CompEditor {
                                     let gr = match self.sym_tool {
                                         SymTool::Line => Graphic::Line { a, b: pt },
                                         SymTool::Dashed => Graphic::Dashed { a, b: pt },
-                                        SymTool::Rect => Graphic::Rect {
-                                            a,
-                                            b: pt,
-                                            fill: self.sym_fill,
-                                        },
+                                        SymTool::Rect => Graphic::Rect { a, b: pt, fill: self.sym_fill },
                                         _ => {
-                                            let r = (((pt[0] - a[0]).powi(2)
-                                                + (pt[1] - a[1]).powi(2))
-                                            .sqrt())
-                                            .max(0.5);
-                                            Graphic::Circle {
-                                                c: a,
-                                                r,
-                                                fill: self.sym_fill,
-                                            }
+                                            let r = (((pt[0] - a[0]).powi(2) + (pt[1] - a[1]).powi(2)).sqrt()).max(0.5);
+                                            Graphic::Circle { c: a, r, fill: self.sym_fill }
                                         }
                                     };
                                     sym.graphics.push(gr);
@@ -775,32 +593,16 @@ impl CompEditor {
                             }
                             SymTool::Pin => {
                                 let no = sym.nodes.iter().map(|n| n.no).max().unwrap_or(0) + 1;
-                                sym.nodes.push(SymNode {
-                                    no,
-                                    x: pt[0],
-                                    y: pt[1],
-                                    dir: self.sym_pin_dir,
-                                });
+                                sym.nodes.push(SymNode { no, x: pt[0], y: pt[1], dir: self.sym_pin_dir });
                             }
                             SymTool::Text => {
                                 let ttype = self.sym_text_type.unwrap_or(TextType::DeviceTag);
-                                sym.texts.push(TextSlot {
-                                    ttype,
-                                    x: pt[0],
-                                    y: pt[1],
-                                    h: 2.2,
-                                    align: Align::Left,
-                                    node: None,
-                                    text: String::new(),
-                                });
+                                sym.texts.push(TextSlot { ttype, x: pt[0], y: pt[1], h: 2.2, align: Align::Left, node: None, text: String::new() });
                             }
                             SymTool::Origin => {
                                 shift_symbol_origin(sym, pt);
                                 self.sym_tool = SymTool::Select;
-                                self.sym_status = format!(
-                                    "Shifted symbol origin to ({:.1}, {:.1})",
-                                    pt[0], pt[1]
-                                );
+                                self.sym_status = format!("Shifted symbol origin to ({:.1}, {:.1})", pt[0], pt[1]);
                             }
                         }
                     }
@@ -810,136 +612,93 @@ impl CompEditor {
                 }
 
                 // Right column: structured tables for bounds, connection points, text slots, graphics
-                egui::ScrollArea::vertical()
-                    .id_salt("se_props")
-                    .max_height(380.0)
-                    .show(&mut cols[1], |ui| {
-                        ui.strong("Bounds (optional override)");
-                        let mut use_bounds = sym.bounds.is_some();
-                        if ui
-                            .checkbox(&mut use_bounds, "Explicit symbol bounds")
-                            .changed()
-                        {
-                            sym.bounds = if use_bounds { Some(sym.bbox()) } else { None };
-                        }
-                        if let Some((lo, hi)) = sym.bounds.as_mut() {
-                            ui.horizontal(|ui| {
-                                ui.label("lo:");
-                                ui.add(egui::DragValue::new(&mut lo[0]).speed(0.5));
-                                ui.add(egui::DragValue::new(&mut lo[1]).speed(0.5));
-                                ui.label("hi:");
-                                ui.add(egui::DragValue::new(&mut hi[0]).speed(0.5));
-                                ui.add(egui::DragValue::new(&mut hi[1]).speed(0.5));
-                            });
-                        }
-                        ui.separator();
-                        ui.strong("Connection points (pins)");
-                        let mut del_node = None;
-                        egui::Grid::new("se_nodes")
-                            .striped(true)
-                            .num_columns(5)
-                            .show(ui, |ui| {
-                                ui.label("#");
-                                ui.label("X");
-                                ui.label("Y");
-                                ui.label("Dir");
-                                ui.label("");
-                                ui.end_row();
-                                for (i, n) in sym.nodes.iter_mut().enumerate() {
-                                    ui.add(egui::DragValue::new(&mut n.no).range(1..=999));
-                                    ui.add(egui::DragValue::new(&mut n.x).speed(0.5));
-                                    ui.add(egui::DragValue::new(&mut n.y).speed(0.5));
-                                    egui::ComboBox::from_id_salt(("se_ndir", i))
-                                        .selected_text(n.dir.label())
-                                        .width(60.0)
-                                        .show_ui(ui, |ui| {
-                                            for pd in PinDir::ALL {
-                                                ui.selectable_value(&mut n.dir, pd, pd.label());
-                                            }
-                                        });
-                                    if ui.small_button("✕").clicked() {
-                                        del_node = Some(i);
-                                    }
-                                    ui.end_row();
+                egui::ScrollArea::vertical().id_salt("se_props").max_height(380.0).show(&mut cols[1], |ui| {
+                    ui.strong("Bounds (optional override)");
+                    let mut use_bounds = sym.bounds.is_some();
+                    if ui.checkbox(&mut use_bounds, "Explicit symbol bounds").changed() {
+                        sym.bounds = if use_bounds { Some(sym.bbox()) } else { None };
+                    }
+                    if let Some((lo, hi)) = sym.bounds.as_mut() {
+                        ui.horizontal(|ui| {
+                            ui.label("lo:");
+                            ui.add(egui::DragValue::new(&mut lo[0]).speed(0.5));
+                            ui.add(egui::DragValue::new(&mut lo[1]).speed(0.5));
+                            ui.label("hi:");
+                            ui.add(egui::DragValue::new(&mut hi[0]).speed(0.5));
+                            ui.add(egui::DragValue::new(&mut hi[1]).speed(0.5));
+                        });
+                    }
+                    ui.separator();
+                    ui.strong("Connection points (pins)");
+                    let mut del_node = None;
+                    egui::Grid::new("se_nodes").striped(true).num_columns(5).show(ui, |ui| {
+                        ui.label("#");
+                        ui.label("X");
+                        ui.label("Y");
+                        ui.label("Dir");
+                        ui.label("");
+                        ui.end_row();
+                        for (i, n) in sym.nodes.iter_mut().enumerate() {
+                            ui.add(egui::DragValue::new(&mut n.no).range(1..=999));
+                            ui.add(egui::DragValue::new(&mut n.x).speed(0.5));
+                            ui.add(egui::DragValue::new(&mut n.y).speed(0.5));
+                            egui::ComboBox::from_id_salt(("se_ndir", i)).selected_text(n.dir.label()).width(60.0).show_ui(ui, |ui| {
+                                for pd in PinDir::ALL {
+                                    ui.selectable_value(&mut n.dir, pd, pd.label());
                                 }
                             });
-                        if let Some(i) = del_node {
-                            sym.nodes.remove(i);
-                        }
-                        ui.separator();
-                        ui.strong("Text slots");
-                        let mut del_txt = None;
-                        for (i, ts) in sym.texts.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{:?}", ts.ttype));
-                                ui.add(egui::DragValue::new(&mut ts.x).speed(0.5).prefix("x:"));
-                                ui.add(egui::DragValue::new(&mut ts.y).speed(0.5).prefix("y:"));
-                                ui.add(
-                                    egui::DragValue::new(&mut ts.h)
-                                        .speed(0.2)
-                                        .range(1.0..=10.0)
-                                        .prefix("h:"),
-                                );
-                                if ts.ttype == TextType::Fixed {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut ts.text)
-                                            .desired_width(60.0),
-                                    );
-                                }
-                                if ui.small_button("✕").clicked() {
-                                    del_txt = Some(i);
-                                }
-                            });
-                        }
-                        if let Some(i) = del_txt {
-                            sym.texts.remove(i);
-                        }
-                        ui.separator();
-                        ui.strong(format!("Graphics ({})", sym.graphics.len()));
-                        let mut del_gr = None;
-                        for (i, gr) in sym.graphics.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let desc = match gr {
-                                    Graphic::Line { a, b } => format!(
-                                        "Line ({:.1},{:.1})–({:.1},{:.1})",
-                                        a[0], a[1], b[0], b[1]
-                                    ),
-                                    Graphic::Dashed { a, b } => format!(
-                                        "Dashed ({:.1},{:.1})–({:.1},{:.1})",
-                                        a[0], a[1], b[0], b[1]
-                                    ),
-                                    Graphic::Rect { a, b, fill } => format!(
-                                        "Rect ({:.1},{:.1})–({:.1},{:.1}){}",
-                                        a[0],
-                                        a[1],
-                                        b[0],
-                                        b[1],
-                                        if *fill { " fill" } else { "" }
-                                    ),
-                                    Graphic::Circle { c, r, fill } => format!(
-                                        "Circle ({:.1},{:.1}) r={:.1}{}",
-                                        c[0],
-                                        c[1],
-                                        r,
-                                        if *fill { " fill" } else { "" }
-                                    ),
-                                    Graphic::Poly { pts, .. } => {
-                                        format!("Poly ({} pts)", pts.len())
-                                    }
-                                    Graphic::Label { p, text, .. } => {
-                                        format!("Label '{}' @({:.1},{:.1})", text, p[0], p[1])
-                                    }
-                                };
-                                ui.label(desc);
-                                if ui.small_button("✕").clicked() {
-                                    del_gr = Some(i);
-                                }
-                            });
-                        }
-                        if let Some(i) = del_gr {
-                            sym.graphics.remove(i);
+                            if ui.small_button("✕").clicked() {
+                                del_node = Some(i);
+                            }
+                            ui.end_row();
                         }
                     });
+                    if let Some(i) = del_node {
+                        sym.nodes.remove(i);
+                    }
+                    ui.separator();
+                    ui.strong("Text slots");
+                    let mut del_txt = None;
+                    for (i, ts) in sym.texts.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{:?}", ts.ttype));
+                            ui.add(egui::DragValue::new(&mut ts.x).speed(0.5).prefix("x:"));
+                            ui.add(egui::DragValue::new(&mut ts.y).speed(0.5).prefix("y:"));
+                            ui.add(egui::DragValue::new(&mut ts.h).speed(0.2).range(1.0..=10.0).prefix("h:"));
+                            if ts.ttype == TextType::Fixed {
+                                ui.add(egui::TextEdit::singleline(&mut ts.text).desired_width(60.0));
+                            }
+                            if ui.small_button("✕").clicked() {
+                                del_txt = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = del_txt {
+                        sym.texts.remove(i);
+                    }
+                    ui.separator();
+                    ui.strong(format!("Graphics ({})", sym.graphics.len()));
+                    let mut del_gr = None;
+                    for (i, gr) in sym.graphics.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let desc = match gr {
+                                Graphic::Line { a, b } => format!("Line ({:.1},{:.1})–({:.1},{:.1})", a[0], a[1], b[0], b[1]),
+                                Graphic::Dashed { a, b } => format!("Dashed ({:.1},{:.1})–({:.1},{:.1})", a[0], a[1], b[0], b[1]),
+                                Graphic::Rect { a, b, fill } => format!("Rect ({:.1},{:.1})–({:.1},{:.1}){}", a[0], a[1], b[0], b[1], if *fill { " fill" } else { "" }),
+                                Graphic::Circle { c, r, fill } => format!("Circle ({:.1},{:.1}) r={:.1}{}", c[0], c[1], r, if *fill { " fill" } else { "" }),
+                                Graphic::Poly { pts, .. } => format!("Poly ({} pts)", pts.len()),
+                                Graphic::Label { p, text, .. } => format!("Label '{}' @({:.1},{:.1})", text, p[0], p[1]),
+                            };
+                            ui.label(desc);
+                            if ui.small_button("✕").clicked() {
+                                del_gr = Some(i);
+                            }
+                        });
+                    }
+                    if let Some(i) = del_gr {
+                        sym.graphics.remove(i);
+                    }
+                });
             });
         });
         saved

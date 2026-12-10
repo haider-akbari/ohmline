@@ -11,11 +11,7 @@ impl App {
             self.log("W - A modification release needs an earlier project release (Revision Management → Project Release)");
             return;
         }
-        let user = self
-            .project
-            .sheet(self.cur_sheet)
-            .map(|s| s.drawn_by.clone())
-            .unwrap_or_default();
+        let user = self.project.sheet(self.cur_sheet).map(|s| s.drawn_by.clone()).unwrap_or_default();
         self.rev_dialog = Some((kind, String::new(), user));
     }
 
@@ -27,16 +23,9 @@ impl App {
         };
         let idx = last.index();
         let changes = compare(&self.project, &last.snapshot);
-        self.log(format!(
-            "I - Free comparison with release {idx}: {} change(s)",
-            changes.len()
-        ));
+        self.log(format!("I - Free comparison with release {idx}: {} change(s)", changes.len()));
         for c in changes.iter().take(200) {
-            let sheet = if c.sheet_name.is_empty() {
-                String::new()
-            } else {
-                format!("sheet {}: ", c.sheet_name)
-            };
+            let sheet = if c.sheet_name.is_empty() { String::new() } else { format!("sheet {}: ", c.sheet_name) };
             self.log(format!("    {sheet}{} – {}", c.object, c.what));
         }
     }
@@ -53,26 +42,13 @@ impl App {
         if let Some((kind, mut text, mut user)) = self.rev_dialog.clone() {
             let mut open = true;
             let mut go = false;
-            let (v, r) = self
-                .project
-                .revisions
-                .last()
-                .map(|x| (x.version, x.revision))
-                .unwrap_or((0, 0));
+            let (v, r) = self.project.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
             let next = match kind {
                 ReleaseKind::Project => format!("{}.0", v + 1),
                 ReleaseKind::Modification => format!("{}.{}", v.max(1), r + 1),
             };
-            let pending = self
-                .project
-                .last_release()
-                .map(|l| compare(&self.project, &l.snapshot))
-                .unwrap_or_default();
-            let title = if kind == ReleaseKind::Project {
-                "Project Release"
-            } else {
-                "Modification Release"
-            };
+            let pending = self.project.last_release().map(|l| compare(&self.project, &l.snapshot)).unwrap_or_default();
+            let title = if kind == ReleaseKind::Project { "Project Release" } else { "Modification Release" };
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
                 egui::Grid::new("relg").num_columns(2).show(ui, |ui| {
                     ui.label("New index");
@@ -123,30 +99,13 @@ impl App {
                 self.checkpoint();
                 let (idx, n) = self.project.release(kind, &text, &user);
                 // the modification list follows the releases
-                if kind == ReleaseKind::Modification
-                    || self
-                        .project
-                        .sheets
-                        .iter()
-                        .any(|s| s.report == Some(ReportKind::Changes))
-                {
+                if kind == ReleaseKind::Modification || self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Changes)) {
                     self.refresh();
                     let d = std::mem::take(&mut self.derived);
-                    crate::reports::update_report_sheets(
-                        &mut self.project,
-                        &d,
-                        ReportKind::Changes,
-                    );
+                    crate::reports::update_report_sheets(&mut self.project, &d, ReportKind::Changes);
                     self.derived = d;
                 }
-                self.log(format!(
-                    "I - {} {idx} released ({n} change(s) documented)",
-                    if kind == ReleaseKind::Project {
-                        "Project"
-                    } else {
-                        "Modification"
-                    }
-                ));
+                self.log(format!("I - {} {idx} released ({n} change(s) documented)", if kind == ReleaseKind::Project { "Project" } else { "Modification" }));
                 self.rev_dialog = None;
             } else if !open {
                 self.rev_dialog = None;

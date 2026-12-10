@@ -31,12 +31,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn of(p: &Project) -> Self {
         Snapshot {
-            sheets: p
-                .sheets
-                .iter()
-                .filter(|s| s.doc_type != DocType::Report)
-                .cloned()
-                .collect(),
+            sheets: p.sheets.iter().filter(|s| s.doc_type != DocType::Report).cloned().collect(),
             devices: p.devices.clone(),
             gates: p.gates.clone(),
             nodes: p.nodes.clone(),
@@ -102,9 +97,7 @@ pub struct ChangeMark {
 }
 
 fn designation_in(devs: &BTreeMap<Id, Device>, p: &Project, id: Id) -> String {
-    devs.get(&id)
-        .map(|d| p.designation(d))
-        .unwrap_or_else(|| "?".into())
+    devs.get(&id).map(|d| p.designation(d)).unwrap_or_else(|| "?".into())
 }
 
 fn seg_key(nodes: &BTreeMap<Id, Node>, w: &Wire) -> Option<(i64, i64, i64, i64)> {
@@ -118,49 +111,18 @@ fn seg_key(nodes: &BTreeMap<Id, Node>, w: &Wire) -> Option<(i64, i64, i64, i64)>
 /// Object comparison of the project with an archived state.
 pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     let mut out = vec![];
-    let sheet_name = |id: Id| {
-        p.sheet(id)
-            .map(|s| s.name.clone())
-            .or_else(|| {
-                old.sheets
-                    .iter()
-                    .find(|s| s.id == id)
-                    .map(|s| s.name.clone())
-            })
-            .unwrap_or_default()
-    };
+    let sheet_name = |id: Id| p.sheet(id).map(|s| s.name.clone()).or_else(|| old.sheets.iter().find(|s| s.id == id).map(|s| s.name.clone())).unwrap_or_default();
     let mut push = |sheet: Option<Id>, object: String, what: String, at: Option<[f32; 2]>| {
-        out.push(Change {
-            sheet,
-            sheet_name: sheet.map(&sheet_name).unwrap_or_default(),
-            object,
-            what,
-            at,
-        });
+        out.push(Change { sheet, sheet_name: sheet.map(&sheet_name).unwrap_or_default(), object, what, at });
     };
     // sheets
     for s in p.sheets.iter().filter(|s| s.doc_type != DocType::Report) {
         match old.sheets.iter().find(|o| o.id == s.id) {
-            None => push(
-                Some(s.id),
-                format!("Sheet {}", s.name),
-                "sheet added".into(),
-                None,
-            ),
+            None => push(Some(s.id), format!("Sheet {}", s.name), "sheet added".into(), None),
             Some(o) => {
-                for (what, a, b) in [
-                    ("title", &o.title, &s.title),
-                    ("assignment", &o.hla, &s.hla),
-                    ("location", &o.loc, &s.loc),
-                    ("sheet number", &o.name, &s.name),
-                ] {
+                for (what, a, b) in [("title", &o.title, &s.title), ("assignment", &o.hla, &s.hla), ("location", &o.loc, &s.loc), ("sheet number", &o.name, &s.name)] {
                     if a != b {
-                        push(
-                            Some(s.id),
-                            format!("Sheet {}", s.name),
-                            format!("{what} '{a}' → '{b}'"),
-                            None,
-                        );
+                        push(Some(s.id), format!("Sheet {}", s.name), format!("{what} '{a}' → '{b}'"), None);
                     }
                 }
             }
@@ -168,26 +130,15 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     }
     for o in &old.sheets {
         if p.sheet(o.id).is_none() {
-            push(
-                None,
-                format!("Sheet {}", o.name),
-                "sheet deleted".into(),
-                None,
-            );
+            push(None, format!("Sheet {}", o.name), "sheet deleted".into(), None);
         }
     }
     // devices: properties (marked on every placed symbol)
     for (id, d) in &p.devices {
-        let Some(o) = old.devices.get(id) else {
-            continue;
-        };
+        let Some(o) = old.devices.get(id) else { continue };
         let mut diffs = vec![];
         if o.name != d.name || o.hla != d.hla || o.loc != d.loc {
-            diffs.push(format!(
-                "designation {} → {}",
-                p.designation(o),
-                p.designation(d)
-            ));
+            diffs.push(format!("designation {} → {}", p.designation(o), p.designation(d)));
         }
         if o.component != d.component || o.comp_version != d.comp_version {
             diffs.push(format!("component {} → {}", o.component, d.component));
@@ -207,45 +158,21 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
         if diffs.is_empty() {
             continue;
         }
-        let placed: Vec<&GateInst> = p
-            .gates
-            .values()
-            .filter(|g| g.device == *id && g.sheet.is_some())
-            .collect();
+        let placed: Vec<&GateInst> = p.gates.values().filter(|g| g.device == *id && g.sheet.is_some()).collect();
         if placed.is_empty() {
             push(None, p.designation(d), diffs.join("; "), None);
         }
         for g in placed {
-            push(
-                g.sheet,
-                p.designation(d),
-                diffs.join("; "),
-                Some([g.x, g.y]),
-            );
+            push(g.sheet, p.designation(d), diffs.join("; "), Some([g.x, g.y]));
         }
     }
     for (id, d) in &p.devices {
-        if !old.devices.contains_key(id)
-            && !p
-                .gates
-                .values()
-                .any(|g| g.device == *id && g.sheet.is_some())
-        {
-            push(
-                None,
-                p.designation(d),
-                "device added (not placed)".into(),
-                None,
-            );
+        if !old.devices.contains_key(id) && !p.gates.values().any(|g| g.device == *id && g.sheet.is_some()) {
+            push(None, p.designation(d), "device added (not placed)".into(), None);
         }
     }
     for (id, o) in &old.devices {
-        if !p.devices.contains_key(id)
-            && !old
-                .gates
-                .values()
-                .any(|g| g.device == *id && g.sheet.is_some())
-        {
+        if !p.devices.contains_key(id) && !old.gates.values().any(|g| g.device == *id && g.sheet.is_some()) {
             push(None, p.designation(o), "device deleted".into(), None);
         }
     }
@@ -253,28 +180,15 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     for g in p.gates.values().filter(|g| g.sheet.is_some()) {
         let name = designation_in(&p.devices, p, g.device);
         match old.gates.get(&g.id) {
-            Some(o)
-                if o.sheet == g.sheet
-                    && (o.x - g.x).abs() < 0.01
-                    && (o.y - g.y).abs() < 0.01
-                    && o.rot == g.rot => {}
-            Some(o) if o.sheet == g.sheet => push(
-                g.sheet,
-                name,
-                "symbol moved or turned".into(),
-                Some([g.x, g.y]),
-            ),
+            Some(o) if o.sheet == g.sheet && (o.x - g.x).abs() < 0.01 && (o.y - g.y).abs() < 0.01 && o.rot == g.rot => {}
+            Some(o) if o.sheet == g.sheet => push(g.sheet, name, "symbol moved or turned".into(), Some([g.x, g.y])),
             _ => push(g.sheet, name, "symbol placed".into(), Some([g.x, g.y])),
         }
     }
     for o in old.gates.values().filter(|g| g.sheet.is_some()) {
         let now = p.gates.get(&o.id);
         if now.map(|g| g.sheet != o.sheet).unwrap_or(true) {
-            let name = old
-                .devices
-                .get(&o.device)
-                .map(|d| p.designation(d))
-                .unwrap_or_else(|| "?".into());
+            let name = old.devices.get(&o.device).map(|d| p.designation(d)).unwrap_or_else(|| "?".into());
             if o.sheet.and_then(|s| p.sheet(s)).is_some() {
                 push(o.sheet, name, "symbol removed".into(), Some([o.x, o.y]));
             }
@@ -287,27 +201,12 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
         if p.sheet(sid).is_none() {
             continue;
         }
-        let now: BTreeMap<_, &Wire> = p
-            .wires
-            .values()
-            .filter(|w| w.sheet == sid)
-            .filter_map(|w| Some((seg_key(&p.nodes, w)?, w)))
-            .collect();
-        let was: BTreeMap<_, &Wire> = old
-            .wires
-            .values()
-            .filter(|w| w.sheet == sid)
-            .filter_map(|w| Some((seg_key(&old.nodes, w)?, w)))
-            .collect();
+        let now: BTreeMap<_, &Wire> = p.wires.values().filter(|w| w.sheet == sid).filter_map(|w| Some((seg_key(&p.nodes, w)?, w))).collect();
+        let was: BTreeMap<_, &Wire> = old.wires.values().filter(|w| w.sheet == sid).filter_map(|w| Some((seg_key(&old.nodes, w)?, w))).collect();
         let mid = |k: &(i64, i64, i64, i64)| [(k.0 + k.2) as f32 / 20.0, (k.1 + k.3) as f32 / 20.0];
         for (k, w) in &now {
             match was.get(k) {
-                None => push(
-                    Some(sid),
-                    "Connection".into(),
-                    "connection line added".into(),
-                    Some(mid(k)),
-                ),
+                None => push(Some(sid), "Connection".into(), "connection line added".into(), Some(mid(k))),
                 Some(o) => {
                     let mut diffs = vec![];
                     if o.number != w.number {
@@ -320,108 +219,53 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
                         diffs.push(format!("cross-section {} → {}", o.section, w.section));
                     }
                     if !diffs.is_empty() {
-                        push(
-                            Some(sid),
-                            format!("Wire {}", w.number),
-                            diffs.join("; "),
-                            Some(mid(k)),
-                        );
+                        push(Some(sid), format!("Wire {}", w.number), diffs.join("; "), Some(mid(k)));
                     }
                 }
             }
         }
         for k in was.keys() {
             if !now.contains_key(k) {
-                push(
-                    Some(sid),
-                    "Connection".into(),
-                    "connection line removed".into(),
-                    Some(mid(k)),
-                );
+                push(Some(sid), "Connection".into(), "connection line removed".into(), Some(mid(k)));
             }
         }
     }
     // texts and fields
     for t in p.texts.values() {
         match old.texts.get(&t.id) {
-            None => push(
-                Some(t.sheet),
-                "Text".into(),
-                format!("text '{}' added", t.text),
-                Some([t.x, t.y]),
-            ),
-            Some(o) if o != t => push(
-                Some(t.sheet),
-                "Text".into(),
-                format!("text '{}' → '{}'", o.text, t.text),
-                Some([t.x, t.y]),
-            ),
+            None => push(Some(t.sheet), "Text".into(), format!("text '{}' added", t.text), Some([t.x, t.y])),
+            Some(o) if o != t => push(Some(t.sheet), "Text".into(), format!("text '{}' → '{}'", o.text, t.text), Some([t.x, t.y])),
             _ => {}
         }
     }
     for o in old.texts.values() {
         if !p.texts.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
-            push(
-                Some(o.sheet),
-                "Text".into(),
-                format!("text '{}' deleted", o.text),
-                Some([o.x, o.y]),
-            );
+            push(Some(o.sheet), "Text".into(), format!("text '{}' deleted", o.text), Some([o.x, o.y]));
         }
     }
     for f in p.fields.values() {
         match old.fields.get(&f.id) {
-            None => push(
-                Some(f.sheet),
-                "Field".into(),
-                format!("field ={} +{} added", f.hla, f.loc),
-                Some(f.lo),
-            ),
-            Some(o) if o != f => push(
-                Some(f.sheet),
-                "Field".into(),
-                format!("field changed to ={} +{}", f.hla, f.loc),
-                Some(f.lo),
-            ),
+            None => push(Some(f.sheet), "Field".into(), format!("field ={} +{} added", f.hla, f.loc), Some(f.lo)),
+            Some(o) if o != f => push(Some(f.sheet), "Field".into(), format!("field changed to ={} +{}", f.hla, f.loc), Some(f.lo)),
             _ => {}
         }
     }
     // a removed field is a change on its sheet (G28)
     for o in old.fields.values() {
         if !p.fields.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
-            push(
-                Some(o.sheet),
-                "Field".into(),
-                format!("field ={} +{} deleted", o.hla, o.loc),
-                Some(o.lo),
-            );
+            push(Some(o.sheet), "Field".into(), format!("field ={} +{} deleted", o.hla, o.loc), Some(o.lo));
         }
     }
     for im in p.images.values() {
         match old.images.get(&im.id) {
-            None => push(
-                Some(im.sheet),
-                "Image".into(),
-                format!("image '{}' added", im.name),
-                Some([im.x, im.y]),
-            ),
-            Some(o) if o != im => push(
-                Some(im.sheet),
-                "Image".into(),
-                format!("image '{}' modified", im.name),
-                Some([im.x, im.y]),
-            ),
+            None => push(Some(im.sheet), "Image".into(), format!("image '{}' added", im.name), Some([im.x, im.y])),
+            Some(o) if o != im => push(Some(im.sheet), "Image".into(), format!("image '{}' modified", im.name), Some([im.x, im.y])),
             _ => {}
         }
     }
     for o in old.images.values() {
         if !p.images.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
-            push(
-                Some(o.sheet),
-                "Image".into(),
-                format!("image '{}' deleted", o.name),
-                Some([o.x, o.y]),
-            );
+            push(Some(o.sheet), "Image".into(), format!("image '{}' deleted", o.name), Some([o.x, o.y]));
         }
     }
     out
@@ -434,16 +278,10 @@ impl Project {
 
     /// Release the project. Returns the new index and the number of changes found.
     pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> (String, usize) {
-        let (v, r) = self
-            .revisions
-            .last()
-            .map(|x| (x.version, x.revision))
-            .unwrap_or((0, 0));
+        let (v, r) = self.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
         let (version, revision) = match kind {
             ReleaseKind::Project => (v + 1, 0),
-            ReleaseKind::Modification => {
-                (v.max(1), if self.revisions.is_empty() { 0 } else { r + 1 })
-            }
+            ReleaseKind::Modification => (v.max(1), if self.revisions.is_empty() { 0 } else { r + 1 }),
         };
         let index = format!("{version}.{revision}");
         let changes = match self.revisions.last() {
@@ -460,21 +298,11 @@ impl Project {
                 self.change_marks.clear();
                 let mut marks: Vec<ChangeMark> = vec![];
                 for c in &changes {
-                    let (Some(s), Some(at)) = (c.sheet, c.at) else {
-                        continue;
-                    };
-                    if marks.iter().any(|m| {
-                        m.sheet == s
-                            && (m.at[0] - at[0]).abs() < 8.0
-                            && (m.at[1] - at[1]).abs() < 8.0
-                    }) {
+                    let (Some(s), Some(at)) = (c.sheet, c.at) else { continue };
+                    if marks.iter().any(|m| m.sheet == s && (m.at[0] - at[0]).abs() < 8.0 && (m.at[1] - at[1]).abs() < 8.0) {
                         continue;
                     }
-                    marks.push(ChangeMark {
-                        sheet: s,
-                        at,
-                        index: index.clone(),
-                    });
+                    marks.push(ChangeMark { sheet: s, at, index: index.clone() });
                 }
                 self.change_marks = marks;
             }
@@ -487,21 +315,9 @@ impl Project {
             text: text.to_string(),
             date: today(),
             user: user.to_string(),
-            checked: self
-                .attributes
-                .get("Checked by")
-                .cloned()
-                .unwrap_or_default(),
-            approved: self
-                .attributes
-                .get("Approved by")
-                .cloned()
-                .unwrap_or_default(),
-            sheets: if kind == ReleaseKind::Project {
-                self.sheets.iter().map(|s| s.id).collect()
-            } else {
-                sheets
-            },
+            checked: self.attributes.get("Checked by").cloned().unwrap_or_default(),
+            approved: self.attributes.get("Approved by").cloned().unwrap_or_default(),
+            sheets: if kind == ReleaseKind::Project { self.sheets.iter().map(|s| s.id).collect() } else { sheets },
             changes,
             snapshot: Snapshot::of(self),
         };
@@ -519,27 +335,11 @@ impl Project {
             .iter()
             .rev()
             .filter(|r| r.applies_to(sheet.id))
-            .map(|r| {
-                [
-                    r.index(),
-                    r.text.clone(),
-                    r.date.clone(),
-                    r.user.clone(),
-                    r.checked.clone(),
-                    r.approved.clone(),
-                ]
-            })
+            .map(|r| [r.index(), r.text.clone(), r.date.clone(), r.user.clone(), r.checked.clone(), r.approved.clone()])
             .collect();
         if v.is_empty() {
             let a = |k: &str| self.attributes.get(k).cloned().unwrap_or_default();
-            v.push([
-                sheet.issue.clone(),
-                String::new(),
-                sheet.date.clone(),
-                sheet.drawn_by.clone(),
-                a("Checked by"),
-                a("Approved by"),
-            ]);
+            v.push([sheet.issue.clone(), String::new(), sheet.date.clone(), sheet.drawn_by.clone(), a("Checked by"), a("Approved by")]);
         }
         v
     }
