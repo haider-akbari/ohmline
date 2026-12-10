@@ -210,6 +210,12 @@ pub struct App {
     pub(crate) pending_file: Option<FileAct>,
     /// PDF export options while the dialog is open (G19): `(range, show_after, opts)`.
     pub(crate) pdf_dialog: Option<(u8, bool, render::PdfOptions)>,
+    /// File ▸ New template choice (G13): index into `ProjectTemplate::ALL`.
+    pub(crate) new_dialog: Option<usize>,
+    /// The PDF dialog is in Print mode (G47): OK sends the sheets to the printer.
+    pub(crate) print_mode: bool,
+    /// Tree Control Properties dialog open (G17).
+    pub(crate) tree_props: bool,
     /// a PDF just written, waiting for "Show the exported PDF file?"
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) pdf_written: Option<std::path::PathBuf>,
@@ -449,6 +455,9 @@ impl App {
             saved_rev: 1,
             pending_file: None,
             pdf_dialog: None,
+            new_dialog: None,
+            print_mode: false,
+            tree_props: false,
             pdf_written: None,
             close_ok: false,
             cur_sheet,
@@ -804,10 +813,13 @@ impl App {
         }
     }
 
+    /// File ▸ New: choose the starting template first (G13).
     pub(crate) fn new_project(&mut self) {
-        let mut p = Project::new("Untitled");
-        p.add_sheet("0", "Cover sheet", DocType::Cover);
-        p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+        self.new_dialog = Some(0);
+    }
+
+    pub(crate) fn new_project_from(&mut self, t: ProjectTemplate) {
+        let p = seed::new_project(t);
         self.project = p;
         self.bump_rev();
         self.saved_rev = self.project.rev;
@@ -816,15 +828,80 @@ impl App {
         self.path = None;
         #[cfg(target_arch = "wasm32")]
         crate::web::project_forget();
-        self.cur_sheet = self.project.sheets[1].id;
+        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or(self.project.sheets[0].id);
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
         self.clear_selection();
-        self.log("I - New project created from the IEC A3 template");
+        self.log(format!("I - New project created from the template: {}", t.label()));
+    }
+
+    /// The File ▸ New template choice (G13).
+    pub(crate) fn new_project_window(&mut self, ctx: &egui::Context) {
+        let Some(mut pick) = self.new_dialog else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("New Project").open(&mut open).show(ctx, |ui| {
+            ui.strong("Template");
+            for (i, t) in ProjectTemplate::ALL.iter().enumerate() {
+                ui.radio_value(&mut pick, i, t.label());
+            }
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Tree layout and BOM layout can be changed later (Tree Control Properties, Project Settings).").small());
+            ui.add_space(8.0);
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
+        match (answer, open) {
+            (Some(0), _) => {
+                self.new_dialog = None;
+                self.new_project_from(ProjectTemplate::ALL[pick]);
+            }
+            (Some(_), _) | (None, false) => self.new_dialog = None,
+            _ => self.new_dialog = Some(pick),
+        }
+    }
+
+    /// File ▸ Print… (G47): range and colour, then the browser / system print dialog.
+    pub(crate) fn print_dialog(&mut self) {
+        let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
+        self.print_mode = true;
+        self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
+    }
+
+    /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
+    /// system's print command for PDF files (G47).
+    pub(crate) fn print_now(&mut self, range: u8, opts: render::PdfOptions) {
+        self.refresh();
+        let which: Vec<Id> = match range {
+            1 if self.cur_sheet != 0 => vec![self.cur_sheet],
+            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
+            _ => self.project.sheets.iter().map(|s| s.id).collect(),
+        };
+        let opts = render::PdfOptions { user_password: String::new(), owner_password: String::new(), pdf_a: false, ..opts };
+        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::print_pdf(&bytes);
+            self.log(format!("I - {} sheet(s) sent to the print dialog", which.len()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = std::env::temp_dir().join(format!("ohmline-print-{}.pdf", std::process::id()));
+            match std::fs::write(&path, &bytes) {
+                Ok(()) => match print_with_system(&path) {
+                    Ok(()) => self.log(format!("I - {} sheet(s) sent to the default printer", which.len())),
+                    Err(e) => {
+                        self.log(format!("W - Printing failed ({e}); the PDF opens instead, print it from the viewer"));
+                        open_with_system(&path);
+                    }
+                },
+                Err(e) => self.log(format!("E - Could not write the print file: {e}")),
+            }
+        }
     }
 
     /// File ▸ Export ▸ PDF: first the options (G19), then the file.
     pub(crate) fn export_pdf(&mut self) {
+        self.print_mode = false;
         let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
         self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
     }
@@ -911,13 +988,67 @@ impl App {
         let id = self.project.alloc();
         self.project.images.insert(
             id,
-            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb },
+            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None },
         );
         self.project.touch();
         self.clear_selection();
         self.sel = Some(Sel::Image(id));
         self.props = Some(Props::Image(id));
         self.log(format!("I - Image '{name}' ({pw}×{ph} px) placed on sheet"));
+    }
+
+    /// Insert ▸ Graphic ▸ DXF drawing… (G47): pick an ASCII DXF and place it on the current sheet.
+    pub(crate) fn insert_dxf_from_file(&mut self) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.log("W - Open a sheet first before inserting a DXF drawing");
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::pick_sheet_dxf();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("AutoCAD DXF", &["dxf", "DXF"]).pick_file() else { return };
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("drawing.dxf").to_string();
+            match std::fs::read(&path) {
+                Ok(bytes) => self.place_dxf(&name, &String::from_utf8_lossy(&bytes)),
+                Err(e) => self.log(format!("E - Could not read DXF {}: {e}", path.display())),
+            }
+        }
+    }
+
+    /// Place DXF `text` as one vector item on the current sheet, fitted into the drawing area
+    /// when it is larger (G47). It is moved and resized like an image.
+    pub(crate) fn place_dxf(&mut self, name: &str, text: &str) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.log("W - Open a sheet first before inserting a DXF drawing");
+            return;
+        }
+        let dg = match crate::dxf::import_dxf(name, text, 1.0) {
+            Ok(dg) => dg,
+            Err(e) => {
+                self.log(format!("E - Could not import DXF {name}: {e}"));
+                return;
+            }
+        };
+        let sf = self.project.sheet_frame(self.cur_sheet);
+        let (lo, hi) = (sf.area_lo(), sf.frame_hi());
+        let (aw, ah) = ((hi[0] - lo[0] - 20.0).max(20.0), (sf.title_y() - lo[1] - 20.0).max(20.0));
+        let (mut w, mut h) = (dg.w.max(1.0), dg.h.max(1.0));
+        let k = (aw / w).min(ah / h).min(1.0);
+        w *= k;
+        h *= k;
+        let at = self.mouse_mm.unwrap_or([lo[0] + 10.0, lo[1] + 10.0]);
+        let g = self.project.settings.grid_mm;
+        let (x, y) = (snap(at[0], g).clamp(lo[0], (hi[0] - w).max(lo[0])), snap(at[1], g).clamp(lo[1], (sf.title_y() - h).max(lo[1])));
+        let n = (dg.graphics.len(), dg.texts.len());
+        self.checkpoint();
+        let id = self.project.alloc();
+        let empty = EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() };
+        self.project.images.insert(id, SheetImage { id, sheet: self.cur_sheet, x, y, w, h, name: name.to_string(), image: empty, dxf: Some(dg) });
+        self.project.touch();
+        self.clear_selection();
+        self.sel = Some(Sel::Image(id));
+        self.log(format!("I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}", n.0, n.1, if k < 1.0 { format!(", scaled to {:.0} %", k * 100.0) } else { String::new() }));
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
@@ -972,7 +1103,8 @@ impl App {
             }
             let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
-            crate::dialog::Dialog::new("Export PDF").open(&mut open).show(ctx, |ui| {
+            let printing = self.print_mode;
+            crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
                 ui.strong("Range");
                 ui.radio_value(&mut range, 0, format!("All sheets ({total})"));
                 ui.add_enabled_ui(has_cur, |ui| {
@@ -982,7 +1114,7 @@ impl App {
                     ui.radio_value(&mut range, 2, format!("Selected sheets ({n_sel})"));
                 });
                 ui.add_space(6.0);
-                ui.strong("Colour & archival options");
+                ui.strong(if printing { "Colour" } else { "Colour & archival options" });
                 ui.horizontal(|ui| {
                     ui.label("Colour mode:");
                     egui::ComboBox::from_id_salt("pdf_color_mode")
@@ -997,6 +1129,13 @@ impl App {
                             ui.selectable_value(&mut opts.color_mode, render::PdfColorMode::Monochrome, "Black & White (Monochrome)");
                         });
                 });
+                if printing {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(if cfg!(target_arch = "wasm32") { "The browser's print dialog opens (choose the printer and paper there)." } else { "The sheets go to the default printer." }).small());
+                    ui.add_space(8.0);
+                    answer = crate::dialog::buttons(ui, &[("Print", true), ("Cancel", true)]);
+                    return;
+                }
                 ui.checkbox(&mut opts.pdf_a, "PDF/A-1b archival metadata & OutputIntent");
                 ui.checkbox(&mut opts.compress, "Compress pages and images (smaller file)");
                 ui.add_space(6.0);
@@ -1029,7 +1168,11 @@ impl App {
             match (answer, open) {
                 (Some(0), _) => {
                     self.pdf_dialog = None;
-                    self.export_pdf_now(range, show, opts);
+                    if printing {
+                        self.print_now(range, opts);
+                    } else {
+                        self.export_pdf_now(range, show, opts);
+                    }
                 }
                 (Some(_), _) | (None, false) => self.pdf_dialog = None,
                 _ => self.pdf_dialog = Some((range, show, opts)),
@@ -2189,6 +2332,7 @@ impl App {
                         }
                     }
                 },
+                Incoming::SheetDxf { name, text } => self.place_dxf(&name, &text),
                 Incoming::FrameDxf { name, text } => {
                     if let Err(e) = self.frame_ed.add_dxf_str(&name, &text) {
                         self.frame_ed.status = e.clone();
@@ -2452,6 +2596,30 @@ mod tests {
     }
 
     #[test]
+    fn g47_dxf_drawing_placed_on_a_sheet_moves_like_an_image_and_exports() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.cur_sheet = sheet;
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n500\n21\n0\n0\nCIRCLE\n8\n0\n10\n250\n20\n100\n40\n50\n0\nTEXT\n8\n0\n10\n10\n20\n150\n40\n20\n1\nSIDE_VIEW_DXF\n0\nENDSEC\n0\nEOF\n";
+        let before = app.project.images.len();
+        app.place_dxf("side.dxf", dxf);
+        assert_eq!(app.project.images.len(), before + 1);
+        let im = app.project.images.values().find(|i| i.dxf.is_some()).unwrap().clone();
+        assert!(im.w > 0.0 && im.h > 0.0);
+        // stays within the drawing area (a 500 mm line is scaled down)
+        let sf = app.project.sheet_frame(sheet);
+        assert!(im.x + im.w <= sf.frame_hi()[0] + 0.01);
+        // round-trips through the project file
+        let json = serde_json::to_string(&app.project).unwrap();
+        let back: crate::model::Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.images.get(&im.id).and_then(|i| i.dxf.as_ref()).map(|d| d.graphics.len()), im.dxf.as_ref().map(|d| d.graphics.len()));
+        app.refresh();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
+        assert!(pdf.contains("SIDE_VIEW_DXF"));
+    }
+
+    #[test]
     fn plot_frame_editor_copy_dxf_image_attributes_and_pdf_export() {
         use crate::framedit::{FrameInspectorTab, FrameItemSel, FrameTool};
         use crate::model::{Align, DocType, FrameGraphic, FrameScope, FrameText, LineStyle, Paper};
@@ -2652,6 +2820,23 @@ mod tests {
             std::fs::write(pdir.join("frame_s1.pdf"), &pdf_s1).unwrap();
             std::fs::write(pdir.join("frame_cover.pdf"), &pdf_cover).unwrap();
         }
+    }
+}
+
+/// Send a PDF to the default printer: Windows shell "Print" verb, `lp` on macOS / Linux.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn print_with_system(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let r = {
+        let quoted = path.display().to_string().replace('\'', "''");
+        std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &format!("Start-Process -FilePath '{quoted}' -Verb Print")]).status()
+    };
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("lp").arg(path).status();
+    match r {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("print command exited with {s}")),
+        Err(e) => Err(e.to_string()),
     }
 }
 

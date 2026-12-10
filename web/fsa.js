@@ -220,6 +220,26 @@ export function ohm_download(name, mime, bytes, show) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
+/// Print a PDF (G47): load it into a hidden frame and open the browser's print dialog.
+export function ohm_print_pdf(bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
+  f.src = url;
+  f.onload = () => {
+    setTimeout(() => {
+      try {
+        f.contentWindow.focus();
+        f.contentWindow.print();
+      } catch (e) {
+        window.open(url, "_blank");
+      }
+    }, 300);
+  };
+  document.body.appendChild(f);
+  setTimeout(() => { f.remove(); URL.revokeObjectURL(url); }, 600000);
+}
+
 /// Tab title and the "leave page with unsaved changes?" guard.
 export function ohm_set_state(title, isDirty) {
   document.title = title;

@@ -95,7 +95,7 @@ impl App {
                 });
                 ui.separator();
                 if item(ui, "Print...", "Ctrl+P", true) {
-                    self.export_pdf();
+                    self.print_dialog();
                 }
                 item(ui, "Print Setup...", "", false);
                 ui.separator();
@@ -303,6 +303,9 @@ impl App {
                     ui.menu_button("Graphic", |ui| {
                         if item(ui, "Image (PNG)...", "", true) {
                             self.insert_image_from_file();
+                        }
+                        if item(ui, "DXF Drawing...", "", true) {
+                            self.insert_dxf_from_file();
                         }
                     });
                 });

@@ -11,6 +11,8 @@ impl App {
         self.extra_windows(ctx);
         self.frame_editor(ctx);
         self.pdf_windows(ctx);
+        self.new_project_window(ctx);
+        self.tree_props_window(ctx);
         self.revision_windows(ctx);
         self.translations_window(ctx);
         let mut open = self.props.is_some();
@@ -591,6 +593,22 @@ impl App {
                             if ui.button("Translations…").clicked() {
                                 self.show_translations = true;
                             }
+                        });
+                        ui.end_row();
+                    });
+                    ui.separator();
+                    ui.strong("Lists & trees");
+                    egui::Grid::new("projp_lists").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.label("Bill of material layout");
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut p.settings.bom_layout, BomLayout::PerLocation, "Per article and location").changed();
+                            changed |= ui.radio_value(&mut p.settings.bom_layout, BomLayout::Template, "BOM_1 (Pos, No., Article, Description, Manufacturer, Devices)").changed();
+                        });
+                        ui.end_row();
+                        ui.label("Tree layout");
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut p.settings.tree_layout, TreeLayout::Structure, "Structure folders (= / +)").changed();
+                            changed |= ui.radio_value(&mut p.settings.tree_layout, TreeLayout::Flat, "Flat (letter-code folders)").changed();
                         });
                         ui.end_row();
                     });

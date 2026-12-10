@@ -258,6 +258,10 @@ pub struct SheetImage {
     pub h: f32,
     pub name: String,
     pub image: EmbeddedImage,
+    /// G47: an imported DXF drawing (side view, detail …) placed as vectors, scaled into the
+    /// item's box; `image` is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf: Option<DxfGroup>,
 }
 
 impl ComponentDef {
@@ -458,6 +462,55 @@ pub struct Settings {
     pub terminal_plan_start: u32,
     #[serde(default = "default_true")]
     pub terminal_plan_jumpers: bool,
+    /// G17: how the Sheets and Devices trees are laid out (Tree Control Properties).
+    #[serde(default)]
+    pub tree_layout: TreeLayout,
+    /// G18: layout of the generated bill-of-material sheets.
+    #[serde(default)]
+    pub bom_layout: BomLayout,
+}
+
+/// Tree layout (G17): by structure folders (=/+) like the reference project, or flat like the
+/// IEC new-project template (sheets listed with their =/+, devices in letter-code folders).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeLayout {
+    #[default]
+    Structure,
+    Flat,
+}
+
+/// Bill-of-material sheet layout (G18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BomLayout {
+    /// One row per article and location: (Quantity) Designation, Location, Article, Manufacturer,
+    /// Description, HLA (reference drawing).
+    #[default]
+    PerLocation,
+    /// Template "BOM_1": =HLA +Location header, then Pos, No., Article Number, Description,
+    /// Manufacturer, Device designation.
+    Template,
+}
+
+/// Starting templates offered by File ▸ New (G13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectTemplate {
+    /// Cover sheet + circuit diagram, structure tree, reference BOM layout.
+    ReferenceA3,
+    /// One circuit sheet "1" (=A1 +CAB), flat tree, BOM_1 layout (IEC new-project template).
+    IecA3,
+    /// Cover, table of contents, circuit diagram, BOM and terminal list on the utility frame.
+    UtilitySet,
+}
+
+impl ProjectTemplate {
+    pub const ALL: [ProjectTemplate; 3] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet];
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
+            ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
+            ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -508,6 +561,8 @@ impl Default for Settings {
             terminal_plan_prefix: default_tp_prefix(),
             terminal_plan_start: 1,
             terminal_plan_jumpers: true,
+            tree_layout: TreeLayout::Structure,
+            bom_layout: BomLayout::PerLocation,
         }
     }
 }

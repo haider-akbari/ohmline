@@ -94,6 +94,9 @@ enum DevCmd {
 
 /// The Ctrl / Shift state at the moment of this frame's click (the button events carry it),
 /// so a quick Ctrl+click still counts even when Ctrl is let go in the same frame.
+/// Context-menu request to open Tree Control Properties (set from &self menus).
+pub(crate) const TREE_PROPS_REQ: &str = "ohm_tree_props_req";
+
 fn click_mods(ui: &egui::Ui) -> egui::Modifiers {
     ui.input(|i| {
         i.events
@@ -380,6 +383,22 @@ impl App {
             }
         }
 
+        // G17: flat layout of the IEC template: every sheet right under the project, "1 =A1 +CAB"
+        if self.project.settings.tree_layout == TreeLayout::Flat {
+            nodes.truncate(1);
+            let n = sheets.len();
+            for (i, s) in sheets.iter().enumerate() {
+                let mut t = label(s);
+                if !s.hla.is_empty() {
+                    t += &format!(" {}{}", self.project.settings.sep_hla, s.hla);
+                }
+                if !s.loc.is_empty() {
+                    t += &format!(" {}{}", self.project.settings.sep_loc, s.loc);
+                }
+                nodes.push(N { depth: 1, last: i + 1 == n, kind: K::Sheet(s.id), text: t, open: None, key: String::new() });
+            }
+        }
+
         // ── draw ──
         const LEVEL: f32 = 20.0;
         const ROW: f32 = 16.0;
@@ -620,7 +639,10 @@ impl App {
                             cmd = Some(SheetCmd::TerminalTable);
                         }
                         ui.separator();
-                        item(ui, "Tree Control Properties...", "", false);
+                        if item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                ui.close();
+            }
                         item(ui, "Search Configuration...", "", false);
                         item(ui, "Load Search Configuration...", "", false);
                     });
@@ -706,7 +728,10 @@ impl App {
                             cmd = Some(SheetCmd::TerminalTable);
                         }
                         ui.separator();
-                        item(ui, "Tree Control Properties...", "", false);
+                        if item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                ui.close();
+            }
                         item(ui, "Search Configuration...", "", false);
                         item(ui, "Load Search Configuration...", "", false);
                     });
@@ -797,7 +822,10 @@ impl App {
                             cmd = Some(SheetCmd::DeviceTable);
                         }
                         ui.separator();
-                        item(ui, "Tree Control Properties...", "", false);
+                        if item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                ui.close();
+            }
                         item(ui, "Search Configuration...", "", false);
                         item(ui, "Load Search Configuration...", "", false);
                     });
@@ -1020,6 +1048,12 @@ impl App {
         let mut cmd: Option<DevCmd> = None;
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
         row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
+        if sep.tree_layout == TreeLayout::Flat {
+            self.device_tree_flat(ui, &mut cmd);
+            self.reveal_dev = None;
+            self.apply_dev_cmd(cmd);
+            return;
+        }
         // folders a dragged device can be dropped on: (row, = , + or None to keep its +)
         let mut targets: Vec<(Rect, String, Option<String>)> = vec![];
         for (hla, locs) in tree.iter_mut() {
@@ -1091,6 +1125,51 @@ impl App {
         }
         self.reveal_dev = None;
         self.apply_dev_cmd(cmd);
+    }
+
+    /// G17: devices in letter-code folders (-F, -K, -X …), each shown with its full designation;
+    /// terminal strips appear as one node under their letter.
+    fn device_tree_flat(&mut self, ui: &mut egui::Ui, cmd: &mut Option<DevCmd>) {
+        let sep = self.project.settings.clone();
+        let letter = |name: &str| -> String {
+            let l: String = name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            if l.is_empty() { "?".into() } else { l.to_uppercase() }
+        };
+        // letter → (devices, strips (designation → terminals))
+        type Strips = BTreeMap<(String, u64, String), (String, String, String, Vec<(String, Id)>)>;
+        let mut groups: BTreeMap<String, (Vec<(String, Id)>, Strips)> = BTreeMap::new();
+        for d in self.project.devices.values() {
+            let Some(c) = self.project.device_comp(d) else { continue };
+            if c.kind == CompKind::SignalRef || c.is_symbolic() {
+                continue;
+            }
+            let g = groups.entry(letter(&d.name)).or_default();
+            if c.kind == CompKind::Terminal {
+                let des = self.project.designation(d);
+                g.1.entry(natural(&des)).or_insert_with(|| (d.name.clone(), d.hla.clone(), d.loc.clone(), vec![])).3.push((d.pin_names.values().next().cloned().unwrap_or_default(), d.id));
+            } else {
+                g.0.push((self.project.designation(d), d.id));
+            }
+        }
+        for (l, (devs, strips)) in groups.iter_mut() {
+            let (key, open) = open_state(ui, &format!("flat{l}"));
+            let r = row(ui, 16.0, Some(open), Icon::Folder, &format!("{}{}", sep.sep_dev, l), "", "", false);
+            if r.clicked() {
+                ui.data_mut(|d| d.insert_temp(key, !open));
+            }
+            if !open {
+                continue;
+            }
+            devs.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+            for (des, id) in devs.iter() {
+                self.device_node(ui, *id, des, 32.0, cmd);
+            }
+            for (_, (strip, hla, loc, terms)) in strips.iter_mut() {
+                let ordered = self.project.strip_terminals(strip, hla, loc);
+                terms.sort_by_key(|(_, id)| ordered.iter().position(|x| x == id).unwrap_or(usize::MAX));
+                self.strip_node(ui, strip, hla, loc, terms, 32.0, cmd);
+            }
+        }
     }
 
     /// Give devices a new = (and + when `loc` is given, else they keep theirs), renamed where
@@ -1499,7 +1578,10 @@ impl App {
                 *cmd = Some(DevCmd::Table);
             }
             ui.separator();
-            item(ui, "Tree Control Properties...", "", false);
+            if item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                ui.close();
+            }
             item(ui, "Search Configuration...", "", false);
             item(ui, "Load Search Configuration...", "", false);
         });
@@ -1561,7 +1643,10 @@ impl App {
                 *cmd = Some(DevCmd::TermReport);
             }
             ui.separator();
-            item(ui, "Tree Control Properties...", "", false);
+            if item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                ui.close();
+            }
             item(ui, "Search Configuration...", "", false);
             item(ui, "Load Search Configuration...", "", false);
         });
@@ -1638,7 +1723,10 @@ impl App {
                     *cmd = Some(DevCmd::TermReport);
                 }
                 ui.separator();
-                item(ui, "Tree Control Properties...", "", false);
+                if item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                ui.close();
+            }
                 item(ui, "Search Configuration...", "", false);
                 item(ui, "Load Search Configuration...", "", false);
             });
@@ -1824,5 +1912,35 @@ impl App {
             .filter(|d| d.name == strip && d.hla == hla && d.loc == loc && self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false))
             .map(|d| d.id)
             .collect()
+    }
+}
+
+impl App {
+    /// Tree Control Properties (G17): structure folders or the flat template layout.
+    pub(crate) fn tree_props_window(&mut self, ctx: &egui::Context) {
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(TREE_PROPS_REQ))).unwrap_or(false) {
+            self.tree_props = true;
+        }
+        if !self.tree_props {
+            return;
+        }
+        let mut open = true;
+        let mut layout = self.project.settings.tree_layout;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Tree Control Properties").open(&mut open).show(ctx, |ui| {
+            ui.strong("Layout of the Sheets and Devices trees");
+            ui.radio_value(&mut layout, TreeLayout::Structure, "Structure folders: =Assignment ▸ +Location ▸ sheets / devices (reference project)");
+            ui.radio_value(&mut layout, TreeLayout::Flat, "Flat: sheets listed with their = / +, devices in letter-code folders (-K, -X …)");
+            ui.add_space(8.0);
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
+        if answer == Some(0) && layout != self.project.settings.tree_layout {
+            self.checkpoint();
+            self.project.settings.tree_layout = layout;
+            self.project.touch();
+        }
+        if answer.is_some() || !open {
+            self.tree_props = false;
+        }
     }
 }

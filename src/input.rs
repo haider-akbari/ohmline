@@ -129,7 +129,7 @@ impl App {
                 self.close_sheet(self.cur_sheet);
             }
         } else if ctrl(Key::P) {
-            self.export_pdf();
+            self.print_dialog();
         } else if k(Key::F12) {
             self.save(true);
         } else if ctrl(Key::Z) || (m.alt && p(Key::Backspace)) {

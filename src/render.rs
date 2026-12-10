@@ -652,8 +652,13 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let per = crate::listpages::bom_rows_per_page(p);
     let rows = crate::listpages::bom_sheet_rows(p);
     let page = sheet.report_page as usize;
-    let xs = [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]];
-    let heads = ["(Quantity) Designation", "Location", "Article Number", "Manufacturer", "Description", "HLA"];
+    let template = p.settings.bom_layout == BomLayout::Template;
+    let xs = if template { [a[0], a[0] + 14.0, a[0] + 28.0, a[0] + 78.0, a[0] + 218.0, a[0] + 268.0, hi[0]] } else { [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]] };
+    let heads = if template {
+        ["Pos", "No.", "Article Number", "Description", "Manufacturer", "Device designation"]
+    } else {
+        ["(Quantity) Designation", "Location", "Article Number", "Manufacturer", "Description", "HLA"]
+    };
     pen.line([a[0], top], [hi[0], top], 0.3, INK);
     let bottom = top + rh * (per as f32 + 1.0);
     for (i, x) in xs.iter().enumerate().skip(1).take(5) {
@@ -670,6 +675,11 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     }
     for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
         let yc = top + rh * (r as f32 + 1.5);
+        if row.len() == 2 && row[0] == "#" {
+            // =HLA +Location group header (BOM_1)
+            pen.text([xs[2] + 1.5, yc], 3.6, &row[1], Align::Left, false, INK, false);
+            continue;
+        }
         for (i, cell) in row.iter().enumerate().take(6) {
             pen.text([xs[i] + 1.5, yc], th, &fit(cell, xs[i + 1] - xs[i] - 1.5, th), Align::Left, false, INK, false);
         }
@@ -811,7 +821,19 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     draw_fields(p, sheet_id, pen);
     // sheet bitmap images (G47)
     for im in p.images.values().filter(|im| im.sheet == sheet_id) {
-        pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image);
+        match &im.dxf {
+            Some(dg) => {
+                let nat = dg.natural_size();
+                let (sx, sy) = (im.w / nat[0].max(0.1), im.h / nat[1].max(0.1));
+                for g in &dg.graphics {
+                    draw_frame_graphic(g, im.x, im.y, sx, sy, pen);
+                }
+                for t in &dg.texts {
+                    draw_frame_text_item(p, sheet, t, im.x, im.y, sx, sy, false, pen);
+                }
+            }
+            None => pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image),
+        }
     }
     // wires
     let mut marked_nets = std::collections::HashSet::new();

@@ -2073,3 +2073,38 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     p.touch();
     p
 }
+
+/// A new project from one of the File ▸ New templates (G13). The template also sets the tree
+/// layout (G17) and the bill-of-material layout (G18).
+pub fn new_project(t: ProjectTemplate) -> Project {
+    let mut p = Project::new("Untitled");
+    match t {
+        ProjectTemplate::ReferenceA3 => {
+            p.add_sheet("0", "Cover sheet", DocType::Cover);
+            p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+        }
+        ProjectTemplate::IecA3 => {
+            let s = p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+            if let Some(sh) = p.sheets.iter_mut().find(|x| x.id == s) {
+                sh.hla = "A1".into();
+                sh.loc = "CAB".into();
+            }
+            p.settings.tree_layout = TreeLayout::Flat;
+            p.settings.bom_layout = BomLayout::Template;
+        }
+        ProjectTemplate::UtilitySet => {
+            p.apply_frame_template(FrameTemplate::Utility);
+            let (cols, rows) = FrameDef::utility_grid(Paper::A3);
+            p.frame.paper = Paper::A3;
+            p.frame.columns = cols;
+            p.frame.rows = rows;
+            p.add_sheet("0", "Cover sheet", DocType::Cover);
+            p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+            let d = engine::compute(&p);
+            for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
+                crate::reports::update_report_sheets(&mut p, &d, k);
+            }
+        }
+    }
+    p
+}
