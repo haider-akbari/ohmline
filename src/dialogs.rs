@@ -16,6 +16,8 @@ impl App {
         self.macros_window(ctx);
         self.options_window(ctx);
         self.plc_window(ctx);
+        self.cables_window(ctx);
+        self.panel_window(ctx);
         self.revision_windows(ctx);
         self.translations_window(ctx);
         let mut open = self.props.is_some();

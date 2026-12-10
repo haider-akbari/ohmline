@@ -429,6 +429,7 @@ impl App {
                     });
                 }
                 changed |= self.plc_channels_ui(ui, id);
+                self.cable_pins_ui(ui, id);
             }
             _ => {
                 egui::Grid::new("devp_comp").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {

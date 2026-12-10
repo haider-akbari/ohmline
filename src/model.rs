@@ -1016,6 +1016,8 @@ pub struct FrameText {
     pub color: Option<[u8; 3]>,
     #[serde(default)]
     pub scope: FrameScope,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
 }
 
 /// Embedded raster image (PNG/JPEG logo, stamp, diagram) placed directly on a plot frame (in sheet millimetres).

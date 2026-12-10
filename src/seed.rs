@@ -1980,7 +1980,21 @@ pub fn add_missing_macros(lib: &mut Library) -> usize {
 }
 
 pub fn frames() -> Vec<FrameDef> {
-    vec![FrameDef::default(), FrameDef::utility()]
+    let mut v = vec![FrameDef::default(), FrameDef::utility()];
+    v.extend(crate::frames_daci::frames());
+    v
+}
+
+/// Add built-in plot frames a linked library lacks (by name).
+pub fn add_missing_frames(lib: &mut Library) -> usize {
+    let mut n = 0;
+    for f in frames() {
+        if !lib.frames.iter().any(|x| x.name == f.name) {
+            lib.frames.push(f);
+            n += 1;
+        }
+    }
+    n
 }
 
 pub fn library() -> Library {

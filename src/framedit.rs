@@ -1524,6 +1524,7 @@ impl App {
                         ui.end_row();
                         ui.label("Orientation:");
                         changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
+                        changed |= ui.checkbox(&mut t.bold, "Bold").changed();
                         ui.end_row();
                         ui.label("Show on:");
                         egui::ComboBox::from_id_salt("fe_txt_scope")
@@ -2572,6 +2573,7 @@ impl App {
                                 vertical: false,
                                 color: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                                 scope: self.frame_ed.active_scope(),
+                                bold: false,
                             });
                             self.frame_ed.sel = Some(FrameItemSel::Text(idx));
                         }
@@ -2590,6 +2592,7 @@ impl App {
                             vertical: false,
                             color: self.frame_ed.use_stroke_color.then_some(self.frame_ed.stroke_color),
                             scope: self.frame_ed.active_scope(),
+                            bold: false,
                         });
                         self.frame_ed.sel = Some(FrameItemSel::Text(idx));
                         self.frame_ed.tool = FrameTool::Select;

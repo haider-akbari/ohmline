@@ -19,6 +19,10 @@ pub trait Pen {
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>);
     /// Text anchored vertically at its middle. `vertical` = rotated 90° (reads bottom→top).
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool);
+    /// Bold text (frame and cover texts); plain text where the pen has no bold.
+    fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
+        self.text(p, h, s, align, vertical, c, false);
+    }
     /// Bitmap image inside `[a, b]` in sheet millimetres (G47).
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let _ = img;
@@ -353,7 +357,11 @@ fn draw_frame_text_item(
         } else {
             [pos[0], pos[1] + step * idx as f32]
         };
-        pen.text(lp, size, line, t.align, t.vertical, ink, false);
+        if t.bold {
+            pen.text_bold(lp, size, line, t.align, t.vertical, ink);
+        } else {
+            pen.text(lp, size, line, t.align, t.vertical, ink, false);
+        }
     }
 }
 
@@ -1470,6 +1478,17 @@ impl Pen for PdfPen {
         } else {
             self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
         }
+    }
+    fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
+        if s.is_empty() {
+            return;
+        }
+        // Helvetica filled and stroked with a hairline of the same colour (text render mode 2)
+        self.ops += "q\n";
+        self.stroke_cfg(h * 0.05, c);
+        self.ops += "2 Tr\n";
+        self.text(p, h, s, align, vertical, c, false);
+        self.ops += "Q\n";
     }
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let Some(rgba) = img.to_rgba() else {

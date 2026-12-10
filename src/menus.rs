@@ -493,6 +493,25 @@ impl App {
                         self.plc_dialog = Some(Default::default());
                     }
                 });
+                ui.menu_button("Cabling", |ui| {
+                    if item(ui, "Cables...", "", true) {
+                        self.cables_dialog = Some(Default::default());
+                    }
+                    if item(ui, "Connector View...", "", true) {
+                        self.cables_dialog = Some(crate::cables_ui::CablesDialog { tab: 1, ..Default::default() });
+                    }
+                    if item(ui, "Create Cable List", "", true) {
+                        self.insert_report_sheets(ReportKind::Cables);
+                    }
+                });
+                ui.menu_button("Panel", |ui| {
+                    if item(ui, "Panel Layout...", "", true) {
+                        self.panel_dialog = Some(Default::default());
+                    }
+                    if item(ui, "Create Panel Wire List", "", true) {
+                        self.insert_report_sheets(ReportKind::WireList);
+                    }
+                });
                 ui.menu_button("EXCEL Documents", |ui| {
                     if item(ui, "Export All Lists as CSV...", "", true) {
                         self.export_csv();

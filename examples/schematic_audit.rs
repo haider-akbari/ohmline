@@ -2,6 +2,7 @@
 //! The application is a binary crate: use its actual model and exporters, without starting egui.
 #![allow(dead_code)]
 
+#[path = "../src/frames_daci.rs"] mod frames_daci;
 #[path = "../src/dxf.rs"] mod dxf;
 #[path = "../src/engine.rs"] mod engine;
 #[path = "../src/geom.rs"] mod geom;

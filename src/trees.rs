@@ -1203,19 +1203,37 @@ impl App {
         let sep = self.project.settings.clone();
         row(ui, 0.0, Some(true), Icon::Project, &self.project.name, "", "", false);
         if placed {
-            let mut hlas: Vec<String> = self.project.devices.values().map(|d| d.hla.clone()).filter(|h| !h.is_empty()).collect();
-            hlas.sort();
-            hlas.dedup();
-            for h in hlas {
-                row(ui, 16.0, Some(false), Icon::Folder, &format!("{}{h}", sep.sep_hla), "", "", false).on_hover_text("No device has a cabinet view yet");
+            // G42: the mounting plates and what sits on them; double-click opens the layout
+            let mut cmd = None;
+            let mut open_plate = None;
+            if self.project.plates.is_empty() {
+                row(ui, 16.0, None, Icon::Folder, "No mounting plate yet", "", "", false).on_hover_text("Add-ons ▸ Panel ▸ Panel Layout...");
             }
+            for (k, plate) in self.project.plates.iter().enumerate() {
+                let r = row(ui, 16.0, Some(true), Icon::Folder, &crate::panel_ui::loc_label(&self.project, &plate.loc), &format!("{} devices", plate.placed.len()), "", false);
+                if r.double_clicked() {
+                    open_plate = Some(k);
+                }
+                let mut list: Vec<(String, Id)> = plate.placed.iter().filter_map(|pl| self.project.devices.get(&pl.device)).map(|d| (self.project.designation(d), d.id)).collect();
+                list.sort_by(|a, b| natural(&a.0).cmp(&natural(&b.0)));
+                for (t, id) in list {
+                    if row(ui, 32.0, None, Icon::Panel, &t, "", "", false).double_clicked() {
+                        cmd = Some(DevCmd::Props(id));
+                    }
+                }
+            }
+            if let Some(k) = open_plate {
+                self.panel_dialog = Some(crate::panel_ui::PanelDialog { plate: k, ..Default::default() });
+            }
+            self.apply_dev_cmd(cmd);
             return;
         }
+        let on_plates: std::collections::BTreeSet<Id> = self.project.plates.iter().flat_map(|p| p.placed.iter().map(|x| x.device)).collect();
         let mut list: Vec<(String, Id)> = vec![];
         let mut strips_seen: Vec<String> = vec![];
         for d in self.project.devices.values() {
             let Some(c) = self.project.device_comp(d) else { continue };
-            if c.kind == CompKind::SignalRef {
+            if c.kind == CompKind::SignalRef || on_plates.contains(&d.id) {
                 continue;
             }
             let mut t = format!("{}{}", sep.sep_dev, d.name);

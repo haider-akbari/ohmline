@@ -284,6 +284,8 @@ pub struct App {
     pub(crate) macro_dialog: Option<crate::macros::MacroDialog>,
     pub(crate) options_dialog: Option<crate::options_ui::OptionsDialog>,
     pub(crate) plc_dialog: Option<crate::plc_ui::PlcDialog>,
+    pub(crate) cables_dialog: Option<crate::cables_ui::CablesDialog>,
+    pub(crate) panel_dialog: Option<crate::panel_ui::PanelDialog>,
     /// the frame of the last area selection and the symbols it selected (G30)
     pub(crate) sel_frame: Option<([f32; 2], [f32; 2], Vec<Id>)>,
     /// The source wires of the last copy (a cut removes them).
@@ -413,6 +415,7 @@ impl App {
             messages.push(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
         }
         seed::add_missing_macros(&mut lib);
+        seed::add_missing_frames(&mut lib);
         let added = seed::add_missing_components(&mut lib);
         if added > 0 {
             messages.push(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
@@ -518,6 +521,8 @@ impl App {
             macro_dialog: None,
             options_dialog: None,
             plc_dialog: None,
+            cables_dialog: None,
+            panel_dialog: None,
             sel_frame: None,
             clip_wire_ids: vec![],
             label_drag: None,
@@ -2016,6 +2021,8 @@ impl App {
         let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, sf.size()));
         painter.rect_filled(paper.translate(vec2(3.0, 3.0)), 0.0, Color32::from_rgb(190, 190, 190));
         painter.rect_filled(paper, 0.0, Color32::WHITE);
+        // the paper edge, also where a frame's own border runs on it (A3 / cover)
+        painter.rect_stroke(paper, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 70, 70)), StrokeKind::Inside);
         if self.show_grid && self.zoom > 3.0 {
             let g = self.project.settings.grid_mm;
             let step = if self.zoom * g < 8.0 { g * 4.0 } else { g };
@@ -2174,6 +2181,13 @@ impl Pen for EguiPen {
             self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
         }
     }
+    fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
+        // egui ships no bold face: the text twice, a stroke's width apart
+        let d = (h * 0.06).max(0.7 / self.z.max(1e-3));
+        self.text(p, h, s, align, vertical, c, false);
+        let q = if vertical { [p[0], p[1] - d] } else { [p[0] + d, p[1]] };
+        self.text(q, h, s, align, vertical, c, false);
+    }
     fn screen(&self) -> bool {
         self.open_ends
     }
@@ -2290,6 +2304,7 @@ impl App {
                             self.log(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
                         }
                         seed::add_missing_macros(&mut l);
+                        seed::add_missing_frames(&mut l);
                         let added = seed::add_missing_components(&mut l);
                         if added > 0 {
                             self.log(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
@@ -2679,6 +2694,7 @@ mod tests {
             vertical: false,
             color: Some([10, 40, 120]),
             scope: FrameScope::SchematicOnly,
+            bold: false,
         });
         app.frame_ed.draft.texts.push(FrameText {
             x: 60.0,
@@ -2689,6 +2705,7 @@ mod tests {
             vertical: false,
             color: None,
             scope: FrameScope::CoverOnly,
+            bold: false,
         });
         app.frame_ed.draft.graphics.push(FrameGraphic::Rect {
             a: [38.0, 12.0],
@@ -3072,6 +3089,101 @@ mod tests {
         app.refresh();
         let s = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
         assert!(!crate::render::export_pdf_sheets(&app.project, &app.derived, &[s]).is_empty());
+    }
+    #[test]
+    fn g41_g42_cable_and_panel_dialogs_edit_the_project() {
+        use crate::model::{PinRef, ReportKind};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let run = |ctx: &eframe::egui::Context, app: &mut super::App| {
+            let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+                let c = ui.ctx().clone();
+                app.cables_window(&c);
+                app.panel_window(&c);
+                app.panel_tree(ui, true);
+                app.panel_tree(ui, false);
+            });
+            out.textures_delta.clear();
+        };
+        // cables: a new cable, two cores landed on device pins
+        let pins = crate::cables_ui::pin_choices(&app.project);
+        assert!(pins.len() > 4);
+        let id = crate::wiring::add_cable(&mut app.project, "4G1.5", "", "");
+        {
+            let c = app.project.cables.get_mut(&id).unwrap();
+            c.cores[0].from = Some(pins[0].0);
+            c.cores[0].to = Some(pins[1].0);
+        }
+        app.cables_dialog = Some(crate::cables_ui::CablesDialog { sel: Some(id), ..Default::default() });
+        run(&ctx, &mut app);
+        app.cables_dialog = Some(crate::cables_ui::CablesDialog { tab: 1, device: Some(pins[0].0.device), ..Default::default() });
+        run(&ctx, &mut app);
+        assert!(app.cables_dialog.is_some());
+        assert_eq!(crate::wiring::cores_at(&app.project, pins[0].0), vec![(id, 0)]);
+        assert!(crate::wiring::cable_table(&app.project).rows.iter().any(|r| r[5] == pins[0].1 && r[6] == pins[1].1));
+        let _ = PinRef { device: 0, pin: 0 };
+        // panel: rail devices of +CAB on a plate, auto-placed, routed
+        let rail_devs: Vec<u64> = app.project.devices.values().filter(|d| crate::wiring::mounting(&app.project, d) == "TS35").map(|d| d.id).collect();
+        for d in &rail_devs {
+            app.project.devices.get_mut(d).unwrap().loc = "CAB".into();
+        }
+        let k = crate::wiring::new_plate(&mut app.project, "CAB");
+        let (n, _) = crate::wiring::auto_place(&mut app.project, k);
+        assert!(n >= 2);
+        app.refresh();
+        app.panel_dialog = Some(crate::panel_ui::PanelDialog { plate: k, ..Default::default() });
+        run(&ctx, &mut app);
+        app.panel_dialog = Some(crate::panel_ui::PanelDialog { plate: k, tab: 1, ..Default::default() });
+        run(&ctx, &mut app);
+        assert!(app.panel_dialog.is_some());
+        assert!(crate::panel_ui::unplaced(&app.project, &app.project.plates[k]).iter().all(|d| crate::wiring::mounting(&app.project, &app.project.devices[d]) != "TS35"));
+        // both lists can go on sheets
+        app.insert_report_sheets(ReportKind::Cables);
+        app.insert_report_sheets(ReportKind::WireList);
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.cables, app.project.cables);
+        assert_eq!(back.plates, app.project.plates);
+    }
+    #[test]
+    fn daci_frames_are_built_in_with_bold_cover_texts_and_page_edge() {
+        use crate::model::{DocType, FrameGraphic, FrameScope, Paper};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let a3 = app.lib.frames.iter().find(|f| f.name == "DACI A3").cloned().expect("DACI A3 built in");
+        let a1 = app.lib.frames.iter().find(|f| f.name == "DACI A1").cloned().expect("DACI A1 built in");
+        app.project.library.frames.push(a1);
+        // a library linked before the frames existed gets them on load
+        let mut old = crate::seed::library();
+        old.frames.retain(|f| !f.name.starts_with("DACI"));
+        assert_eq!(crate::seed::add_missing_frames(&mut old), 2);
+        let bold: Vec<&str> = a3.texts.iter().filter(|t| t.bold).map(|t| t.text.as_str()).collect();
+        for t in ["{project}", "{attr:Drawing set}", "{revision}", "PROJECT", "REVISION HISTORY", "GENERAL NOTES"] {
+            assert!(bold.contains(&t), "{t} should be bold");
+        }
+        assert!(!a3.texts.iter().any(|t| t.bold && t.text == "DRAWING NO."));
+        // the page edge on the frame and on the cover
+        for scope in [FrameScope::SchematicOnly, FrameScope::CoverOnly] {
+            assert!(a3.graphics.iter().any(|g| matches!(g, FrameGraphic::Rect { a, b, scope: sc, .. } if *sc == scope && a[0] < 0.5 && a[1] < 0.5 && b[0] > 419.5 && b[1] > 296.5)));
+        }
+        app.project.frame = a3;
+        let s1 = app.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).unwrap().id;
+        let s2 = app.project.add_sheet("A1", "Key line diagram", DocType::Schematic);
+        if let Some(sh) = app.project.sheets.iter_mut().find(|s| s.id == s2) {
+            sh.frame_name = Some("DACI A1".into());
+            sh.paper = Some(Paper::A1);
+        }
+        let cover = app.project.sheets.iter().find(|s| s.doc_type == DocType::Cover).map(|s| s.id);
+        app.refresh();
+        let which: Vec<u64> = cover.into_iter().chain([s1, s2]).collect();
+        let pdf = crate::render::export_pdf_sheets(&app.project, &app.derived, &which);
+        assert!(cover.is_some());
+        let mut opts = crate::render::PdfOptions::default();
+        opts.compress = false;
+        let plain = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &which, opts)).to_string();
+        assert!(plain.contains("2 Tr"), "bold cover texts");
+        if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
+            let _ = std::fs::write(std::path::Path::new(&dir).join("daci.pdf"), &pdf);
+        }
     }
 }
 
