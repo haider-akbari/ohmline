@@ -29,7 +29,10 @@ fn parse_pairs(text: &str) -> Result<Vec<Pair<'_>>, String> {
         let Ok(code) = c_trim.parse::<i32>() else {
             return Err(format!("Invalid DXF group code: '{c_trim}'"));
         };
-        out.push(Pair { code, val: v_line.trim() });
+        out.push(Pair {
+            code,
+            val: v_line.trim(),
+        });
     }
     if out.is_empty() {
         return Err("Empty or binary DXF file (please save DXF as ASCII format)".into());
@@ -261,7 +264,11 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                 }
                 420 => {
                     let rgb = parse_i32(p.val) as u32;
-                    color = Some([((rgb >> 16) & 0xFF) as u8, ((rgb >> 8) & 0xFF) as u8, (rgb & 0xFF) as u8]);
+                    color = Some([
+                        ((rgb >> 16) & 0xFF) as u8,
+                        ((rgb >> 8) & 0xFF) as u8,
+                        (rgb & 0xFF) as u8,
+                    ]);
                 }
                 370 => {
                     // DXF lineweight in hundredths of mm (e.g. 25 -> 0.25 mm)
@@ -289,7 +296,14 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         _ => {}
                     }
                 }
-                out.push(RawEntity::Line { layer, color, style, width: lw_mm, a: [x1, y1], b: [x2, y2] });
+                out.push(RawEntity::Line {
+                    layer,
+                    color,
+                    style,
+                    width: lw_mm,
+                    a: [x1, y1],
+                    b: [x2, y2],
+                });
             }
             "LWPOLYLINE" => {
                 let mut pts: Vec<[f32; 2]> = Vec::new();
@@ -327,7 +341,16 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     }
                 }
                 if pts.len() >= 2 {
-                    out.push(RawEntity::Poly { layer, color, style, width: lw_mm, pts, bulges, closed, fill: None });
+                    out.push(RawEntity::Poly {
+                        layer,
+                        color,
+                        style,
+                        width: lw_mm,
+                        pts,
+                        bulges,
+                        closed,
+                        fill: None,
+                    });
                 }
             }
             "POLYLINE" => {
@@ -367,11 +390,21 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     }
                 }
                 if pts.len() >= 2 {
-                    out.push(RawEntity::Poly { layer, color, style, width: lw_mm, pts, bulges, closed, fill: None });
+                    out.push(RawEntity::Poly {
+                        layer,
+                        color,
+                        style,
+                        width: lw_mm,
+                        pts,
+                        bulges,
+                        closed,
+                        fill: None,
+                    });
                 }
             }
             "SOLID" | "TRACE" | "3DFACE" => {
-                let (mut p0, mut p1, mut p2, mut p3) = ([0.0; 2], [0.0; 2], [0.0; 2], None::<[f32; 2]>);
+                let (mut p0, mut p1, mut p2, mut p3) =
+                    ([0.0; 2], [0.0; 2], [0.0; 2], None::<[f32; 2]>);
                 let mut has3 = false;
                 for p in props {
                     match p.code {
@@ -406,7 +439,11 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     }
                 }
                 let n = pts.len();
-                let fill = if kind == "SOLID" { Some(color.unwrap_or([0, 0, 0])) } else { None };
+                let fill = if kind == "SOLID" {
+                    Some(color.unwrap_or([0, 0, 0]))
+                } else {
+                    None
+                };
                 out.push(RawEntity::Poly {
                     layer,
                     color,
@@ -429,7 +466,14 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     }
                 }
                 if r > 0.0 {
-                    out.push(RawEntity::Circle { layer, color, style, width: lw_mm, c: [cx, cy], r });
+                    out.push(RawEntity::Circle {
+                        layer,
+                        color,
+                        style,
+                        width: lw_mm,
+                        c: [cx, cy],
+                        r,
+                    });
                 }
             }
             "ARC" => {
@@ -445,7 +489,16 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     }
                 }
                 if r > 0.0 {
-                    out.push(RawEntity::Arc { layer, color, style, width: lw_mm, c: [cx, cy], r, start_deg: a0, end_deg: a1 });
+                    out.push(RawEntity::Arc {
+                        layer,
+                        color,
+                        style,
+                        width: lw_mm,
+                        c: [cx, cy],
+                        r,
+                        start_deg: a0,
+                        end_deg: a1,
+                    });
                 }
             }
             "ELLIPSE" => {
@@ -499,7 +552,11 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         _ => {}
                     }
                 }
-                let src = if fit_pts.len() >= 2 { fit_pts } else { smooth_chaikin(&ctrl_pts, 2) };
+                let src = if fit_pts.len() >= 2 {
+                    fit_pts
+                } else {
+                    smooth_chaikin(&ctrl_pts, 2)
+                };
                 if src.len() >= 2 {
                     let n = src.len();
                     out.push(RawEntity::Poly {
@@ -519,7 +576,8 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     // Attribute definitions inside blocks are templates; skip unless standalone
                     continue;
                 }
-                let (mut x, mut y, mut ax, mut ay, mut h, mut rot) = (0.0, 0.0, 0.0, 0.0, 2.5f32, 0.0f32);
+                let (mut x, mut y, mut ax, mut ay, mut h, mut rot) =
+                    (0.0, 0.0, 0.0, 0.0, 2.5f32, 0.0f32);
                 let mut has_align_pt = false;
                 let mut halign = 0i32;
                 let mut raw = String::new();
@@ -549,8 +607,20 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         2 => Align::Right,
                         _ => Align::Left,
                     };
-                    let pos = if halign != 0 && has_align_pt && (ax != 0.0 || ay != 0.0) { [ax, ay] } else { [x, y] };
-                    out.push(RawEntity::Text { layer, color, p: pos, h, rot_deg: rot, align, text });
+                    let pos = if halign != 0 && has_align_pt && (ax != 0.0 || ay != 0.0) {
+                        [ax, ay]
+                    } else {
+                        [x, y]
+                    };
+                    out.push(RawEntity::Text {
+                        layer,
+                        color,
+                        p: pos,
+                        h,
+                        rot_deg: rot,
+                        align,
+                        text,
+                    });
                 }
             }
             "MTEXT" => {
@@ -575,7 +645,15 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         3 | 6 | 9 => Align::Right,
                         _ => Align::Left,
                     };
-                    out.push(RawEntity::Text { layer, color, p: [x, y], h, rot_deg: rot, align, text });
+                    out.push(RawEntity::Text {
+                        layer,
+                        color,
+                        p: [x, y],
+                        h,
+                        rot_deg: rot,
+                        align,
+                        text,
+                    });
                 }
             }
             "INSERT" => {
@@ -593,7 +671,15 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     }
                 }
                 if !block.is_empty() {
-                    out.push(RawEntity::Insert { layer, color, block, p: [x, y], sx, sy, rot_deg: rot });
+                    out.push(RawEntity::Insert {
+                        layer,
+                        color,
+                        block,
+                        p: [x, y],
+                        sx,
+                        sy,
+                        rot_deg: rot,
+                    });
                 }
             }
             _ => {}
@@ -611,8 +697,14 @@ fn smooth_chaikin(pts: &[[f32; 2]], iters: usize) -> Vec<[f32; 2]> {
         let mut next = Vec::with_capacity(cur.len() * 2);
         next.push(cur[0]);
         for w in cur.windows(2) {
-            next.push([0.75 * w[0][0] + 0.25 * w[1][0], 0.75 * w[0][1] + 0.25 * w[1][1]]);
-            next.push([0.25 * w[0][0] + 0.75 * w[1][0], 0.25 * w[0][1] + 0.75 * w[1][1]]);
+            next.push([
+                0.75 * w[0][0] + 0.25 * w[1][0],
+                0.75 * w[0][1] + 0.25 * w[1][1],
+            ]);
+            next.push([
+                0.25 * w[0][0] + 0.75 * w[1][0],
+                0.25 * w[0][1] + 0.75 * w[1][1],
+            ]);
         }
         next.push(*cur.last().unwrap());
         cur = next;
@@ -652,7 +744,8 @@ fn expand_bulges(pts: &[[f32; 2]], bulges: &[f32], closed: bool) -> Vec<[f32; 2]
                 let cx = mid[0] + nx * dist;
                 let cy = mid[1] + ny * dist;
                 let a0 = (a[1] - cy).atan2(a[0] - cx);
-                let steps = ((theta.abs() / (std::f32::consts::PI / 12.0)).ceil() as usize).clamp(3, 32);
+                let steps =
+                    ((theta.abs() / (std::f32::consts::PI / 12.0)).ceil() as usize).clamp(3, 32);
                 for s in 1..steps {
                     let ang = a0 + theta * (s as f32 / steps as f32);
                     out.push([cx + radius * ang.cos(), cy + radius * ang.sin()]);
@@ -684,7 +777,13 @@ fn arc_points_yup(c: [f32; 2], r: f32, start_deg: f32, end_deg: f32) -> Vec<[f32
         .collect()
 }
 
-fn ellipse_points_yup(c: [f32; 2], major: [f32; 2], ratio: f32, p0: f32, p1: f32) -> (Vec<[f32; 2]>, bool) {
+fn ellipse_points_yup(
+    c: [f32; 2],
+    major: [f32; 2],
+    ratio: f32,
+    p0: f32,
+    p1: f32,
+) -> (Vec<[f32; 2]>, bool) {
     let a0 = p0;
     let mut a1 = p1;
     while a1 <= a0 {
@@ -699,7 +798,10 @@ fn ellipse_points_yup(c: [f32; 2], major: [f32; 2], ratio: f32, p0: f32, p1: f32
         .map(|s| {
             let t = a0 + span * (s as f32 / steps as f32);
             let (ct, st) = (t.cos(), t.sin());
-            [c[0] + major[0] * ct + minor[0] * st, c[1] + major[1] * ct + minor[1] * st]
+            [
+                c[0] + major[0] * ct + minor[0] * st,
+                c[1] + major[1] * ct + minor[1] * st,
+            ]
         })
         .collect();
     (pts, full)
@@ -716,7 +818,13 @@ struct Xform {
 
 impl Default for Xform {
     fn default() -> Self {
-        Self { base: [0.0, 0.0], pos: [0.0, 0.0], sx: 1.0, sy: 1.0, rot_rad: 0.0 }
+        Self {
+            base: [0.0, 0.0],
+            pos: [0.0, 0.0],
+            sx: 1.0,
+            sy: 1.0,
+            rot_rad: 0.0,
+        }
     }
 }
 
@@ -725,7 +833,10 @@ impl Xform {
         let lx = (p[0] - self.base[0]) * self.sx;
         let ly = (p[1] - self.base[1]) * self.sy;
         let (cr, sr) = (self.rot_rad.cos(), self.rot_rad.sin());
-        [self.pos[0] + lx * cr - ly * sr, self.pos[1] + lx * sr + ly * cr]
+        [
+            self.pos[0] + lx * cr - ly * sr,
+            self.pos[1] + lx * sr + ly * cr,
+        ]
     }
     fn compose(&self, child: Xform) -> Xform {
         // Applying `child` then `self`
@@ -746,14 +857,26 @@ impl Xform {
 /// Flattened DXF geometry in DXF Y-up units before flipping Y and normalizing into `DxfGroup`.
 struct FlatDxf {
     lines: Vec<([f32; 2], [f32; 2], f32, LineStyle, Option<[u8; 3]>)>,
-    polys: Vec<(Vec<[f32; 2]>, bool, f32, LineStyle, Option<[u8; 3]>, Option<[u8; 3]>)>,
+    polys: Vec<(
+        Vec<[f32; 2]>,
+        bool,
+        f32,
+        LineStyle,
+        Option<[u8; 3]>,
+        Option<[u8; 3]>,
+    )>,
     circles: Vec<([f32; 2], f32, f32, LineStyle, Option<[u8; 3]>)>,
     texts: Vec<([f32; 2], f32, f32, Align, Option<[u8; 3]>, String)>,
 }
 
 impl FlatDxf {
     fn new() -> Self {
-        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new() }
+        Self {
+            lines: Vec::new(),
+            polys: Vec::new(),
+            circles: Vec::new(),
+            texts: Vec::new(),
+        }
     }
 
     fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
@@ -805,13 +928,22 @@ fn flatten_entities(
         return;
     }
     for e in ents {
-        let resolve = |ent_layer: &str, ent_col: Option<[u8; 3]>, ent_style: LineStyle| -> Option<(Option<[u8; 3]>, LineStyle)> {
-            let eff_layer = if ent_layer == "0" { inh_layer.unwrap_or("0") } else { ent_layer };
+        let resolve = |ent_layer: &str,
+                       ent_col: Option<[u8; 3]>,
+                       ent_style: LineStyle|
+         -> Option<(Option<[u8; 3]>, LineStyle)> {
+            let eff_layer = if ent_layer == "0" {
+                inh_layer.unwrap_or("0")
+            } else {
+                ent_layer
+            };
             let linfo = layers.get(&eff_layer.to_ascii_uppercase());
             if linfo.map(|l| l.off).unwrap_or(false) {
                 return None;
             }
-            let col = ent_col.or(inh_color).or_else(|| linfo.and_then(|l| l.color));
+            let col = ent_col
+                .or(inh_color)
+                .or_else(|| linfo.and_then(|l| l.color));
             let st = if ent_style != LineStyle::Solid {
                 ent_style
             } else {
@@ -821,21 +953,52 @@ fn flatten_entities(
         };
 
         match e {
-            RawEntity::Line { layer, color, style, width, a, b } => {
-                let Some((col, st)) = resolve(layer, *color, *style) else { continue };
-                out.lines.push((xf.apply(*a), xf.apply(*b), *width, st, col));
+            RawEntity::Line {
+                layer,
+                color,
+                style,
+                width,
+                a,
+                b,
+            } => {
+                let Some((col, st)) = resolve(layer, *color, *style) else {
+                    continue;
+                };
+                out.lines
+                    .push((xf.apply(*a), xf.apply(*b), *width, st, col));
             }
-            RawEntity::Poly { layer, color, style, width, pts, bulges, closed, fill } => {
-                let Some((col, st)) = resolve(layer, *color, *style) else { continue };
+            RawEntity::Poly {
+                layer,
+                color,
+                style,
+                width,
+                pts,
+                bulges,
+                closed,
+                fill,
+            } => {
+                let Some((col, st)) = resolve(layer, *color, *style) else {
+                    continue;
+                };
                 let dense = expand_bulges(pts, bulges, *closed);
                 let xpts: Vec<[f32; 2]> = dense.into_iter().map(|p| xf.apply(p)).collect();
                 let xfill = fill.map(|f| col.unwrap_or(f));
                 out.polys.push((xpts, *closed, *width, st, col, xfill));
             }
-            RawEntity::Circle { layer, color, style, width, c, r } => {
-                let Some((col, st)) = resolve(layer, *color, *style) else { continue };
+            RawEntity::Circle {
+                layer,
+                color,
+                style,
+                width,
+                c,
+                r,
+            } => {
+                let Some((col, st)) = resolve(layer, *color, *style) else {
+                    continue;
+                };
                 if (xf.sx.abs() - xf.sy.abs()).abs() < 1e-3 && st == LineStyle::Solid {
-                    out.circles.push((xf.apply(*c), *r * xf.sx.abs(), *width, st, col));
+                    out.circles
+                        .push((xf.apply(*c), *r * xf.sx.abs(), *width, st, col));
                 } else {
                     let pts: Vec<[f32; 2]> = arc_points_yup(*c, *r, 0.0, 360.0)
                         .into_iter()
@@ -844,29 +1007,72 @@ fn flatten_entities(
                     out.polys.push((pts, true, *width, st, col, None));
                 }
             }
-            RawEntity::Arc { layer, color, style, width, c, r, start_deg, end_deg } => {
-                let Some((col, st)) = resolve(layer, *color, *style) else { continue };
+            RawEntity::Arc {
+                layer,
+                color,
+                style,
+                width,
+                c,
+                r,
+                start_deg,
+                end_deg,
+            } => {
+                let Some((col, st)) = resolve(layer, *color, *style) else {
+                    continue;
+                };
                 let pts: Vec<[f32; 2]> = arc_points_yup(*c, *r, *start_deg, *end_deg)
                     .into_iter()
                     .map(|p| xf.apply(p))
                     .collect();
                 out.polys.push((pts, false, *width, st, col, None));
             }
-            RawEntity::Ellipse { layer, color, style, width, c, major, ratio, start_param, end_param } => {
-                let Some((col, st)) = resolve(layer, *color, *style) else { continue };
+            RawEntity::Ellipse {
+                layer,
+                color,
+                style,
+                width,
+                c,
+                major,
+                ratio,
+                start_param,
+                end_param,
+            } => {
+                let Some((col, st)) = resolve(layer, *color, *style) else {
+                    continue;
+                };
                 let (pts, full) = ellipse_points_yup(*c, *major, *ratio, *start_param, *end_param);
                 let xpts: Vec<[f32; 2]> = pts.into_iter().map(|p| xf.apply(p)).collect();
                 out.polys.push((xpts, full, *width, st, col, None));
             }
-            RawEntity::Text { layer, color, p, h, rot_deg, align, text } => {
-                let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
+            RawEntity::Text {
+                layer,
+                color,
+                p,
+                h,
+                rot_deg,
+                align,
+                text,
+            } => {
+                let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else {
+                    continue;
+                };
                 let xp = xf.apply(*p);
                 let xh = (*h * xf.uniform_scale()).max(0.6);
                 let xrot = *rot_deg + xf.rot_rad.to_degrees();
                 out.texts.push((xp, xh, xrot, *align, col, text.clone()));
             }
-            RawEntity::Insert { layer, color, block, p, sx, sy, rot_deg } => {
-                let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
+            RawEntity::Insert {
+                layer,
+                color,
+                block,
+                p,
+                sx,
+                sy,
+                rot_deg,
+            } => {
+                let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else {
+                    continue;
+                };
                 if let Some(bdef) = blocks.get(&block.to_ascii_uppercase()) {
                     let child = Xform {
                         base: bdef.base,
@@ -875,8 +1081,21 @@ fn flatten_entities(
                         sy: if sy.abs() < 1e-6 { 1.0 } else { *sy },
                         rot_rad: rot_deg.to_radians(),
                     };
-                    let next_layer = if layer == "0" { inh_layer } else { Some(layer.as_str()) };
-                    flatten_entities(&bdef.entities, blocks, layers, xf.compose(child), col, next_layer, depth + 1, out);
+                    let next_layer = if layer == "0" {
+                        inh_layer
+                    } else {
+                        Some(layer.as_str())
+                    };
+                    flatten_entities(
+                        &bdef.entities,
+                        blocks,
+                        layers,
+                        xf.compose(child),
+                        col,
+                        next_layer,
+                        depth + 1,
+                        out,
+                    );
                 }
             }
         }
@@ -906,7 +1125,9 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
                 String::new()
             };
             let sec_start = i;
-            while i < pairs.len() && !(pairs[i].code == 0 && pairs[i].val.eq_ignore_ascii_case("ENDSEC")) {
+            while i < pairs.len()
+                && !(pairs[i].code == 0 && pairs[i].val.eq_ignore_ascii_case("ENDSEC"))
+            {
                 i += 1;
             }
             let sec_pairs = &pairs[sec_start..i];
@@ -914,7 +1135,9 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
                 "HEADER" => {
                     let mut j = 0;
                     while j < sec_pairs.len() {
-                        if sec_pairs[j].code == 9 && sec_pairs[j].val.eq_ignore_ascii_case("$INSUNITS") {
+                        if sec_pairs[j].code == 9
+                            && sec_pairs[j].val.eq_ignore_ascii_case("$INSUNITS")
+                        {
                             if j + 1 < sec_pairs.len() && sec_pairs[j + 1].code == 70 {
                                 insunits = parse_i32(sec_pairs[j + 1].val);
                             }
@@ -925,7 +1148,8 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
                 "TABLES" => {
                     let mut j = 0;
                     while j < sec_pairs.len() {
-                        if sec_pairs[j].code == 0 && sec_pairs[j].val.eq_ignore_ascii_case("LAYER") {
+                        if sec_pairs[j].code == 0 && sec_pairs[j].val.eq_ignore_ascii_case("LAYER")
+                        {
                             j += 1;
                             let mut lname = String::new();
                             let mut info = LayerInfo::default();
@@ -968,7 +1192,8 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
                 "BLOCKS" => {
                     let mut j = 0;
                     while j < sec_pairs.len() {
-                        if sec_pairs[j].code == 0 && sec_pairs[j].val.eq_ignore_ascii_case("BLOCK") {
+                        if sec_pairs[j].code == 0 && sec_pairs[j].val.eq_ignore_ascii_case("BLOCK")
+                        {
                             j += 1;
                             let mut bname = String::new();
                             let mut base = [0.0f32, 0.0f32];
@@ -983,13 +1208,23 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
                             }
                             let ent_start = j;
                             while j < sec_pairs.len()
-                                && !(sec_pairs[j].code == 0 && sec_pairs[j].val.eq_ignore_ascii_case("ENDBLK"))
+                                && !(sec_pairs[j].code == 0
+                                    && sec_pairs[j].val.eq_ignore_ascii_case("ENDBLK"))
                             {
                                 j += 1;
                             }
-                            if !bname.is_empty() && !bname.starts_with("*MODEL_SPACE") && !bname.starts_with("*PAPER_SPACE") {
+                            if !bname.is_empty()
+                                && !bname.starts_with("*MODEL_SPACE")
+                                && !bname.starts_with("*PAPER_SPACE")
+                            {
                                 let ents = parse_entity_list(&sec_pairs[ent_start..j]);
-                                blocks.insert(bname, BlockDef { base, entities: ents });
+                                blocks.insert(
+                                    bname,
+                                    BlockDef {
+                                        base,
+                                        entities: ents,
+                                    },
+                                );
                             }
                         } else {
                             j += 1;
@@ -1014,7 +1249,16 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
     }
 
     let mut flat = FlatDxf::new();
-    flatten_entities(&entities, &blocks, &layers, Xform::default(), None, None, 0, &mut flat);
+    flatten_entities(
+        &entities,
+        &blocks,
+        &layers,
+        Xform::default(),
+        None,
+        None,
+        0,
+        &mut flat,
+    );
 
     let Some((lo, hi)) = flat.bounds() else {
         return Err("DXF contains no supported 2D geometry or text entities".into());
@@ -1072,7 +1316,11 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
         let norm_rot = rot_deg.rem_euclid(360.0);
         let vertical = (norm_rot - 90.0).abs() < 35.0 || (norm_rot - 270.0).abs() < 35.0;
         // DXF baseline is bottom of text; Ohmline `Pen::text` centers vertically, so nudge up by ~0.35*h
-        let adj_p = if vertical { [mp[0] - h * k * 0.35, mp[1]] } else { [mp[0], mp[1] - h * k * 0.35] };
+        let adj_p = if vertical {
+            [mp[0] - h * k * 0.35, mp[1]]
+        } else {
+            [mp[0], mp[1] - h * k * 0.35]
+        };
         texts.push(FrameText {
             x: adj_p[0],
             y: adj_p[1],

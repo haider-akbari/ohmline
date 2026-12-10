@@ -34,12 +34,35 @@ pub enum TextType {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Graphic {
-    Line { a: [f32; 2], b: [f32; 2] },
-    Dashed { a: [f32; 2], b: [f32; 2] },
-    Rect { a: [f32; 2], b: [f32; 2], fill: bool },
-    Circle { c: [f32; 2], r: f32, fill: bool },
-    Poly { pts: Vec<[f32; 2]>, closed: bool, fill: bool },
-    Label { p: [f32; 2], h: f32, text: String, align: Align },
+    Line {
+        a: [f32; 2],
+        b: [f32; 2],
+    },
+    Dashed {
+        a: [f32; 2],
+        b: [f32; 2],
+    },
+    Rect {
+        a: [f32; 2],
+        b: [f32; 2],
+        fill: bool,
+    },
+    Circle {
+        c: [f32; 2],
+        r: f32,
+        fill: bool,
+    },
+    Poly {
+        pts: Vec<[f32; 2]>,
+        closed: bool,
+        fill: bool,
+    },
+    Label {
+        p: [f32; 2],
+        h: f32,
+        text: String,
+        align: Align,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -53,7 +76,13 @@ pub enum PinDir {
 }
 
 impl PinDir {
-    pub const ALL: [PinDir; 5] = [PinDir::Any, PinDir::Up, PinDir::Down, PinDir::Left, PinDir::Right];
+    pub const ALL: [PinDir; 5] = [
+        PinDir::Any,
+        PinDir::Up,
+        PinDir::Down,
+        PinDir::Left,
+        PinDir::Right,
+    ];
     pub fn is_any(&self) -> bool {
         *self == PinDir::Any
     }
@@ -120,7 +149,10 @@ impl SymbolDef {
     /// Bounding box of graphics and nodes (symbol units), or explicit `bounds` if set.
     pub fn bbox(&self) -> ([f32; 2], [f32; 2]) {
         if let Some((lo, hi)) = self.bounds {
-            return ([lo[0].min(hi[0]), lo[1].min(hi[1])], [lo[0].max(hi[0]), lo[1].max(hi[1])]);
+            return (
+                [lo[0].min(hi[0]), lo[1].min(hi[1])],
+                [lo[0].max(hi[0]), lo[1].max(hi[1])],
+            );
         }
         let mut lo = [f32::MAX, f32::MAX];
         let mut hi = [f32::MIN, f32::MIN];
@@ -229,7 +261,11 @@ impl EmbeddedImage {
             use std::fmt::Write;
             let _ = write!(&mut s, "{b:02x}");
         }
-        Some(Self { width, height, rgba_hex: s })
+        Some(Self {
+            width,
+            height,
+            rgba_hex: s,
+        })
     }
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
         let expected = (self.width as usize) * (self.height as usize) * 4;
@@ -273,16 +309,26 @@ impl ComponentDef {
     }
     /// Master gate of a given slave gate (first master that lists it).
     pub fn master_of(&self, slave: u32) -> Option<u32> {
-        self.gates.iter().find(|g| g.slaves.contains(&slave)).map(|g| g.no)
+        self.gates
+            .iter()
+            .find(|g| g.slaves.contains(&slave))
+            .map(|g| g.no)
     }
     pub fn is_master(&self, gate: u32) -> bool {
-        self.gate(gate).map(|g| !g.slaves.is_empty()).unwrap_or(false)
+        self.gate(gate)
+            .map(|g| !g.slaves.is_empty())
+            .unwrap_or(false)
     }
     /// Pins drawn on no symbol (the reference's ".NOCONN." gate).
     pub fn undrawn_pins(&self) -> Vec<&PinDef> {
         self.pins
             .iter()
-            .filter(|p| !self.gates.iter().any(|g| g.map.iter().any(|(_, pin)| *pin == p.no)))
+            .filter(|p| {
+                !self
+                    .gates
+                    .iter()
+                    .any(|g| g.map.iter().any(|(_, pin)| *pin == p.no))
+            })
             .collect()
     }
 }
@@ -294,14 +340,60 @@ pub struct Library {
     /// Named plot-frame templates stored in the library (`Format ▸ Plot Frame...`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<FrameDef>,
+    /// Reusable wired subcircuits (G37): symbols with their connections, inserted as a group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<MacroDef>,
+}
+
+/// One symbol of a macro: a gate of a macro-local device `dev` (symbols with the same `dev`
+/// become one device), placed at an offset from the macro origin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MacroItem {
+    pub dev: u32,
+    pub comp: String,
+    pub version: u32,
+    pub gate_no: u32,
+    pub dx: f32,
+    pub dy: f32,
+    #[serde(default)]
+    pub rot: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub function: String,
+}
+
+/// One wire segment of a macro, relative to the macro origin. Ends that land on an existing
+/// line when inserted join it (open points resolve).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MacroWire {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroDef {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub items: Vec<MacroItem>,
+    #[serde(default)]
+    pub wires: Vec<MacroWire>,
 }
 
 impl Library {
     pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
-        self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)
+        self.symbols
+            .iter()
+            .filter(|s| s.name == name)
+            .max_by_key(|s| s.version)
     }
     pub fn component(&self, name: &str, version: u32) -> Option<&ComponentDef> {
-        self.components.iter().find(|c| c.name == name && c.version == version)
+        self.components
+            .iter()
+            .find(|c| c.name == name && c.version == version)
     }
     pub fn current_component(&self, name: &str) -> Option<&ComponentDef> {
         self.components
@@ -310,7 +402,9 @@ impl Library {
             .max_by_key(|c| c.version)
     }
     pub fn current_components(&self) -> impl Iterator<Item = &ComponentDef> {
-        self.components.iter().filter(|c| c.status == VersionStatus::Current)
+        self.components
+            .iter()
+            .filter(|c| c.status == VersionStatus::Current)
     }
     /// Store a component as a new version, marking older versions as Old.
     pub fn save_component_version(&mut self, mut c: ComponentDef) -> u32 {
@@ -343,12 +437,24 @@ impl Library {
             v
         }
     }
+    pub fn macro_def(&self, name: &str) -> Option<&MacroDef> {
+        self.macros.iter().find(|m| m.name == name)
+    }
+    /// Store or replace a macro by name (G37).
+    pub fn save_macro(&mut self, m: MacroDef) {
+        if let Some(x) = self.macros.iter_mut().find(|x| x.name == m.name) {
+            *x = m;
+        } else {
+            self.macros.push(m);
+        }
+    }
     /// Find a named plot frame in the library (case-insensitive fallback).
     pub fn frame(&self, name: &str) -> Option<&FrameDef> {
-        self.frames
-            .iter()
-            .find(|f| f.name == name)
-            .or_else(|| self.frames.iter().find(|f| f.name.eq_ignore_ascii_case(name)))
+        self.frames.iter().find(|f| f.name == name).or_else(|| {
+            self.frames
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(name))
+        })
     }
     /// Ensure built-in starter frames (`"Classic"` and `"Utility"`) are present when opening older `.ohmlib` files.
     pub fn ensure_builtin_frames(&mut self) {
@@ -375,7 +481,9 @@ impl Library {
         let root = base.trim();
         let root = if root.is_empty() { "Frame" } else { root };
         let taken = |cand: &str| {
-            self.frames.iter().any(|f| f.name.eq_ignore_ascii_case(cand))
+            self.frames
+                .iter()
+                .any(|f| f.name.eq_ignore_ascii_case(cand))
                 || extra_names.iter().any(|n| n.eq_ignore_ascii_case(cand))
         };
         let first = format!("{root} (Copy)");
@@ -503,12 +611,18 @@ pub enum ProjectTemplate {
 }
 
 impl ProjectTemplate {
-    pub const ALL: [ProjectTemplate; 3] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet];
+    pub const ALL: [ProjectTemplate; 3] = [
+        ProjectTemplate::ReferenceA3,
+        ProjectTemplate::IecA3,
+        ProjectTemplate::UtilitySet,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
             ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
-            ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
+            ProjectTemplate::UtilitySet => {
+                "Utility A3 set – cover, contents, circuit, BOM, terminals"
+            }
         }
     }
 }
@@ -588,7 +702,14 @@ pub enum ReportKind {
 }
 
 impl ReportKind {
-    pub const ALL: [ReportKind; 6] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes];
+    pub const ALL: [ReportKind; 6] = [
+        ReportKind::Contents,
+        ReportKind::Bom,
+        ReportKind::Devices,
+        ReportKind::Terminals,
+        ReportKind::Connections,
+        ReportKind::Changes,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             ReportKind::Contents => "Table Of Contents",
@@ -673,7 +794,12 @@ pub enum LineStyle {
 }
 
 impl LineStyle {
-    pub const ALL: [LineStyle; 4] = [LineStyle::DashDot, LineStyle::Dashed, LineStyle::Dotted, LineStyle::Solid];
+    pub const ALL: [LineStyle; 4] = [
+        LineStyle::DashDot,
+        LineStyle::Dashed,
+        LineStyle::Dotted,
+        LineStyle::Solid,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             LineStyle::DashDot => "Dash-dot",
@@ -772,7 +898,11 @@ pub enum FrameScope {
 }
 
 impl FrameScope {
-    pub const ALL: [FrameScope; 3] = [FrameScope::All, FrameScope::SchematicOnly, FrameScope::CoverOnly];
+    pub const ALL: [FrameScope; 3] = [
+        FrameScope::All,
+        FrameScope::SchematicOnly,
+        FrameScope::CoverOnly,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             FrameScope::All => "All sheets",
@@ -921,9 +1051,10 @@ impl FrameGraphic {
     }
     pub fn bounds(&self) -> ([f32; 2], [f32; 2]) {
         match self {
-            FrameGraphic::Line { a, b, .. } | FrameGraphic::Rect { a, b, .. } => {
-                ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])])
-            }
+            FrameGraphic::Line { a, b, .. } | FrameGraphic::Rect { a, b, .. } => (
+                [a[0].min(b[0]), a[1].min(b[1])],
+                [a[0].max(b[0]), a[1].max(b[1])],
+            ),
             FrameGraphic::Circle { c, r, .. } => ([c[0] - r, c[1] - r], [c[0] + r, c[1] + r]),
             FrameGraphic::Poly { pts, .. } => {
                 let mut lo = [f32::INFINITY, f32::INFINITY];
@@ -934,7 +1065,11 @@ impl FrameGraphic {
                     hi[0] = hi[0].max(p[0]);
                     hi[1] = hi[1].max(p[1]);
                 }
-                if lo[0].is_finite() { (lo, hi) } else { ([0.0, 0.0], [0.0, 0.0]) }
+                if lo[0].is_finite() {
+                    (lo, hi)
+                } else {
+                    ([0.0, 0.0], [0.0, 0.0])
+                }
             }
         }
     }
@@ -1074,14 +1209,49 @@ impl Default for FrameDef {
     }
 }
 
-fn cell(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, size: f32, center: bool) -> FrameCell {
-    FrameCell { x, y, w, h, label: label.into(), value: value.into(), size, center, fill: None, ink: None }
+fn cell(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    value: &str,
+    size: f32,
+    center: bool,
+) -> FrameCell {
+    FrameCell {
+        x,
+        y,
+        w,
+        h,
+        label: label.into(),
+        value: value.into(),
+        size,
+        center,
+        fill: None,
+        ink: None,
+    }
 }
 
 /// A coloured cell (U14 cover sheet).
 #[allow(clippy::too_many_arguments)]
-fn ccell(x: f32, y: f32, w: f32, h: f32, label: &str, value: &str, size: f32, center: bool, fill: Option<[u8; 3]>, ink: Option<[u8; 3]>) -> FrameCell {
-    FrameCell { fill, ink, ..cell(x, y, w, h, label, value, size, center) }
+fn ccell(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    label: &str,
+    value: &str,
+    size: f32,
+    center: bool,
+    fill: Option<[u8; 3]>,
+    ink: Option<[u8; 3]>,
+) -> FrameCell {
+    FrameCell {
+        fill,
+        ink,
+        ..cell(x, y, w, h, label, value, size, center)
+    }
 }
 
 impl FrameDef {
@@ -1104,22 +1274,58 @@ impl FrameDef {
         for i in 0..4 {
             let w = xs[i + 1] - xs[i];
             for row in 0..3 {
-                v.push(c(xs[i], 4.0 * row as f32, w, 4.0, "", &format!("{{rev{}.{}}}", 3 - row, fields[i]), 1.5, false));
+                v.push(c(
+                    xs[i],
+                    4.0 * row as f32,
+                    w,
+                    4.0,
+                    "",
+                    &format!("{{rev{}.{}}}", 3 - row, fields[i]),
+                    1.5,
+                    false,
+                ));
             }
             v.push(c(xs[i], 12.0, w, 4.0, "", labels[i], 1.3, false));
         }
         // subject with origin / replaced-for underneath
-        v.push(c(72.2, 0.0, 96.1, 12.0, "Subject:", "{attr:Sheet subject}", 2.0, false));
+        v.push(c(
+            72.2,
+            0.0,
+            96.1,
+            12.0,
+            "Subject:",
+            "{attr:Sheet subject}",
+            2.0,
+            false,
+        ));
         v.push(c(72.2, 12.0, 56.0, 4.0, "", "Origin", 1.3, false));
         v.push(c(128.2, 12.0, 40.1, 4.0, "", "Repl. f.", 1.3, false));
         // company box (a neutral name instead of a logo) with replaced-by underneath
         v.push(c(168.3, 0.0, 43.5, 12.0, "", "{attr:Company}", 3.0, true));
         v.push(c(168.3, 12.0, 43.5, 4.0, "", "Repl. by", 1.3, false));
         // sheet title
-        v.push(c(211.8, 0.0, 80.3, 16.0, "Title:", "{doctype}\n{subtitle}", 2.2, true));
+        v.push(c(
+            211.8,
+            0.0,
+            80.3,
+            16.0,
+            "Title:",
+            "{doctype}\n{subtitle}",
+            2.2,
+            true,
+        ));
         // order and drawing number
         v.push(c(292.1, 0.0, 71.2, 6.0, "Order Nr:", "{order}", 2.0, false));
-        v.push(c(292.1, 6.0, 101.7, 10.0, "Drawing Nr:", "{attr:Drawing number}", 3.4, true));
+        v.push(c(
+            292.1,
+            6.0,
+            101.7,
+            10.0,
+            "Drawing Nr:",
+            "{attr:Drawing number}",
+            3.4,
+            true,
+        ));
         // structure of the sheet
         v.push(c(363.3, 0.0, 47.1, 3.0, "", "={hla}", 1.5, false));
         v.push(c(363.3, 3.0, 47.1, 3.0, "", "+{loc}", 1.5, false));
@@ -1135,36 +1341,142 @@ impl FrameDef {
         let c = cell;
         let mut v = vec![];
         let (x0, x1) = (296.8, 415.2);
-        v.push(c(x0, 4.8, x1 - x0, 32.5, "PROJECT REF:", "{attr:Project ref}", 3.6, false));
+        v.push(c(
+            x0,
+            4.8,
+            x1 - x0,
+            32.5,
+            "PROJECT REF:",
+            "{attr:Project ref}",
+            3.6,
+            false,
+        ));
         v.push(c(386.8, 10.0, 22.8, 21.1, "", "QR\nCODE", 2.4, true));
-        v.push(c(x0, 37.3, x1 - x0, 57.9, "PROJECT NAME:", "{project}", 4.0, false));
-        v.push(c(x0, 95.2, x1 - x0, 40.1, "CONSULTANT :", "{attr:Consultant}", 3.6, false));
-        v.push(c(x0, 135.3, x1 - x0, 39.7, "CLIENT :", "{attr:Client}", 3.6, false));
-        v.push(c(x0, 175.0, x1 - x0, 78.0, "SUBJECT :", "{attr:Subject}", 3.6, false));
+        v.push(c(
+            x0,
+            37.3,
+            x1 - x0,
+            57.9,
+            "PROJECT NAME:",
+            "{project}",
+            4.0,
+            false,
+        ));
+        v.push(c(
+            x0,
+            95.2,
+            x1 - x0,
+            40.1,
+            "CONSULTANT :",
+            "{attr:Consultant}",
+            3.6,
+            false,
+        ));
+        v.push(c(
+            x0,
+            135.3,
+            x1 - x0,
+            39.7,
+            "CLIENT :",
+            "{attr:Client}",
+            3.6,
+            false,
+        ));
+        v.push(c(
+            x0,
+            175.0,
+            x1 - x0,
+            78.0,
+            "SUBJECT :",
+            "{attr:Subject}",
+            3.6,
+            false,
+        ));
         v.push(c(x0, 253.0, 67.2, 11.4, "", "{doctype}", 4.0, false));
         v.push(c(364.0, 253.0, x1 - 364.0, 11.4, "", "", 2.0, false));
         v.push(c(x0, 264.4, 81.3, 8.6, "", "DRAWING NUMBER", 2.0, true));
         v.push(c(378.1, 264.4, 17.9, 8.6, "", "SHEET", 2.0, true));
         v.push(c(396.0, 264.4, x1 - 396.0, 8.6, "", "SH", 2.0, true));
         v.push(c(x0, 273.0, 81.3, 8.6, "Order Nr:", "{order}", 2.4, false));
-        v.push(c(x0, 281.6, 81.3, 10.6, "Drawing Nr:", "{attr:Drawing number}", 3.2, true));
+        v.push(c(
+            x0,
+            281.6,
+            81.3,
+            10.6,
+            "Drawing Nr:",
+            "{attr:Drawing number}",
+            3.2,
+            true,
+        ));
         v.push(c(378.1, 273.0, 17.9, 19.2, "", "{page}", 4.0, true));
         v.push(c(396.0, 273.0, x1 - 396.0, 19.2, "", "{pages}", 4.0, true));
         // middle block: scale and projection, company box, client box, company address
-        v.push(c(208.1, 163.8, 42.7, 11.2, "", "SCALE:   {attr:Scale}", 3.2, true));
-        v.push(c(250.8, 163.8, 46.0, 11.2, "", "{symbol:projection}", 2.0, true));
+        v.push(c(
+            208.1,
+            163.8,
+            42.7,
+            11.2,
+            "",
+            "SCALE:   {attr:Scale}",
+            3.2,
+            true,
+        ));
+        v.push(c(
+            250.8,
+            163.8,
+            46.0,
+            11.2,
+            "",
+            "{symbol:projection}",
+            2.0,
+            true,
+        ));
         v.push(c(208.1, 175.0, 88.7, 36.2, "", "{attr:Company}", 6.0, true));
-        v.push(c(208.1, 211.2, 88.7, 41.8, "", "{attr:Client short}", 6.0, true));
-        v.push(c(208.1, 253.0, 88.7, 39.2, "", "{attr:Company address}", 2.8, true));
+        v.push(c(
+            208.1,
+            211.2,
+            88.7,
+            41.8,
+            "",
+            "{attr:Client short}",
+            6.0,
+            true,
+        ));
+        v.push(c(
+            208.1,
+            253.0,
+            88.7,
+            39.2,
+            "",
+            "{attr:Company address}",
+            2.8,
+            true,
+        ));
         // revision table: 12 release rows (newest lowest) above the column labels
         let xs = [20.5, 33.4, 61.1, 118.5, 148.4, 178.5, 208.1];
-        let labels = ["INDEX", "DATE", "DESCRIPTION", "DRAWN BY", "CHECKED BY", "APPROVED BY"];
+        let labels = [
+            "INDEX",
+            "DATE",
+            "DESCRIPTION",
+            "DRAWN BY",
+            "CHECKED BY",
+            "APPROVED BY",
+        ];
         let fields = ["index", "date", "text", "user", "checked", "approved"];
         let rh = (273.0 - 163.8) / 12.0;
         for i in 0..6 {
             let w = xs[i + 1] - xs[i];
             for row in 0..12 {
-                v.push(c(xs[i], 163.8 + rh * row as f32, w, rh, "", &format!("{{rev{}.{}}}", 12 - row, fields[i]), 2.8, false));
+                v.push(c(
+                    xs[i],
+                    163.8 + rh * row as f32,
+                    w,
+                    rh,
+                    "",
+                    &format!("{{rev{}.{}}}", 12 - row, fields[i]),
+                    2.8,
+                    false,
+                ));
             }
             v.push(c(xs[i], 273.0, w, 19.2, "", labels[i], 2.8, true));
         }
@@ -1215,25 +1527,84 @@ impl FrameDef {
             let w = xs[i + 1] - xs[i];
             v.push(c(xs[i], 0.0, w, 4.8, "", labels[i], 1.5, true));
             for row in 0..3 {
-                v.push(c(xs[i], 4.8 + 6.4 * row as f32, w, 6.4, "", &format!("{{rev{}.{}}}", row + 1, fields[i]), 1.6, false));
+                v.push(c(
+                    xs[i],
+                    4.8 + 6.4 * row as f32,
+                    w,
+                    6.4,
+                    "",
+                    &format!("{{rev{}.{}}}", row + 1, fields[i]),
+                    1.6,
+                    false,
+                ));
             }
         }
         // 2. date / edited / approved and original / replacement of / replaced by
-        for (k, (l, val)) in [("Date", "{date}"), ("Ed.", "{drawn_by}"), ("Appr.", "{attr:Approved by}")].iter().enumerate() {
+        for (k, (l, val)) in [
+            ("Date", "{date}"),
+            ("Ed.", "{drawn_by}"),
+            ("Appr.", "{attr:Approved by}"),
+        ]
+        .iter()
+        .enumerate()
+        {
             v.push(c(110.0, 8.0 * k as f32, 30.0, 8.0, l, val, 1.6, false));
         }
-        for (k, (l, val)) in [("Original", "{attr:Original}"), ("Repl. of", "{attr:Replacement of}"), ("Repl. by", "{attr:Replaced by}")].iter().enumerate() {
+        for (k, (l, val)) in [
+            ("Original", "{attr:Original}"),
+            ("Repl. of", "{attr:Replacement of}"),
+            ("Repl. by", "{attr:Replaced by}"),
+        ]
+        .iter()
+        .enumerate()
+        {
             v.push(c(140.0, 8.0 * k as f32, 30.0, 8.0, l, val, 1.6, false));
         }
         // 3. project (name + site), 4. logo, 5. drawing title in two lines
-        v.push(c(170.0, 0.0, 65.0, 24.0, "Project:", "{project}\n{attr:Site}", 2.2, true));
+        v.push(c(
+            170.0,
+            0.0,
+            65.0,
+            24.0,
+            "Project:",
+            "{project}\n{attr:Site}",
+            2.2,
+            true,
+        ));
         v.push(c(235.0, 0.0, 40.0, 24.0, "", "{logo:Company}", 3.0, true));
-        v.push(c(275.0, 0.0, 70.0, 24.0, "Title:", "{title1}\n{title2}", 2.6, true));
+        v.push(c(
+            275.0,
+            0.0,
+            70.0,
+            24.0,
+            "Title:",
+            "{title1}\n{title2}",
+            2.6,
+            true,
+        ));
         // 6. job and drawing number
         v.push(c(345.0, 0.0, 35.0, 10.0, "Job No.", "{order}", 2.2, true));
-        v.push(c(345.0, 10.0, 35.0, 14.0, "Drawing No.", "{attr:Drawing number}", 2.4, true));
+        v.push(c(
+            345.0,
+            10.0,
+            35.0,
+            14.0,
+            "Drawing No.",
+            "{attr:Drawing number}",
+            2.4,
+            true,
+        ));
         // 7. function, location, scale, page code, page x / y
-        for (k, (l, val)) in [("FUNC", "={hla}"), ("LOCN", "+{loc}"), ("SCALE", "{attr:Scale}"), ("Page code", "{sheet}"), ("Page", "{page} / {pages}")].iter().enumerate() {
+        for (k, (l, val)) in [
+            ("FUNC", "={hla}"),
+            ("LOCN", "+{loc}"),
+            ("SCALE", "{attr:Scale}"),
+            ("Page code", "{sheet}"),
+            ("Page", "{page} / {pages}"),
+        ]
+        .iter()
+        .enumerate()
+        {
             v.push(c(380.0, 4.8 * k as f32, 30.4, 4.8, l, val, 1.4, false));
         }
         v
@@ -1250,44 +1621,244 @@ impl FrameDef {
         // left panel
         let (lx, lw) = (4.8, 145.0);
         v.push(c(lx, 4.8, lw, 287.4, "", "", 2.0, false, dark, white));
-        v.push(c(lx + 10.0, 12.0, lw - 20.0, 30.0, "", "{logo:Company?}", 5.0, true, dark, white));
-        v.push(c(lx + 5.0, 46.0, lw - 10.0, 10.0, "", "{attr:Company}", 5.0, true, dark, white));
-        v.push(c(lx + 5.0, 56.0, lw - 10.0, 7.0, "", "{attr:Company tagline}", 2.4, true, dark, white));
-        v.push(c(lx + 5.0, 78.0, lw - 10.0, 8.0, "", "{attr:Drawing set type}", 3.0, true, dark, accent));
-        v.push(c(lx + 5.0, 88.0, lw - 10.0, 36.0, "", "{project}", 7.0, true, dark, white));
-        v.push(c(lx + 5.0, 124.0, lw - 10.0, 22.0, "", "{attr:Subject}", 3.4, true, dark, white));
-        v.push(c(lx + 20.0, 156.0, lw - 40.0, 16.0, "DRAWING No.", "{attr:Drawing number}", 3.6, true, Some([45, 64, 98]), white));
+        v.push(c(
+            lx + 10.0,
+            12.0,
+            lw - 20.0,
+            30.0,
+            "",
+            "{logo:Company?}",
+            5.0,
+            true,
+            dark,
+            white,
+        ));
+        v.push(c(
+            lx + 5.0,
+            46.0,
+            lw - 10.0,
+            10.0,
+            "",
+            "{attr:Company}",
+            5.0,
+            true,
+            dark,
+            white,
+        ));
+        v.push(c(
+            lx + 5.0,
+            56.0,
+            lw - 10.0,
+            7.0,
+            "",
+            "{attr:Company tagline}",
+            2.4,
+            true,
+            dark,
+            white,
+        ));
+        v.push(c(
+            lx + 5.0,
+            78.0,
+            lw - 10.0,
+            8.0,
+            "",
+            "{attr:Drawing set type}",
+            3.0,
+            true,
+            dark,
+            accent,
+        ));
+        v.push(c(
+            lx + 5.0,
+            88.0,
+            lw - 10.0,
+            36.0,
+            "",
+            "{project}",
+            7.0,
+            true,
+            dark,
+            white,
+        ));
+        v.push(c(
+            lx + 5.0,
+            124.0,
+            lw - 10.0,
+            22.0,
+            "",
+            "{attr:Subject}",
+            3.4,
+            true,
+            dark,
+            white,
+        ));
+        v.push(c(
+            lx + 20.0,
+            156.0,
+            lw - 40.0,
+            16.0,
+            "DRAWING No.",
+            "{attr:Drawing number}",
+            3.6,
+            true,
+            Some([45, 64, 98]),
+            white,
+        ));
         v.push(c(lx + 5.0, 246.0, lw - 10.0, 40.0, "", "{attr:Company address}\nTel: {attr:Company tel}\n{attr:Company email}\n{attr:Company website}", 2.4, true, dark, white));
         // right panel, top strip
         let rx = 154.0;
-        v.push(c(rx, 4.8, 75.0, 18.0, "JOB No.", "{order}  {attr:Job short}", 3.2, false, soft, None));
-        v.push(c(rx + 75.0, 4.8, 45.0, 18.0, "REVISION", "{revision}", 4.0, true, accent, None));
-        v.push(c(rx + 120.0, 4.8, 55.0, 18.0, "SUITABILITY", "{attr:Suitability}", 3.0, false, soft, None));
-        v.push(c(rx + 175.0, 4.8, 415.2 - rx - 175.0, 18.0, "SHEET", "{page} / {pages}  {sheet}", 3.0, false, soft, None));
+        v.push(c(
+            rx,
+            4.8,
+            75.0,
+            18.0,
+            "JOB No.",
+            "{order}  {attr:Job short}",
+            3.2,
+            false,
+            soft,
+            None,
+        ));
+        v.push(c(
+            rx + 75.0,
+            4.8,
+            45.0,
+            18.0,
+            "REVISION",
+            "{revision}",
+            4.0,
+            true,
+            accent,
+            None,
+        ));
+        v.push(c(
+            rx + 120.0,
+            4.8,
+            55.0,
+            18.0,
+            "SUITABILITY",
+            "{attr:Suitability}",
+            3.0,
+            false,
+            soft,
+            None,
+        ));
+        v.push(c(
+            rx + 175.0,
+            4.8,
+            415.2 - rx - 175.0,
+            18.0,
+            "SHEET",
+            "{page} / {pages}  {sheet}",
+            3.0,
+            false,
+            soft,
+            None,
+        ));
         // cards
         let cw = (415.2 - rx - 8.0) / 3.0;
-        v.push(c(rx, 27.0, cw, 82.0, "PROJECT", "{project}\n{attr:Description}\nSystem voltage: {attr:System voltage}", 2.6, false, None, None));
+        v.push(c(
+            rx,
+            27.0,
+            cw,
+            82.0,
+            "PROJECT",
+            "{project}\n{attr:Description}\nSystem voltage: {attr:System voltage}",
+            2.6,
+            false,
+            None,
+            None,
+        ));
         v.push(c(rx + cw + 4.0, 27.0, cw, 82.0, "ICP / CUSTOMER", "{attr:Client}\nClient ref.: {attr:Client ref}\nContact: {attr:Client contact}\n{attr:Client address}", 2.4, false, None, None));
-        v.push(c(rx + cw + 9.0, 84.0, cw - 10.0, 22.0, "", "{logo:Client?}", 2.4, true, None, None));
+        v.push(c(
+            rx + cw + 9.0,
+            84.0,
+            cw - 10.0,
+            22.0,
+            "",
+            "{logo:Client?}",
+            2.4,
+            true,
+            None,
+            None,
+        ));
         v.push(c(rx + 2.0 * (cw + 4.0), 27.0, cw, 82.0, "SITE & NETWORK", "{attr:Site}\n{attr:Site address}\nGrid ref.: {attr:Grid ref}\nDNO: {attr:DNO}\nIDNO: {attr:IDNO}\nDNO/IDNO ref.: {attr:DNO ref}", 2.4, false, None, None));
         // revision history: header, then 8 releases, newest first
         let xs = [rx, rx + 16.0, rx + 40.0, rx + 200.0, rx + 230.5, 415.2];
         let labels = ["REV", "DATE", "DESCRIPTION", "DRN.", "APP."];
         let fields = ["index", "date", "text", "user", "approved"];
-        v.push(c(rx, 113.0, 415.2 - rx, 6.0, "", "REVISION HISTORY", 2.6, false, dark, white));
+        v.push(c(
+            rx,
+            113.0,
+            415.2 - rx,
+            6.0,
+            "",
+            "REVISION HISTORY",
+            2.6,
+            false,
+            dark,
+            white,
+        ));
         for i in 0..5 {
             let w = xs[i + 1] - xs[i];
-            v.push(c(xs[i], 119.0, w, 6.0, "", labels[i], 2.2, true, soft, None));
+            v.push(c(
+                xs[i], 119.0, w, 6.0, "", labels[i], 2.2, true, soft, None,
+            ));
             for row in 0..8 {
-                v.push(c(xs[i], 125.0 + 7.0 * row as f32, w, 7.0, "", &format!("{{rev{}.{}}}", row + 1, fields[i]), 2.2, false, None, None));
+                v.push(c(
+                    xs[i],
+                    125.0 + 7.0 * row as f32,
+                    w,
+                    7.0,
+                    "",
+                    &format!("{{rev{}.{}}}", row + 1, fields[i]),
+                    2.2,
+                    false,
+                    None,
+                    None,
+                ));
             }
         }
         // document control and general notes
         v.push(c(rx, 185.0, 100.0, 80.0, "DOCUMENT CONTROL", "Drawn: {drawn_by}\nChecked: {attr:Checked by}\nApproved: {attr:Approved by}\nCreated: {attr:Created}\nLast edited: {date}\nReplacement of: {attr:Replacement of}\nReplaced by: {attr:Replaced by}", 2.4, false, None, None));
-        v.push(c(rx + 104.0, 185.0, 415.2 - rx - 104.0, 80.0, "GENERAL NOTES", "{notes}", 2.4, false, None, None));
+        v.push(c(
+            rx + 104.0,
+            185.0,
+            415.2 - rx - 104.0,
+            80.0,
+            "GENERAL NOTES",
+            "{notes}",
+            2.4,
+            false,
+            None,
+            None,
+        ));
         // footer and status strip
-        v.push(c(rx, 268.0, 415.2 - rx, 9.0, "", "{attr:Confidentiality}", 1.8, true, None, None));
-        v.push(c(rx, 279.0, 415.2 - rx, 13.2, "", "{attr:Status}", 4.0, true, dark, white));
+        v.push(c(
+            rx,
+            268.0,
+            415.2 - rx,
+            9.0,
+            "",
+            "{attr:Confidentiality}",
+            1.8,
+            true,
+            None,
+            None,
+        ));
+        v.push(c(
+            rx,
+            279.0,
+            415.2 - rx,
+            13.2,
+            "",
+            "{attr:Status}",
+            4.0,
+            true,
+            dark,
+            white,
+        ));
         v
     }
 
@@ -1313,7 +1884,10 @@ impl FrameDef {
     }
     /// Top-left of the drawing area (right of the note strip).
     pub fn area_lo(&self) -> [f32; 2] {
-        [self.frame_lo()[0] + self.strip_w.clamp(0.0, 60.0), self.frame_lo()[1]]
+        [
+            self.frame_lo()[0] + self.strip_w.clamp(0.0, 60.0),
+            self.frame_lo()[1],
+        ]
     }
     pub fn title_y(&self) -> f32 {
         self.frame_hi()[1] - self.title_h.clamp(0.0, 120.0)
@@ -1396,6 +1970,67 @@ pub struct Device {
     /// U4: attributes whose value is drawn next to the device's symbols on the schematic.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub shown_attrs: BTreeSet<String>,
+    /// G39: project option this device belongs to (empty = always fitted).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub option: String,
+    /// G38: PLC channel data per component pin: address (e.g. `%Q0.5`) and comment.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<u32, PlcChannel>,
+}
+
+/// Input/output kind of a PLC symbol (`PLC_DI4` → `DI`).
+pub fn plc_kind(symbol: &str) -> Option<&'static str> {
+    let r = symbol.strip_prefix("PLC_")?;
+    ["DI", "DO", "AI", "AO"]
+        .into_iter()
+        .find(|k| r.starts_with(k))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlcRow {
+    pub device: Id,
+    pub gate: Option<Id>,
+    pub node: u32,
+    pub pin_no: u32,
+    pub pin: String,
+    pub kind: &'static str,
+    pub address: String,
+    pub comment: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlcChannel {
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// G39: a project option ("Additional pump 1"). While inactive, its devices, their symbols and
+/// the wiring that only leads to them are taken out of the project and kept here, so drawing,
+/// trees, reports, checks and exports all leave them out; activating it puts them back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectOption {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Parked::is_empty")]
+    pub parked: Parked,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Parked {
+    pub devices: Vec<Device>,
+    pub gates: Vec<GateInst>,
+    pub wires: Vec<Wire>,
+    pub nodes: Vec<Node>,
+}
+
+impl Parked {
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty() && self.gates.is_empty() && self.wires.is_empty()
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1488,6 +2123,9 @@ pub struct Project {
     /// `lang_code -> translated_string` (QT pp. 24–27, 51–52; G45).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub translations: BTreeMap<String, BTreeMap<String, String>>,
+    /// Project options (G39), with the parked contents of inactive ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ProjectOption>,
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
@@ -1516,6 +2154,7 @@ impl Project {
             change_marks: vec![],
             images: BTreeMap::new(),
             translations: BTreeMap::new(),
+            options: vec![],
             next_id: 1,
             rev: 1,
         }
@@ -1550,7 +2189,11 @@ impl Project {
             None
         };
         if let Some(rest) = s.trim().strip_prefix('#') {
-            if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            if !rest.is_empty()
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
                 if let Some(v) = lookup_id(rest) {
                     return v;
                 }
@@ -1591,17 +2234,32 @@ impl Project {
     /// Assignment and location at a point of a sheet: the innermost field holding it (an empty
     /// field `=` or `+` inherits from the sheet, B2), else the sheet's own.
     pub fn area_at(&self, sheet: Id, p: [f32; 2]) -> (String, String) {
-        let (sh_hla, sh_loc) = self.sheet(sheet).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+        let (sh_hla, sh_loc) = self
+            .sheet(sheet)
+            .map(|s| (s.hla.clone(), s.loc.clone()))
+            .unwrap_or_default();
         let inside = |f: &&Field| {
-            f.sheet == sheet && p[0] >= f.lo[0].min(f.hi[0]) && p[0] <= f.lo[0].max(f.hi[0]) && p[1] >= f.lo[1].min(f.hi[1]) && p[1] <= f.lo[1].max(f.hi[1])
+            f.sheet == sheet
+                && p[0] >= f.lo[0].min(f.hi[0])
+                && p[0] <= f.lo[0].max(f.hi[0])
+                && p[1] >= f.lo[1].min(f.hi[1])
+                && p[1] <= f.lo[1].max(f.hi[1])
         };
         if let Some(f) = self.fields.values().filter(inside).min_by(|a, b| {
             let ar = ((a.hi[0] - a.lo[0]) * (a.hi[1] - a.lo[1])).abs();
             let br = ((b.hi[0] - b.lo[0]) * (b.hi[1] - b.lo[1])).abs();
             ar.partial_cmp(&br).unwrap_or(std::cmp::Ordering::Equal)
         }) {
-            let h = if f.hla.is_empty() { sh_hla } else { f.hla.clone() };
-            let l = if f.loc.is_empty() { sh_loc } else { f.loc.clone() };
+            let h = if f.hla.is_empty() {
+                sh_hla
+            } else {
+                f.hla.clone()
+            };
+            let l = if f.loc.is_empty() {
+                sh_loc
+            } else {
+                f.loc.clone()
+            };
             return (h, l);
         }
         (sh_hla, sh_loc)
@@ -1612,7 +2270,11 @@ impl Project {
     pub fn primary_placed_gate(&self, dev: Id) -> Option<&GateInst> {
         let d = self.devices.get(&dev)?;
         let c = self.device_comp(d);
-        let placed: Vec<&GateInst> = self.device_gates(dev).into_iter().filter(|g| g.sheet.is_some()).collect();
+        let placed: Vec<&GateInst> = self
+            .device_gates(dev)
+            .into_iter()
+            .filter(|g| g.sheet.is_some())
+            .collect();
         if let Some(comp) = c {
             if let Some(m) = placed.iter().copied().find(|g| comp.is_master(g.gate_no)) {
                 return Some(m);
@@ -1624,11 +2286,15 @@ impl Project {
     /// Give a device an assignment and location, renaming it when its name is already used there
     /// (terminals get the next terminal number of their strip there).
     pub fn assign_area(&mut self, dev: Id, hla: &str, loc: &str) {
-        let Some(d) = self.devices.get(&dev) else { return };
+        let Some(d) = self.devices.get(&dev) else {
+            return;
+        };
         if d.hla == hla && d.loc == loc {
             return;
         }
-        let Some(c) = self.device_comp(d).cloned() else { return };
+        let Some(c) = self.device_comp(d).cloned() else {
+            return;
+        };
         let name = d.name.clone();
         match c.kind {
             CompKind::SignalRef => {}
@@ -1641,7 +2307,10 @@ impl Project {
                 }
             }
             CompKind::Device => {
-                let taken = self.devices.values().any(|o| o.id != dev && o.name == name && o.hla == hla && o.loc == loc);
+                let taken = self
+                    .devices
+                    .values()
+                    .any(|o| o.id != dev && o.name == name && o.hla == hla && o.loc == loc);
                 if taken {
                     let n = self.next_device_name(&c.letter_code, hla, loc);
                     if let Some(d) = self.devices.get_mut(&dev) {
@@ -1660,15 +2329,24 @@ impl Project {
     /// A device just created gets the assignment/location of where it is placed, with the
     /// next free name (or terminal number) there.
     pub fn init_area(&mut self, dev: Id, hla: &str, loc: &str) {
-        let Some(d) = self.devices.get(&dev) else { return };
-        let Some(c) = self.device_comp(d).cloned() else { return };
+        let Some(d) = self.devices.get(&dev) else {
+            return;
+        };
+        let Some(c) = self.device_comp(d).cloned() else {
+            return;
+        };
         let strip = d.name.clone();
         // The provisional name from create_device must not count as taken (G29): look for
         // the next free name with this device left out.
-        let Some(me) = self.devices.remove(&dev) else { return };
+        let Some(me) = self.devices.remove(&dev) else {
+            return;
+        };
         let (name, term_no) = match c.kind {
             CompKind::Device => (self.next_device_name(&c.letter_code, hla, loc), None),
-            CompKind::Terminal => (strip.clone(), Some(self.next_terminal_no_at(&strip, hla, loc))),
+            CompKind::Terminal => (
+                strip.clone(),
+                Some(self.next_terminal_no_at(&strip, hla, loc)),
+            ),
             CompKind::SignalRef => (strip.clone(), None),
         };
         self.devices.insert(dev, me);
@@ -1687,12 +2365,23 @@ impl Project {
 
     /// Devices with a symbol placed inside a field.
     pub fn devices_in_field(&self, fid: Id) -> Vec<Id> {
-        let Some(f) = self.fields.get(&fid) else { return vec![] };
-        let (lo, hi) = ([f.lo[0].min(f.hi[0]), f.lo[1].min(f.hi[1])], [f.lo[0].max(f.hi[0]), f.lo[1].max(f.hi[1])]);
+        let Some(f) = self.fields.get(&fid) else {
+            return vec![];
+        };
+        let (lo, hi) = (
+            [f.lo[0].min(f.hi[0]), f.lo[1].min(f.hi[1])],
+            [f.lo[0].max(f.hi[0]), f.lo[1].max(f.hi[1])],
+        );
         let mut v: Vec<Id> = self
             .gates
             .values()
-            .filter(|g| g.sheet == Some(f.sheet) && g.x >= lo[0] && g.x <= hi[0] && g.y >= lo[1] && g.y <= hi[1])
+            .filter(|g| {
+                g.sheet == Some(f.sheet)
+                    && g.x >= lo[0]
+                    && g.x <= hi[0]
+                    && g.y >= lo[1]
+                    && g.y <= hi[1]
+            })
             .map(|g| g.device)
             .collect();
         v.sort();
@@ -1741,7 +2430,11 @@ impl Project {
         let mut moved = 0;
         for (dev_id, at) in tracked {
             let (new_h, new_l) = self.area_at(sheet, at);
-            let changed = self.devices.get(&dev_id).map(|d| d.hla != new_h || d.loc != new_l).unwrap_or(false);
+            let changed = self
+                .devices
+                .get(&dev_id)
+                .map(|d| d.hla != new_h || d.loc != new_l)
+                .unwrap_or(false);
             if changed {
                 self.assign_area(dev_id, &new_h, &new_l);
                 moved += 1;
@@ -1756,12 +2449,19 @@ impl Project {
         if before.map(|b| ids.contains(&b)).unwrap_or(false) {
             return;
         }
-        let moving: Vec<Sheet> = self.sheets.iter().filter(|s| ids.contains(&s.id)).cloned().collect();
+        let moving: Vec<Sheet> = self
+            .sheets
+            .iter()
+            .filter(|s| ids.contains(&s.id))
+            .cloned()
+            .collect();
         if moving.is_empty() {
             return;
         }
         self.sheets.retain(|s| !ids.contains(&s.id));
-        let at = before.and_then(|b| self.sheets.iter().position(|s| s.id == b)).unwrap_or(self.sheets.len());
+        let at = before
+            .and_then(|b| self.sheets.iter().position(|s| s.id == b))
+            .unwrap_or(self.sheets.len());
         for (k, s) in moving.into_iter().enumerate() {
             self.sheets.insert(at + k, s);
         }
@@ -1770,7 +2470,11 @@ impl Project {
 
     /// New names for renumbering `ids` from `start` in project order (Sheet Renumber, guide
     /// p. 3406): (sheet, current name, new name). An error names a new name another sheet uses.
-    pub fn renumber_plan(&self, ids: &[Id], start: u32) -> Result<Vec<(Id, String, String)>, String> {
+    pub fn renumber_plan(
+        &self,
+        ids: &[Id],
+        start: u32,
+    ) -> Result<Vec<(Id, String, String)>, String> {
         let mut out = vec![];
         let mut n = start;
         for s in self.sheets.iter().filter(|s| ids.contains(&s.id)) {
@@ -1778,8 +2482,15 @@ impl Project {
             n += 1;
         }
         for (_, _, new) in &out {
-            if let Some(o) = self.sheets.iter().find(|s| !ids.contains(&s.id) && &s.name == new) {
-                return Err(format!("sheet name {} is already used by another sheet ({})", new, o.title));
+            if let Some(o) = self
+                .sheets
+                .iter()
+                .find(|s| !ids.contains(&s.id) && &s.name == new)
+            {
+                return Err(format!(
+                    "sheet name {} is already used by another sheet ({})",
+                    new, o.title
+                ));
             }
         }
         Ok(out)
@@ -1798,17 +2509,32 @@ impl Project {
 
     /// The smallest numeric name among `ids`, the Renumber dialog's default start.
     pub fn renumber_start(&self, ids: &[Id]) -> u32 {
-        self.sheets.iter().filter(|s| ids.contains(&s.id)).filter_map(|s| s.name.parse::<u32>().ok()).min().unwrap_or(1)
+        self.sheets
+            .iter()
+            .filter(|s| ids.contains(&s.id))
+            .filter_map(|s| s.name.parse::<u32>().ok())
+            .min()
+            .unwrap_or(1)
     }
 
     /// Sort `ids` by name (numbers as numbers) within the places they take in the project
     /// (Sort, guide p. 345).
     pub fn sort_sheets(&mut self, ids: &[Id]) {
-        let slots: Vec<usize> = self.sheets.iter().enumerate().filter(|(_, s)| ids.contains(&s.id)).map(|(i, _)| i).collect();
+        let slots: Vec<usize> = self
+            .sheets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| ids.contains(&s.id))
+            .map(|(i, _)| i)
+            .collect();
         let mut sorted: Vec<Sheet> = slots.iter().map(|&i| self.sheets[i].clone()).collect();
         let key = |n: &str| {
             let digits: String = n.chars().take_while(|c| c.is_ascii_digit()).collect();
-            (digits.is_empty(), digits.parse::<u64>().unwrap_or(0), n.to_string())
+            (
+                digits.is_empty(),
+                digits.parse::<u64>().unwrap_or(0),
+                n.to_string(),
+            )
         };
         sorted.sort_by_key(|s| key(&s.name));
         for (slot, s) in slots.into_iter().zip(sorted) {
@@ -1831,7 +2557,10 @@ impl Project {
             return full;
         }
         let s = &self.settings;
-        let is_sig = self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+        let is_sig = self
+            .device_comp(dev)
+            .map(|c| c.kind == CompKind::SignalRef)
+            .unwrap_or(false);
         // which = and + parts the full text carries (shortened ones are already gone)
         let shown_hla = !dev.hla.is_empty() && full.contains(&format!("{}{}", s.sep_hla, dev.hla));
         let shown_loc = !dev.loc.is_empty() && full.contains(&format!("{}{}", s.sep_loc, dev.loc));
@@ -1858,7 +2587,19 @@ impl Project {
             return self.designation(dev);
         }
         let (h, l) = self.area_at(sheet, at);
-        let short = Device { hla: if dev.hla == h { String::new() } else { dev.hla.clone() }, loc: if dev.loc == l { String::new() } else { dev.loc.clone() }, ..dev.clone() };
+        let short = Device {
+            hla: if dev.hla == h {
+                String::new()
+            } else {
+                dev.hla.clone()
+            },
+            loc: if dev.loc == l {
+                String::new()
+            } else {
+                dev.loc.clone()
+            },
+            ..dev.clone()
+        };
         self.designation(&short)
     }
 
@@ -1898,7 +2639,10 @@ impl Project {
         self.sheets.iter().find(|s| s.id == id)
     }
     pub fn sheet_index(&self, id: Id) -> usize {
-        self.sheets.iter().position(|s| s.id == id).unwrap_or(usize::MAX)
+        self.sheets
+            .iter()
+            .position(|s| s.id == id)
+            .unwrap_or(usize::MAX)
     }
 
     pub fn add_sheet(&mut self, name: &str, title: &str, doc_type: DocType) -> Id {
@@ -2013,12 +2757,17 @@ impl Project {
     pub fn apply_frame_template(&mut self, t: FrameTemplate) {
         let paper = self.frame.paper;
         self.frame = match t {
-            FrameTemplate::Classic => FrameDef { paper, ..FrameDef::default() },
+            FrameTemplate::Classic => FrameDef {
+                paper,
+                ..FrameDef::default()
+            },
             FrameTemplate::Utility => FrameDef::utility(),
         };
         if t == FrameTemplate::Utility {
             for (k, v) in utility_attributes() {
-                self.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+                self.attributes
+                    .entry(k.to_string())
+                    .or_insert_with(|| v.to_string());
             }
         }
         self.touch();
@@ -2026,6 +2775,102 @@ impl Project {
 
     pub fn device_comp(&self, dev: &Device) -> Option<&ComponentDef> {
         self.library.component(&dev.component, dev.comp_version)
+    }
+
+    /// G38: every PLC channel of the project (pins of gates drawn with a `PLC_*` symbol), in
+    /// device then pin order. Address and comment are the device's own data, so the I/O table,
+    /// Device Properties and the schematic always show the same values.
+    pub fn plc_rows(&self) -> Vec<PlcRow> {
+        let mut out = vec![];
+        for d in self.devices.values() {
+            let Some(c) = self.device_comp(d) else {
+                continue;
+            };
+            for gd in &c.gates {
+                let Some(kind) = plc_kind(&gd.symbol) else {
+                    continue;
+                };
+                let gate = self
+                    .gates
+                    .values()
+                    .find(|g| g.device == d.id && g.gate_no == gd.no)
+                    .map(|g| g.id);
+                for (node, pin) in &gd.map {
+                    let ch = d.channels.get(pin).cloned().unwrap_or_default();
+                    out.push(PlcRow {
+                        device: d.id,
+                        gate,
+                        node: *node,
+                        pin_no: *pin,
+                        pin: self.pin_name(d, *pin),
+                        kind,
+                        address: self.plc_address(d, *pin),
+                        comment: ch.comment,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| {
+            (
+                self.devices.get(&a.device).map(|d| self.designation(d)),
+                a.pin_no,
+            )
+                .cmp(&(
+                    self.devices.get(&b.device).map(|d| self.designation(d)),
+                    b.pin_no,
+                ))
+        });
+        out
+    }
+
+    /// The channel's address: the one entered, else `%` + the pin name when that reads like
+    /// an address (`I0.3` → `%I0.3`).
+    pub fn plc_address(&self, d: &Device, pin: u32) -> String {
+        if let Some(a) = d
+            .channels
+            .get(&pin)
+            .map(|c| c.address.trim())
+            .filter(|a| !a.is_empty())
+        {
+            return a.to_string();
+        }
+        let n = self.pin_name(d, pin);
+        let mut ch = n.chars();
+        match (ch.next(), ch.next()) {
+            (Some(a), Some(b)) if "IQEA".contains(a) && (b.is_ascii_digit() || b == 'W') => {
+                format!("%{n}")
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub fn set_plc_channel(&mut self, dev: Id, pin: u32, address: &str, comment: &str) {
+        let Some(d) = self.devices.get(&dev) else {
+            return;
+        };
+        let default = {
+            let mut tmp = d.clone();
+            tmp.channels.remove(&pin);
+            self.plc_address(&tmp, pin)
+        };
+        let addr = if address.trim() == default {
+            String::new()
+        } else {
+            address.trim().to_string()
+        };
+        let d = self.devices.get_mut(&dev).unwrap();
+        if addr.is_empty() && comment.is_empty() {
+            d.channels.remove(&pin);
+        } else {
+            d.channels.insert(
+                pin,
+                PlcChannel {
+                    address: addr,
+                    comment: comment.to_string(),
+                },
+            );
+        }
+        self.touch();
     }
 
     pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, &SymbolDef)> {
@@ -2040,9 +2885,23 @@ impl Project {
     pub fn gate_box(&self, g: &GateInst) -> Option<([f32; 2], [f32; 2])> {
         let (_, _, sym) = self.gate_def(g)?;
         let (lo, hi) = sym.bbox();
-        let pts: Vec<[f32; 2]> = [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]].iter().map(|c| crate::geom::xform(*c, g.rot, [g.x, g.y])).collect();
-        let mn = [pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min), pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min)];
-        let mx = [pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max), pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max)];
+        let pts: Vec<[f32; 2]> = [
+            [lo[0], lo[1]],
+            [hi[0], lo[1]],
+            [lo[0], hi[1]],
+            [hi[0], hi[1]],
+        ]
+        .iter()
+        .map(|c| crate::geom::xform(*c, g.rot, [g.x, g.y]))
+        .collect();
+        let mn = [
+            pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min),
+            pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min),
+        ];
+        let mx = [
+            pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max),
+            pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max),
+        ];
         Some((mn, mx))
     }
 
@@ -2053,7 +2912,9 @@ impl Project {
         let eps = 0.05;
         let d = [b[0] - a[0], b[1] - a[1]];
         for g in self.gates.values().filter(|g| g.sheet == Some(sheet)) {
-            let Some((lo, hi)) = self.gate_box(g) else { continue };
+            let Some((lo, hi)) = self.gate_box(g) else {
+                continue;
+            };
             let (lo, hi) = ([lo[0] + eps, lo[1] + eps], [hi[0] - eps, hi[1] - eps]);
             if lo[0] >= hi[0] && lo[1] >= hi[1] {
                 continue;
@@ -2061,7 +2922,12 @@ impl Project {
             // Liang–Barsky: the part of a→b inside the open box
             let (mut t0, mut t1) = (0.0f32, 1.0f32);
             let mut inside = true;
-            for (p, q) in [(-d[0], a[0] - lo[0]), (d[0], hi[0] - a[0]), (-d[1], a[1] - lo[1]), (d[1], hi[1] - a[1])] {
+            for (p, q) in [
+                (-d[0], a[0] - lo[0]),
+                (d[0], hi[0] - a[0]),
+                (-d[1], a[1] - lo[1]),
+                (d[1], hi[1] - a[1]),
+            ] {
                 if p.abs() < 1e-9 {
                     if q <= 0.0 {
                         inside = false;
@@ -2087,7 +2953,9 @@ impl Project {
 
     /// Ensure a library component (and its symbols) is copied into the project.
     pub fn import_component(&mut self, lib: &Library, name: &str, version: u32) -> bool {
-        let Some(c) = lib.component(name, version) else { return false };
+        let Some(c) = lib.component(name, version) else {
+            return false;
+        };
         if self.library.component(name, version).is_none() {
             let mut c2 = c.clone();
             c2.status = VersionStatus::Current;
@@ -2115,7 +2983,11 @@ impl Project {
             out += &s.sep_loc;
             out += &dev.loc;
         }
-        if self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+        if self
+            .device_comp(dev)
+            .map(|c| c.kind == CompKind::SignalRef)
+            .unwrap_or(false)
+        {
             out += &dev.name;
         } else {
             out += &s.sep_dev;
@@ -2157,7 +3029,12 @@ impl Project {
     pub fn next_terminal_no(&self, strip: &str) -> String {
         let mut max = 0;
         for d in self.devices.values() {
-            if d.name == strip && self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+            if d.name == strip
+                && self
+                    .device_comp(d)
+                    .map(|c| c.kind == CompKind::Terminal)
+                    .unwrap_or(false)
+            {
                 for v in d.pin_names.values() {
                     if let Ok(n) = v.parse::<u32>() {
                         max = max.max(n);
@@ -2173,7 +3050,14 @@ impl Project {
     pub fn next_terminal_no_at(&self, strip: &str, hla: &str, loc: &str) -> String {
         let mut max = 0;
         for d in self.devices.values() {
-            if d.name == strip && d.hla == hla && d.loc == loc && self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+            if d.name == strip
+                && d.hla == hla
+                && d.loc == loc
+                && self
+                    .device_comp(d)
+                    .map(|c| c.kind == CompKind::Terminal)
+                    .unwrap_or(false)
+            {
                 for v in d.pin_names.values() {
                     if let Ok(n) = v.parse::<u32>() {
                         max = max.max(n);
@@ -2185,7 +3069,14 @@ impl Project {
     }
 
     /// Add one more terminal to a strip (component already embedded); returns the new device.
-    pub fn add_terminal(&mut self, comp: &str, version: u32, strip: &str, hla: &str, loc: &str) -> Option<Id> {
+    pub fn add_terminal(
+        &mut self,
+        comp: &str,
+        version: u32,
+        strip: &str,
+        hla: &str,
+        loc: &str,
+    ) -> Option<Id> {
         let no = self.next_terminal_no_at(strip, hla, loc);
         let id = self.create_device(comp, version)?;
         let d = self.devices.get_mut(&id)?;
@@ -2222,6 +3113,8 @@ impl Project {
             hide_hla: false,
             hide_loc: false,
             shown_attrs: BTreeSet::new(),
+            option: String::new(),
+            channels: BTreeMap::new(),
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -2234,7 +3127,16 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() },
+                GateInst {
+                    id: gid,
+                    device: id,
+                    gate_no: g.no,
+                    sheet: None,
+                    x: 0.0,
+                    y: 0.0,
+                    rot: 0,
+                    text_moves: Default::default(),
+                },
             );
         }
         self.touch();
@@ -2259,10 +3161,23 @@ impl Project {
     /// The symbol's wires stay, with open ends or the gap closed by `reconnect` (G32).
     /// Returns the number of closed gaps and whether the device itself was removed.
     pub fn delete_symbol(&mut self, gid: Id, reconnect: bool) -> (usize, bool) {
-        let Some(dev) = self.gates.get(&gid).map(|g| g.device) else { return (0, false) };
+        let Some(dev) = self.gates.get(&gid).map(|g| g.device) else {
+            return (0, false);
+        };
         let closed = self.unplace_gate(gid, reconnect);
-        let is_ref = self.devices.get(&dev).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
-        if is_ref && self.gates.values().filter(|g| g.device == dev).all(|g| g.sheet.is_none()) {
+        let is_ref = self
+            .devices
+            .get(&dev)
+            .and_then(|d| self.device_comp(d))
+            .map(|c| c.kind == CompKind::SignalRef)
+            .unwrap_or(false);
+        if is_ref
+            && self
+                .gates
+                .values()
+                .filter(|g| g.device == dev)
+                .all(|g| g.sheet.is_none())
+        {
             self.delete_device(dev);
             return (closed, true);
         }
@@ -2272,7 +3187,12 @@ impl Project {
     /// Delete Forced (Devices tree): the device and every one of its symbols on every sheet.
     /// Its connection lines stay (open ends, or closed gaps with `reconnect`).
     pub fn delete_device_forced(&mut self, dev: Id, reconnect: bool) -> usize {
-        let placed: Vec<Id> = self.gates.values().filter(|g| g.device == dev && g.sheet.is_some()).map(|g| g.id).collect();
+        let placed: Vec<Id> = self
+            .gates
+            .values()
+            .filter(|g| g.device == dev && g.sheet.is_some())
+            .map(|g| g.id)
+            .collect();
         let mut closed = 0;
         for g in placed {
             closed += self.unplace_gate(g, reconnect);
@@ -2286,8 +3206,18 @@ impl Project {
     pub fn unused_devices(&self) -> Vec<Id> {
         self.devices
             .values()
-            .filter(|d| self.gates.values().filter(|g| g.device == d.id).all(|g| g.sheet.is_none()))
-            .filter(|d| d.attributes.get("Don't purge").map(|v| v != "1").unwrap_or(true))
+            .filter(|d| {
+                self.gates
+                    .values()
+                    .filter(|g| g.device == d.id)
+                    .all(|g| g.sheet.is_none())
+            })
+            .filter(|d| {
+                d.attributes
+                    .get("Don't purge")
+                    .map(|v| v != "1")
+                    .unwrap_or(true)
+            })
             .map(|d| d.id)
             .collect()
     }
@@ -2299,9 +3229,14 @@ impl Project {
             .iter()
             .filter_map(|i| self.devices.get(i))
             .map(|d| {
-                let is_term = self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
+                let is_term = self
+                    .device_comp(d)
+                    .map(|c| c.kind == CompKind::Terminal)
+                    .unwrap_or(false);
                 match (is_term, d.pin_names.values().next()) {
-                    (true, Some(no)) => format!("{}{}{}", self.designation(d), self.settings.sep_pin, no),
+                    (true, Some(no)) => {
+                        format!("{}{}{}", self.designation(d), self.settings.sep_pin, no)
+                    }
                     _ => self.designation(d),
                 }
             })
@@ -2316,6 +3251,209 @@ impl Project {
 
     // ── wires and nodes ──
 
+    /// G39: switch a project option on or off. Off takes its devices, their symbols and the
+    /// wires leading only to them (up to the first junction or foreign pin) out of the project;
+    /// on puts them back. Returns (devices, wire segments) moved.
+    pub fn set_option_active(&mut self, name: &str, active: bool) -> (usize, usize) {
+        let Some(k) = self.options.iter().position(|o| o.name == name) else {
+            return (0, 0);
+        };
+        if self.options[k].active == active {
+            return (0, 0);
+        }
+        self.options[k].active = active;
+        let moved = if active {
+            self.unpark_option(k)
+        } else {
+            self.park_option(k)
+        };
+        self.touch();
+        moved
+    }
+
+    fn park_option(&mut self, k: usize) -> (usize, usize) {
+        let name = self.options[k].name.clone();
+        let devs: BTreeSet<Id> = self
+            .devices
+            .values()
+            .filter(|d| d.option == name)
+            .map(|d| d.id)
+            .collect();
+        if devs.is_empty() {
+            return (0, 0);
+        }
+        let pins = crate::engine::pin_points(self);
+        let live_pin = |sheet: Id, pos: [f32; 2]| {
+            pins.iter().any(|pp| {
+                !devs.contains(&pp.device)
+                    && pp.sheet == sheet
+                    && (pp.pos[0] - pos[0]).abs() < 0.05
+                    && (pp.pos[1] - pos[1]).abs() < 0.05
+            })
+        };
+        let mut stack: Vec<Id> = pins
+            .iter()
+            .filter(|pp| devs.contains(&pp.device))
+            .filter_map(|pp| self.node_at(pp.sheet, pp.pos))
+            .collect();
+        let mut gone: BTreeSet<Id> = BTreeSet::new();
+        let mut seen: BTreeSet<Id> = BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            let here: Vec<Id> = self
+                .wires
+                .values()
+                .filter(|w| (w.a == n || w.b == n) && !gone.contains(&w.id))
+                .map(|w| w.id)
+                .collect();
+            for wid in here {
+                gone.insert(wid);
+                let w = &self.wires[&wid];
+                let m = if w.a == n { w.b } else { w.a };
+                let Some(mn) = self.nodes.get(&m) else {
+                    continue;
+                };
+                if live_pin(mn.sheet, [mn.x, mn.y]) {
+                    continue;
+                }
+                let left = self
+                    .wires
+                    .values()
+                    .filter(|w| (w.a == m || w.b == m) && !gone.contains(&w.id))
+                    .count();
+                // a corner leads on; a junction (2+ remaining) is where the branch meets the rest
+                if left == 1 {
+                    stack.push(m);
+                }
+            }
+        }
+        let mut parked = Parked::default();
+        for wid in &gone {
+            if let Some(w) = self.wires.remove(wid) {
+                for nid in [w.a, w.b] {
+                    if let Some(n) = self.nodes.get(&nid) {
+                        if !parked.nodes.iter().any(|x| x.id == nid) {
+                            parked.nodes.push(n.clone());
+                        }
+                    }
+                }
+                parked.wires.push(w);
+            }
+        }
+        let used: BTreeSet<Id> = self.wires.values().flat_map(|w| [w.a, w.b]).collect();
+        for n in &parked.nodes {
+            if !used.contains(&n.id) {
+                self.nodes.remove(&n.id);
+            }
+        }
+        let gids: Vec<Id> = self
+            .gates
+            .values()
+            .filter(|g| devs.contains(&g.device))
+            .map(|g| g.id)
+            .collect();
+        for g in gids {
+            parked.gates.extend(self.gates.remove(&g));
+        }
+        for d in &devs {
+            parked.devices.extend(self.devices.remove(d));
+        }
+        let r = (parked.devices.len(), parked.wires.len());
+        let into = &mut self.options[k].parked;
+        into.devices.extend(parked.devices);
+        into.gates.extend(parked.gates);
+        into.wires.extend(parked.wires);
+        into.nodes.extend(parked.nodes);
+        r
+    }
+
+    /// Devices given an option that is switched off are taken out at once (G39).
+    pub fn park_inactive_members(&mut self) -> usize {
+        let mut n = 0;
+        for k in 0..self.options.len() {
+            let name = &self.options[k].name;
+            if !self.options[k].active && self.devices.values().any(|d| d.option == *name) {
+                n += self.park_option(k).0;
+            }
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Rename an option, its members (live and parked) follow; delete puts parked contents back
+    /// and makes the members always fitted.
+    pub fn rename_option(&mut self, old: &str, new: &str) {
+        for o in self.options.iter_mut().filter(|o| o.name == old) {
+            o.name = new.to_string();
+            for d in o.parked.devices.iter_mut() {
+                d.option = new.to_string();
+            }
+        }
+        for d in self.devices.values_mut().filter(|d| d.option == old) {
+            d.option = new.to_string();
+        }
+        self.touch();
+    }
+
+    pub fn delete_option(&mut self, name: &str) {
+        self.set_option_active(name, true);
+        self.options.retain(|o| o.name != name);
+        for d in self.devices.values_mut().filter(|d| d.option == name) {
+            d.option.clear();
+        }
+        self.touch();
+    }
+
+    fn unpark_option(&mut self, k: usize) -> (usize, usize) {
+        let parked = std::mem::take(&mut self.options[k].parked);
+        let r = (parked.devices.len(), parked.wires.len());
+        for n in parked.nodes {
+            if self.nodes.contains_key(&n.id) {
+                continue;
+            }
+            // a junction merged away meanwhile: split the line running through it again
+            let through = self.wires.values().find(|w| {
+                w.sheet == n.sheet
+                    && match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                        (Some(a), Some(b)) => {
+                            point_on_segment([n.x, n.y], [a.x, a.y], [b.x, b.y], 0.05)
+                        }
+                        _ => false,
+                    }
+            });
+            let split = through.map(|w| w.id);
+            let nid = n.id;
+            self.nodes.insert(n.id, n);
+            if let Some(wid) = split {
+                let w = self.wires[&wid].clone();
+                let id2 = self.alloc();
+                self.wires.get_mut(&wid).unwrap().b = nid;
+                self.wires.insert(
+                    id2,
+                    Wire {
+                        id: id2,
+                        a: nid,
+                        ..w
+                    },
+                );
+            }
+        }
+        for w in parked.wires {
+            self.wires.insert(w.id, w);
+        }
+        for g in parked.gates {
+            self.gates.insert(g.id, g);
+        }
+        for d in parked.devices {
+            self.devices.insert(d.id, d);
+        }
+        r
+    }
+
     pub fn node_at(&self, sheet: Id, p: [f32; 2]) -> Option<Id> {
         self.nodes
             .values()
@@ -2325,7 +3463,15 @@ impl Project {
 
     fn new_node(&mut self, sheet: Id, p: [f32; 2]) -> Id {
         let id = self.alloc();
-        self.nodes.insert(id, Node { id, sheet, x: p[0], y: p[1] });
+        self.nodes.insert(
+            id,
+            Node {
+                id,
+                sheet,
+                x: p[0],
+                y: p[1],
+            },
+        );
         id
     }
 
@@ -2339,7 +3485,9 @@ impl Project {
             if w.sheet != sheet {
                 continue;
             }
-            let (Some(a), Some(b)) = (self.nodes.get(&w.a), self.nodes.get(&w.b)) else { continue };
+            let (Some(a), Some(b)) = (self.nodes.get(&w.a), self.nodes.get(&w.b)) else {
+                continue;
+            };
             if point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05) {
                 split = Some(w.id);
                 break;
@@ -2350,7 +3498,14 @@ impl Project {
             let w = self.wires.get(&wid).cloned().unwrap();
             let id2 = self.alloc();
             self.wires.get_mut(&wid).unwrap().b = nid;
-            self.wires.insert(id2, Wire { id: id2, a: nid, ..w });
+            self.wires.insert(
+                id2,
+                Wire {
+                    id: id2,
+                    a: nid,
+                    ..w
+                },
+            );
         }
         nid
     }
@@ -2384,7 +3539,15 @@ impl Project {
                 let id = self.alloc();
                 self.wires.insert(
                     id,
-                    Wire { id, sheet, a: pair[0], b: pair[1], number: String::new(), color: String::new(), section: String::new() },
+                    Wire {
+                        id,
+                        sheet,
+                        a: pair[0],
+                        b: pair[1],
+                        number: String::new(),
+                        color: String::new(),
+                        section: String::new(),
+                    },
                 );
                 out.push(id);
             }
@@ -2401,15 +3564,24 @@ impl Project {
         let eps = 0.01;
         let pins = self.pin_keys();
         for (nid, old) in moved {
-            let Some(n) = self.nodes.get(nid).cloned() else { continue };
+            let Some(n) = self.nodes.get(nid).cloned() else {
+                continue;
+            };
             let p = [n.x, n.y];
-            let touching: Vec<Wire> = self.wires.values().filter(|w| w.a == *nid || w.b == *nid).cloned().collect();
+            let touching: Vec<Wire> = self
+                .wires
+                .values()
+                .filter(|w| w.a == *nid || w.b == *nid)
+                .cloned()
+                .collect();
             for w in touching {
                 let far_id = if w.a == *nid { w.b } else { w.a };
                 if moved_ids.contains(&far_id) {
                     continue;
                 }
-                let Some(f) = self.nodes.get(&far_id).cloned() else { continue };
+                let Some(f) = self.nodes.get(&far_id).cloned() else {
+                    continue;
+                };
                 let q = [f.x, f.y];
                 if (p[0] - q[0]).abs() < eps || (p[1] - q[1]).abs() < eps {
                     continue;
@@ -2420,14 +3592,20 @@ impl Project {
                 // wire, running across this one), slide the corner so this wire keeps its
                 // direction; the other wire just gets longer or shorter and stays straight.
                 if (was_horizontal || was_vertical) && !pins.contains(&pin_key(f.sheet, q)) {
-                    let others: Vec<&Wire> = self.wires.values().filter(|x| x.id != w.id && (x.a == far_id || x.b == far_id)).collect();
+                    let others: Vec<&Wire> = self
+                        .wires
+                        .values()
+                        .filter(|x| x.id != w.id && (x.a == far_id || x.b == far_id))
+                        .collect();
                     if others.len() == 1 {
                         let o = others[0];
                         let oo = if o.a == far_id { o.b } else { o.a };
                         if let Some(on) = self.nodes.get(&oo) {
                             let other_horizontal = (on.y - q[1]).abs() < eps;
                             let other_vertical = (on.x - q[0]).abs() < eps;
-                            if (was_vertical && other_horizontal) || (was_horizontal && other_vertical) {
+                            if (was_vertical && other_horizontal)
+                                || (was_horizontal && other_vertical)
+                            {
                                 let fq = self.nodes.get_mut(&far_id).unwrap();
                                 if was_vertical {
                                     fq.x = p[0];
@@ -2457,13 +3635,29 @@ impl Project {
                 let mut ids = vec![*nid];
                 for bend in &pts[1..3] {
                     let id = self.alloc();
-                    self.nodes.insert(id, Node { id, sheet, x: bend[0], y: bend[1] });
+                    self.nodes.insert(
+                        id,
+                        Node {
+                            id,
+                            sheet,
+                            x: bend[0],
+                            y: bend[1],
+                        },
+                    );
                     ids.push(id);
                 }
                 ids.push(far_id);
                 for pair in ids.windows(2) {
                     let id = self.alloc();
-                    self.wires.insert(id, Wire { id, a: pair[0], b: pair[1], ..w.clone() });
+                    self.wires.insert(
+                        id,
+                        Wire {
+                            id,
+                            a: pair[0],
+                            b: pair[1],
+                            ..w.clone()
+                        },
+                    );
                 }
             }
         }
@@ -2476,12 +3670,32 @@ impl Project {
     /// symbols, wherever it runs. Lines leading out to other symbols stay behind.
     pub fn wires_for_copy(&self, sheet: Id, gates: &[Id], lo: [f32; 2], hi: [f32; 2]) -> Vec<Id> {
         let d = crate::engine::compute(self);
-        let inside = |n: &Id| self.nodes.get(n).map(|n| n.x >= lo[0] - 0.01 && n.x <= hi[0] + 0.01 && n.y >= lo[1] - 0.01 && n.y <= hi[1] + 0.01).unwrap_or(false);
-        let mut out: Vec<Id> = self.wires.values().filter(|w| w.sheet == sheet && inside(&w.a) && inside(&w.b)).map(|w| w.id).collect();
+        let inside = |n: &Id| {
+            self.nodes
+                .get(n)
+                .map(|n| {
+                    n.x >= lo[0] - 0.01
+                        && n.x <= hi[0] + 0.01
+                        && n.y >= lo[1] - 0.01
+                        && n.y <= hi[1] + 0.01
+                })
+                .unwrap_or(false)
+        };
+        let mut out: Vec<Id> = self
+            .wires
+            .values()
+            .filter(|w| w.sheet == sheet && inside(&w.a) && inside(&w.b))
+            .map(|w| w.id)
+            .collect();
         for wn in &d.wirenets {
-            let own = wn.pins.len() >= 2 && wn.pins.iter().all(|&i| gates.contains(&d.pins[i].gate));
+            let own =
+                wn.pins.len() >= 2 && wn.pins.iter().all(|&i| gates.contains(&d.pins[i].gate));
             if own {
-                out.extend(wn.wires.iter().filter(|w| self.wires.get(w).map(|w| w.sheet == sheet).unwrap_or(false)));
+                out.extend(
+                    wn.wires
+                        .iter()
+                        .filter(|w| self.wires.get(w).map(|w| w.sheet == sheet).unwrap_or(false)),
+                );
             }
         }
         out.sort_unstable();
@@ -2494,8 +3708,14 @@ impl Project {
     /// leading away from the other, are joined by a new wire when both wires carry the same
     /// colour and cross-section. Returns how many gaps were closed.
     pub fn unplace_gate(&mut self, gid: Id, reconnect: bool) -> usize {
-        let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else { return 0 };
-        let pins: Vec<[f32; 2]> = crate::engine::pin_points(self).into_iter().filter(|pp| pp.gate == gid).map(|pp| pp.pos).collect();
+        let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else {
+            return 0;
+        };
+        let pins: Vec<[f32; 2]> = crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|pp| pp.gate == gid)
+            .map(|pp| pp.pos)
+            .collect();
         // other symbols' connection points: a pin shared with another symbol is not a free end
         let others: std::collections::HashSet<(Id, i64, i64)> = crate::engine::pin_points(self)
             .into_iter()
@@ -2515,13 +3735,22 @@ impl Project {
             if others.contains(&pin_key(sheet, *p)) {
                 continue;
             }
-            let Some(n) = self.node_at(sheet, *p) else { continue };
-            let ws: Vec<&Wire> = self.wires.values().filter(|w| w.a == n || w.b == n).collect();
+            let Some(n) = self.node_at(sheet, *p) else {
+                continue;
+            };
+            let ws: Vec<&Wire> = self
+                .wires
+                .values()
+                .filter(|w| w.a == n || w.b == n)
+                .collect();
             if ws.len() != 1 {
                 continue;
             }
             let w = ws[0].clone();
-            let far = self.nodes.get(if w.a == n { &w.b } else { &w.a }).map(|f| [f.x, f.y]);
+            let far = self
+                .nodes
+                .get(if w.a == n { &w.b } else { &w.a })
+                .map(|f| [f.x, f.y]);
             if let Some(far) = far {
                 ends.push((*p, n, w, far));
             }
@@ -2548,9 +3777,12 @@ impl Project {
                 let k = if vertical { 1 } else { 0 };
                 let dir = (pb[k] - pa[k]).signum();
                 // each wire must run away from the partner
-                let away_a = (ends[i].3[k] - pa[k]) * dir < -eps && (ends[i].3[1 - k] - pa[1 - k]).abs() < eps;
-                let away_b = (ends[j].3[k] - pb[k]) * -dir < -eps && (ends[j].3[1 - k] - pb[1 - k]).abs() < eps;
-                let same_data = ends[i].2.color == ends[j].2.color && ends[i].2.section == ends[j].2.section;
+                let away_a = (ends[i].3[k] - pa[k]) * dir < -eps
+                    && (ends[i].3[1 - k] - pa[1 - k]).abs() < eps;
+                let away_b = (ends[j].3[k] - pb[k]) * -dir < -eps
+                    && (ends[j].3[1 - k] - pb[1 - k]).abs() < eps;
+                let same_data =
+                    ends[i].2.color == ends[j].2.color && ends[i].2.section == ends[j].2.section;
                 if away_a && away_b && same_data {
                     let d = dist2(pa, pb);
                     if best.map(|b| d < b.1).unwrap_or(true) {
@@ -2563,7 +3795,16 @@ impl Project {
                 used[j] = true;
                 let w = ends[i].2.clone();
                 let id = self.alloc();
-                self.wires.insert(id, Wire { id, sheet, a: ends[i].1, b: ends[j].1, ..w });
+                self.wires.insert(
+                    id,
+                    Wire {
+                        id,
+                        sheet,
+                        a: ends[i].1,
+                        b: ends[j].1,
+                        ..w
+                    },
+                );
                 closed += 1;
             }
         }
@@ -2580,8 +3821,14 @@ impl Project {
         if !self.settings.insert_into_wire {
             return;
         }
-        let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else { return };
-        let pins: Vec<[f32; 2]> = crate::engine::pin_points(self).into_iter().filter(|pp| pp.gate == gid).map(|pp| pp.pos).collect();
+        let Some(sheet) = self.gates.get(&gid).and_then(|g| g.sheet) else {
+            return;
+        };
+        let pins: Vec<[f32; 2]> = crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|pp| pp.gate == gid)
+            .map(|pp| pp.pos)
+            .collect();
         if pins.is_empty() {
             return;
         }
@@ -2603,13 +3850,17 @@ impl Project {
             }
         }
         // wires running from one pin of this symbol straight to another would short it out
-        let keys: std::collections::HashSet<(Id, i64, i64)> = pins.iter().map(|p| pin_key(sheet, *p)).collect();
+        let keys: std::collections::HashSet<(Id, i64, i64)> =
+            pins.iter().map(|p| pin_key(sheet, *p)).collect();
         let inside: Vec<Id> = self
             .wires
             .values()
             .filter(|w| w.sheet == sheet)
             .filter(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
-                (Some(a), Some(b)) => keys.contains(&pin_key(sheet, [a.x, a.y])) && keys.contains(&pin_key(sheet, [b.x, b.y])),
+                (Some(a), Some(b)) => {
+                    keys.contains(&pin_key(sheet, [a.x, a.y]))
+                        && keys.contains(&pin_key(sheet, [b.x, b.y]))
+                }
                 _ => false,
             })
             .map(|w| w.id)
@@ -2618,7 +3869,8 @@ impl Project {
             for w in inside {
                 self.wires.remove(&w);
             }
-            let used: std::collections::HashSet<Id> = self.wires.values().flat_map(|w| [w.a, w.b]).collect();
+            let used: std::collections::HashSet<Id> =
+                self.wires.values().flat_map(|w| [w.a, w.b]).collect();
             self.nodes.retain(|id, _| used.contains(id));
             self.touch();
         }
@@ -2633,7 +3885,12 @@ impl Project {
             .wires
             .values()
             .filter(|w| w.sheet == sheet)
-            .filter_map(|w| Some(([self.nodes.get(&w.a)?.x, self.nodes.get(&w.a)?.y], [self.nodes.get(&w.b)?.x, self.nodes.get(&w.b)?.y])))
+            .filter_map(|w| {
+                Some((
+                    [self.nodes.get(&w.a)?.x, self.nodes.get(&w.a)?.y],
+                    [self.nodes.get(&w.b)?.x, self.nodes.get(&w.b)?.y],
+                ))
+            })
             .collect();
         let mut n = 0;
         for i in 0..segs.len() {
@@ -2655,9 +3912,15 @@ impl Project {
                 }
             }
         }
-        let mut at: std::collections::HashMap<(Id, i64, i64), std::collections::HashSet<Id>> = Default::default();
-        for pp in crate::engine::pin_points(self).into_iter().filter(|pp| pp.sheet == sheet) {
-            at.entry(pin_key(sheet, pp.pos)).or_default().insert(pp.gate);
+        let mut at: std::collections::HashMap<(Id, i64, i64), std::collections::HashSet<Id>> =
+            Default::default();
+        for pp in crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|pp| pp.sheet == sheet)
+        {
+            at.entry(pin_key(sheet, pp.pos))
+                .or_default()
+                .insert(pp.gate);
         }
         n + at.values().filter(|g| g.len() > 1).count()
     }
@@ -2665,13 +3928,28 @@ impl Project {
     /// Insert → Autoconnect: connect free pins inside an area that face each other straight up/down
     /// (vertical) and/or straight across (horizontal). Pins of the same symbol are never joined,
     /// a pair with another pin between them is skipped, and no wire may end up on another.
-    pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
+    pub fn autoconnect(
+        &mut self,
+        sheet: Id,
+        a: [f32; 2],
+        b: [f32; 2],
+        vertical: bool,
+        horizontal: bool,
+    ) -> usize {
         let lo = [a[0].min(b[0]), a[1].min(b[1])];
         let hi = [a[0].max(b[0]), a[1].max(b[1])];
-        let all: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| p.sheet == sheet).collect();
+        let all: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|p| p.sheet == sheet)
+            .collect();
         let free: Vec<&crate::engine::PinPoint> = all
             .iter()
-            .filter(|p| p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01)
+            .filter(|p| {
+                p.pos[0] >= lo[0] - 0.01
+                    && p.pos[0] <= hi[0] + 0.01
+                    && p.pos[1] >= lo[1] - 0.01
+                    && p.pos[1] <= hi[1] + 0.01
+            })
             .filter(|p| self.node_at(sheet, p.pos).is_none())
             .collect();
         let mut pairs: Vec<([f32; 2], [f32; 2])> = vec![];
@@ -2680,9 +3958,13 @@ impl Project {
                 continue;
             }
             let other = 1 - axis;
-            let mut lines: std::collections::BTreeMap<i64, Vec<&crate::engine::PinPoint>> = Default::default();
+            let mut lines: std::collections::BTreeMap<i64, Vec<&crate::engine::PinPoint>> =
+                Default::default();
             for p in &free {
-                lines.entry((p.pos[axis] * 20.0).round() as i64).or_default().push(p);
+                lines
+                    .entry((p.pos[axis] * 20.0).round() as i64)
+                    .or_default()
+                    .push(p);
             }
             for list in lines.values_mut() {
                 list.sort_by(|x, y| x.pos[other].partial_cmp(&y.pos[other]).unwrap());
@@ -2692,7 +3974,9 @@ impl Project {
                         continue;
                     }
                     let blocked = all.iter().any(|o| {
-                        (o.pos[axis] - p.pos[axis]).abs() < 0.05 && o.pos[other] > p.pos[other] + 0.05 && o.pos[other] < q.pos[other] - 0.05
+                        (o.pos[axis] - p.pos[axis]).abs() < 0.05
+                            && o.pos[other] > p.pos[other] + 0.05
+                            && o.pos[other] < q.pos[other] - 0.05
                     });
                     if !blocked {
                         pairs.push((p.pos, q.pos));
@@ -2720,11 +4004,19 @@ impl Project {
     /// Edit → Unconnect: remove the connection lines attached to the pins of these symbols.
     /// (Signals in Ohmline follow the connections, so a removed line takes its signal with it.)
     pub fn unconnect(&mut self, gates: &[Id]) -> usize {
-        let pins: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| gates.contains(&p.gate)).collect();
+        let pins: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self)
+            .into_iter()
+            .filter(|p| gates.contains(&p.gate))
+            .collect();
         let mut n = 0;
         for pp in pins {
             if let Some(node) = self.node_at(pp.sheet, pp.pos) {
-                let ws: Vec<Id> = self.wires.values().filter(|w| w.a == node || w.b == node).map(|w| w.id).collect();
+                let ws: Vec<Id> = self
+                    .wires
+                    .values()
+                    .filter(|w| w.a == node || w.b == node)
+                    .map(|w| w.id)
+                    .collect();
                 for w in ws {
                     self.delete_wire(w);
                     n += 1;
@@ -2737,7 +4029,10 @@ impl Project {
 
     /// Sheet positions of every placed pin, rounded (for "is this node on a pin?").
     pub fn pin_keys(&self) -> std::collections::HashSet<(Id, i64, i64)> {
-        crate::engine::pin_points(self).iter().map(|pp| pin_key(pp.sheet, pp.pos)).collect()
+        crate::engine::pin_points(self)
+            .iter()
+            .map(|pp| pin_key(pp.sheet, pp.pos))
+            .collect()
     }
 
     /// U8: join wire segments that continue each other in a straight line into one wire, so a
@@ -2780,7 +4075,9 @@ impl Project {
                 let between = (f1.x - n.x) * (f2.x - n.x) + (f1.y - n.y) * (f2.y - n.y) < 0.0;
                 ((horiz || vert) && between).then_some((*nid, w1.id, w2.id, f2.id))
             });
-            let Some((nid, keep, drop, far2)) = joint else { break };
+            let Some((nid, keep, drop, far2)) = joint else {
+                break;
+            };
             self.wires.remove(&drop);
             if let Some(w) = self.wires.get_mut(&keep) {
                 if w.a == nid {
@@ -2810,10 +4107,19 @@ impl Project {
         let open_in = |nid: &Id| {
             deg.get(nid) == Some(&1)
                 && self.nodes.get(nid).is_some_and(|n| {
-                    n.x >= lo[0] - 0.01 && n.x <= hi[0] + 0.01 && n.y >= lo[1] - 0.01 && n.y <= hi[1] + 0.01 && !pins.contains(&pin_key(sheet, [n.x, n.y]))
+                    n.x >= lo[0] - 0.01
+                        && n.x <= hi[0] + 0.01
+                        && n.y >= lo[1] - 0.01
+                        && n.y <= hi[1] + 0.01
+                        && !pins.contains(&pin_key(sheet, [n.x, n.y]))
                 })
         };
-        let mut out: Vec<Id> = self.wires.values().filter(|w| w.sheet == sheet && (open_in(&w.a) || open_in(&w.b))).map(|w| w.id).collect();
+        let mut out: Vec<Id> = self
+            .wires
+            .values()
+            .filter(|w| w.sheet == sheet && (open_in(&w.a) || open_in(&w.b)))
+            .map(|w| w.id)
+            .collect();
         out.sort();
         out
     }
@@ -2821,10 +4127,13 @@ impl Project {
     /// Drop wires that shrank to nothing, joining their two nodes into one.
     pub fn remove_zero_wires(&mut self) {
         loop {
-            let zero = self.wires.values().find(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
-                (Some(a), Some(b)) => (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01,
-                _ => true,
-            });
+            let zero =
+                self.wires
+                    .values()
+                    .find(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                        (Some(a), Some(b)) => (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() < 0.01,
+                        _ => true,
+                    });
             let Some(w) = zero.cloned() else { break };
             self.wires.remove(&w.id);
             if w.a != w.b && self.nodes.contains_key(&w.a) {
@@ -2841,7 +4150,8 @@ impl Project {
         }
         // wires that now join a node to itself, and nodes left without wires
         self.wires.retain(|_, w| w.a != w.b);
-        let used: std::collections::HashSet<Id> = self.wires.values().flat_map(|w| [w.a, w.b]).collect();
+        let used: std::collections::HashSet<Id> =
+            self.wires.values().flat_map(|w| [w.a, w.b]).collect();
         self.nodes.retain(|id, _| used.contains(id));
     }
 
@@ -2850,8 +4160,13 @@ impl Project {
     /// and its crossing wire stretches; an end held by a pin, a junction or a straight
     /// continuation stays where it is and gets a short right-angled jog to the moved segment.
     pub fn drag_segment(&mut self, wid: Id, delta: [f32; 2]) {
-        let Some(w) = self.wires.get(&wid).cloned() else { return };
-        let (Some(a), Some(b)) = (self.nodes.get(&w.a).cloned(), self.nodes.get(&w.b).cloned()) else { return };
+        let Some(w) = self.wires.get(&wid).cloned() else {
+            return;
+        };
+        let (Some(a), Some(b)) = (self.nodes.get(&w.a).cloned(), self.nodes.get(&w.b).cloned())
+        else {
+            return;
+        };
         let eps = 0.01;
         let horizontal = (a.y - b.y).abs() < eps;
         let vertical = (a.x - b.x).abs() < eps;
@@ -2867,7 +4182,12 @@ impl Project {
         }
         let pins = self.pin_keys();
         for (end, end_node) in [(0, &a), (1, &b)] {
-            let others: Vec<Wire> = self.wires.values().filter(|x| x.id != wid && (x.a == end_node.id || x.b == end_node.id)).cloned().collect();
+            let others: Vec<Wire> = self
+                .wires
+                .values()
+                .filter(|x| x.id != wid && (x.a == end_node.id || x.b == end_node.id))
+                .cloned()
+                .collect();
             let on_pin = pins.contains(&pin_key(end_node.sheet, [end_node.x, end_node.y]));
             // a free end: every other wire there runs along the drag direction (a corner, or a
             // T-junction on a line crossing the segment), so the end slides along that line
@@ -2875,7 +4195,18 @@ impl Project {
                 && !others.is_empty()
                 && others.iter().all(|o| {
                     let far = if o.a == end_node.id { o.b } else { o.a };
-                    self.nodes.get(&far).map(|f| if horizontal { (f.x - end_node.x).abs() < eps } else if vertical { (f.y - end_node.y).abs() < eps } else { false }).unwrap_or(false)
+                    self.nodes
+                        .get(&far)
+                        .map(|f| {
+                            if horizontal {
+                                (f.x - end_node.x).abs() < eps
+                            } else if vertical {
+                                (f.y - end_node.y).abs() < eps
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false)
                 });
             let np = [end_node.x + d[0], end_node.y + d[1]];
             if free || (others.is_empty() && !on_pin) {
@@ -2885,7 +4216,15 @@ impl Project {
             } else {
                 // keep the end, add a jog
                 let nid = self.alloc();
-                self.nodes.insert(nid, Node { id: nid, sheet: w.sheet, x: np[0], y: np[1] });
+                self.nodes.insert(
+                    nid,
+                    Node {
+                        id: nid,
+                        sheet: w.sheet,
+                        x: np[0],
+                        y: np[1],
+                    },
+                );
                 let wm = self.wires.get_mut(&wid).unwrap();
                 if end == 0 {
                     wm.a = nid;
@@ -2893,7 +4232,15 @@ impl Project {
                     wm.b = nid;
                 }
                 let jid = self.alloc();
-                self.wires.insert(jid, Wire { id: jid, a: end_node.id, b: nid, ..w.clone() });
+                self.wires.insert(
+                    jid,
+                    Wire {
+                        id: jid,
+                        a: end_node.id,
+                        b: nid,
+                        ..w.clone()
+                    },
+                );
             }
         }
         self.remove_zero_wires();
@@ -2902,7 +4249,9 @@ impl Project {
 
     /// Move a wire node (junction dot, bend or open end) to `to`; its wires stay orthogonal.
     pub fn move_node(&mut self, nid: Id, to: [f32; 2], grid: f32) {
-        let Some(n) = self.nodes.get_mut(&nid) else { return };
+        let Some(n) = self.nodes.get_mut(&nid) else {
+            return;
+        };
         let old = [n.x, n.y];
         n.x = to[0];
         n.y = to[1];
@@ -2913,7 +4262,16 @@ impl Project {
     /// (G56). Wires whose two endpoints both move keep their exact shape; wires leading out to
     /// unselected nodes stay connected and re-route orthogonally. Returns false and restores
     /// the sheet if the move creates layout conflicts.
-    pub fn move_selection(&mut self, sheet: Id, gates: &[Id], wires: &[Id], texts: &[Id], fields: &[Id], delta: [f32; 2], grid: f32) -> bool {
+    pub fn move_selection(
+        &mut self,
+        sheet: Id,
+        gates: &[Id],
+        wires: &[Id],
+        texts: &[Id],
+        fields: &[Id],
+        delta: [f32; 2],
+        grid: f32,
+    ) -> bool {
         self.move_selection_with_images(sheet, gates, wires, texts, fields, &[], delta, grid)
     }
 
@@ -2942,8 +4300,18 @@ impl Project {
         );
         let before_conflicts = self.conflicts(sheet);
 
-        let gate_set: std::collections::HashSet<Id> = gates.iter().copied().filter(|id| self.gates.get(id).map(|g| g.sheet == Some(sheet)).unwrap_or(false)).collect();
-        let mut moving_nodes: std::collections::BTreeMap<Id, [f32; 2]> = std::collections::BTreeMap::new();
+        let gate_set: std::collections::HashSet<Id> = gates
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.gates
+                    .get(id)
+                    .map(|g| g.sheet == Some(sheet))
+                    .unwrap_or(false)
+            })
+            .collect();
+        let mut moving_nodes: std::collections::BTreeMap<Id, [f32; 2]> =
+            std::collections::BTreeMap::new();
 
         // 1. Nodes attached to pins of moved gates
         for pp in crate::engine::pin_points(self) {
@@ -2956,13 +4324,16 @@ impl Project {
             }
         }
         // 2. Endpoints of explicitly selected wires, except nodes pinned to unselected gates
-        let unmoved_pins: std::collections::HashSet<(Id, i64, i64)> = crate::engine::pin_points(self)
-            .into_iter()
-            .filter(|pp| pp.sheet == sheet && !gate_set.contains(&pp.gate))
-            .map(|pp| pin_key(sheet, pp.pos))
-            .collect();
+        let unmoved_pins: std::collections::HashSet<(Id, i64, i64)> =
+            crate::engine::pin_points(self)
+                .into_iter()
+                .filter(|pp| pp.sheet == sheet && !gate_set.contains(&pp.gate))
+                .map(|pp| pin_key(sheet, pp.pos))
+                .collect();
         for wid in wires {
-            let Some(w) = self.wires.get(wid) else { continue };
+            let Some(w) = self.wires.get(wid) else {
+                continue;
+            };
             if w.sheet != sheet {
                 continue;
             }
@@ -2978,7 +4349,8 @@ impl Project {
         if gate_set.len() >= 2 {
             let d = crate::engine::compute(self);
             for wn in &d.wirenets {
-                let own = !wn.pins.is_empty() && wn.pins.iter().all(|&i| gate_set.contains(&d.pins[i].gate));
+                let own = !wn.pins.is_empty()
+                    && wn.pins.iter().all(|&i| gate_set.contains(&d.pins[i].gate));
                 if own {
                     for wid in &wn.wires {
                         if let Some(w) = self.wires.get(wid) {
@@ -3001,7 +4373,8 @@ impl Project {
                 g.y += delta[1];
             }
         }
-        let moved_list: Vec<(Id, [f32; 2])> = moving_nodes.iter().map(|(id, p)| (*id, *p)).collect();
+        let moved_list: Vec<(Id, [f32; 2])> =
+            moving_nodes.iter().map(|(id, p)| (*id, *p)).collect();
         for (nid, old) in &moved_list {
             if let Some(n) = self.nodes.get_mut(nid) {
                 n.x = old[0] + delta[0];
@@ -3062,7 +4435,15 @@ impl Project {
         let mut v: Vec<(u8, u32, (String, u64, String), Id)> = self
             .devices
             .values()
-            .filter(|d| d.name == strip && d.hla == hla && d.loc == loc && self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false))
+            .filter(|d| {
+                d.name == strip
+                    && d.hla == hla
+                    && d.loc == loc
+                    && self
+                        .device_comp(d)
+                        .map(|c| c.kind == CompKind::Terminal)
+                        .unwrap_or(false)
+            })
             .map(|d| {
                 let tno = d.pin_names.values().next().cloned().unwrap_or_default();
                 let (has, ord) = match d.strip_order {
@@ -3081,7 +4462,12 @@ impl Project {
         let mut v: Vec<(u8, u32, (String, u64, String), Id)> = self
             .devices
             .values()
-            .filter(|d| self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) && self.designation(d) == designation)
+            .filter(|d| {
+                self.device_comp(d)
+                    .map(|c| c.kind == CompKind::Terminal)
+                    .unwrap_or(false)
+                    && self.designation(d) == designation
+            })
             .map(|d| {
                 let tno = d.pin_names.values().next().cloned().unwrap_or_default();
                 let (has, ord) = match d.strip_order {
@@ -3105,16 +4491,26 @@ impl Project {
         let Some(d) = self.devices.get(&dev_id).cloned() else {
             return Err("terminal does not exist".into());
         };
-        if !self.device_comp(&d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+        if !self
+            .device_comp(&d)
+            .map(|c| c.kind == CompKind::Terminal)
+            .unwrap_or(false)
+        {
             return Err("device is not a terminal".into());
         }
         let cur_order = self.strip_terminals(&d.name, &d.hla, &d.loc);
-        let clash = cur_order
-            .iter()
-            .filter(|&&id| id != dev_id)
-            .any(|id| self.devices.get(id).and_then(|o| o.pin_names.values().next()).map(|v| v == new_no).unwrap_or(false));
+        let clash = cur_order.iter().filter(|&&id| id != dev_id).any(|id| {
+            self.devices
+                .get(id)
+                .and_then(|o| o.pin_names.values().next())
+                .map(|v| v == new_no)
+                .unwrap_or(false)
+        });
         if clash {
-            return Err(format!("terminal number {new_no} is already used on {}", self.designation(&d)));
+            return Err(format!(
+                "terminal number {new_no} is already used on {}",
+                self.designation(&d)
+            ));
         }
         // Preserve the strip's sequence if renaming would otherwise jump it by number
         for (idx, id) in cur_order.iter().enumerate() {
@@ -3143,9 +4539,13 @@ impl Project {
 
     /// Move terminal `dev_id` to 0-based index `to_index` within its strip without renaming any terminal (G33).
     pub fn reorder_terminal_in_strip(&mut self, dev_id: Id, to_index: usize) -> bool {
-        let Some(d) = self.devices.get(&dev_id).cloned() else { return false };
+        let Some(d) = self.devices.get(&dev_id).cloned() else {
+            return false;
+        };
         let mut order = self.strip_terminals(&d.name, &d.hla, &d.loc);
-        let Some(cur) = order.iter().position(|&id| id == dev_id) else { return false };
+        let Some(cur) = order.iter().position(|&id| id == dev_id) else {
+            return false;
+        };
         let target = to_index.min(order.len().saturating_sub(1));
         if cur == target {
             return false;
@@ -3201,12 +4601,23 @@ impl Project {
 
 pub fn terminal_natural_key(s: &str) -> (String, u64, String) {
     let i = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
-    let j = s[i..].find(|c: char| !c.is_ascii_digit()).map(|k| i + k).unwrap_or(s.len());
-    (s[..i].to_string(), s[i..j].parse::<u64>().unwrap_or(0), s[j..].to_string())
+    let j = s[i..]
+        .find(|c: char| !c.is_ascii_digit())
+        .map(|k| i + k)
+        .unwrap_or(s.len());
+    (
+        s[..i].to_string(),
+        s[i..j].parse::<u64>().unwrap_or(0),
+        s[j..].to_string(),
+    )
 }
 
 pub fn pin_key(sheet: Id, p: [f32; 2]) -> (Id, i64, i64) {
-    (sheet, (p[0] * 20.0).round() as i64, (p[1] * 20.0).round() as i64)
+    (
+        sheet,
+        (p[0] * 20.0).round() as i64,
+        (p[1] * 20.0).round() as i64,
+    )
 }
 
 pub fn dist2(a: [f32; 2], b: [f32; 2]) -> f32 {
@@ -3231,7 +4642,11 @@ pub fn point_on_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2], tol: f32) -> bool
 pub fn seg_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     let ab = [b[0] - a[0], b[1] - a[1]];
     let len2 = ab[0] * ab[0] + ab[1] * ab[1];
-    let t = if len2 < 1e-6 { 0.0 } else { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) };
+    let t = if len2 < 1e-6 {
+        0.0
+    } else {
+        (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0)
+    };
     dist2(p, [a[0] + ab[0] * t, a[1] + ab[1] * t]).sqrt()
 }
 
@@ -3279,8 +4694,19 @@ pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
         letter_code: "S".into(),
         price: 0.0,
         attributes: BTreeMap::new(),
-        pins: nodes.iter().map(|n| PinDef { no: *n, name: n.to_string() }).collect(),
-        gates: vec![GateDef { no: 1, symbol: sym.name.clone(), map: nodes.iter().map(|n| (*n, *n)).collect(), slaves: vec![] }],
+        pins: nodes
+            .iter()
+            .map(|n| PinDef {
+                no: *n,
+                name: n.to_string(),
+            })
+            .collect(),
+        gates: vec![GateDef {
+            no: 1,
+            symbol: sym.name.clone(),
+            map: nodes.iter().map(|n| (*n, *n)).collect(),
+            slaves: vec![],
+        }],
         image_path: String::new(),
         picture: None,
     }
@@ -3337,7 +4763,13 @@ impl Project {
             let paper = self.frame.paper;
             let (c, r) = (self.frame.columns, self.frame.rows);
             let name = self.frame.name.clone();
-            self.frame = FrameDef { name, paper, columns: c, rows: r, ..FrameDef::default() };
+            self.frame = FrameDef {
+                name,
+                paper,
+                columns: c,
+                rows: r,
+                ..FrameDef::default()
+            };
         } else if self.frame.version < FRAME_VERSION {
             self.frame.version = FRAME_VERSION;
         }

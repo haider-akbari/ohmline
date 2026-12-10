@@ -7,7 +7,9 @@
 /// Deflate every stream that has no filter yet (except XMP metadata, kept readable for PDF/A).
 pub fn compress_streams(objs: &mut [Vec<u8>]) {
     for o in objs.iter_mut() {
-        let Some((dict, data)) = split_stream(o) else { continue };
+        let Some((dict, data)) = split_stream(o) else {
+            continue;
+        };
         let d = String::from_utf8_lossy(dict).to_string();
         if d.contains("/Filter") || d.contains("/Type /Metadata") || data.len() < 64 {
             continue;
@@ -45,7 +47,10 @@ fn replace_length(d: &str, len: usize) -> String {
         out.push_str(&rest[..i]);
         let after = &rest[i + 7..];
         if after.starts_with(' ') {
-            let num_end = after[1..].find(|c: char| !c.is_ascii_digit()).map(|k| k + 1).unwrap_or(after.len());
+            let num_end = after[1..]
+                .find(|c: char| !c.is_ascii_digit())
+                .map(|k| k + 1)
+                .unwrap_or(after.len());
             out.push_str(&format!("/Length {len}"));
             rest = &after[num_end..];
         } else {
@@ -60,8 +65,8 @@ fn replace_length(d: &str, len: usize) -> String {
 // ───────────────────────────── encryption ─────────────────────────────
 
 const PAD: [u8; 32] = [
-    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE,
-    0x64, 0x53, 0x69, 0x7A,
+    0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08,
+    0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
 ];
 
 /// Permissions of a protected file.
@@ -91,7 +96,10 @@ impl Permissions {
 
 fn pad(pw: &str) -> [u8; 32] {
     let mut out = PAD;
-    let b: Vec<u8> = pw.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect();
+    let b: Vec<u8> = pw
+        .chars()
+        .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })
+        .collect();
     let n = b.len().min(32);
     out[..n].copy_from_slice(&b[..n]);
     out[n..].copy_from_slice(&PAD[..32 - n]);
@@ -101,7 +109,13 @@ fn pad(pw: &str) -> [u8; 32] {
 /// Encrypt all objects (strings and streams) with the standard security handler, revision 3,
 /// 128-bit RC4. Returns the `/Encrypt` dictionary to add as a new object; `id` is the first
 /// element of the trailer `/ID`. Object numbers are `index + 1`, generation 0.
-pub fn encrypt(objs: &mut [Vec<u8>], user: &str, owner: &str, perms: Permissions, id: &[u8; 16]) -> String {
+pub fn encrypt(
+    objs: &mut [Vec<u8>],
+    user: &str,
+    owner: &str,
+    perms: Permissions,
+    id: &[u8; 16],
+) -> String {
     let owner = if owner.is_empty() { user } else { owner };
     let p = perms.p();
     // O entry (algorithm 3)
@@ -151,7 +165,11 @@ pub fn encrypt(objs: &mut [Vec<u8>], user: &str, owner: &str, perms: Permissions
         }
         *obj = n;
     }
-    format!("<< /Filter /Standard /V 2 /R 3 /Length 128 /P {p} /O <{}> /U <{}> >>", hex(&o), hex(&u))
+    format!(
+        "<< /Filter /Standard /V 2 /R 3 /Length 128 /P {p} /O <{}> /U <{}> >>",
+        hex(&o),
+        hex(&u)
+    )
 }
 
 /// Replace every literal `( … )` and hex `< … >` string in a dictionary by its encrypted hex form.
@@ -209,12 +227,23 @@ fn encrypt_strings(d: &[u8], key: &[u8]) -> Vec<u8> {
                 out.push(b'>');
             }
             b'<' if i + 1 < d.len() && d[i + 1] != b'<' => {
-                let end = d[i..].iter().position(|&c| c == b'>').map(|k| i + k).unwrap_or(d.len() - 1);
-                let digits: Vec<u8> = d[i + 1..end].iter().copied().filter(|c| c.is_ascii_hexdigit()).collect();
+                let end = d[i..]
+                    .iter()
+                    .position(|&c| c == b'>')
+                    .map(|k| i + k)
+                    .unwrap_or(d.len() - 1);
+                let digits: Vec<u8> = d[i + 1..end]
+                    .iter()
+                    .copied()
+                    .filter(|c| c.is_ascii_hexdigit())
+                    .collect();
                 let mut bytes = vec![];
                 for ch in digits.chunks(2) {
                     let hi = (ch[0] as char).to_digit(16).unwrap_or(0);
-                    let lo = ch.get(1).and_then(|c| (*c as char).to_digit(16)).unwrap_or(0);
+                    let lo = ch
+                        .get(1)
+                        .and_then(|c| (*c as char).to_digit(16))
+                        .unwrap_or(0);
                     bytes.push((hi * 16 + lo) as u8);
                 }
                 out.push(b'<');
@@ -259,11 +288,15 @@ pub fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
 
 pub fn md5(input: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
-    let k: Vec<u32> = (0..64).map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32).collect();
-    let (mut a0, mut b0, mut c0, mut d0) = (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
+    let k: Vec<u32> = (0..64)
+        .map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32)
+        .collect();
+    let (mut a0, mut b0, mut c0, mut d0) =
+        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
     let mut msg = input.to_vec();
     let bits = (input.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -272,7 +305,10 @@ pub fn md5(input: &[u8]) -> [u8; 16] {
     }
     msg.extend_from_slice(&bits.to_le_bytes());
     for chunk in msg.chunks(64) {
-        let m: Vec<u32> = chunk.chunks(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+        let m: Vec<u32> = chunk
+            .chunks(4)
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+            .collect();
         let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
         for i in 0..64 {
             let (f, g) = match i / 16 {
@@ -305,11 +341,17 @@ mod tests {
     #[test]
     fn md5_and_rc4_known_vectors() {
         assert_eq!(hex(&md5(b"")), "D41D8CD98F00B204E9800998ECF8427E");
-        assert_eq!(hex(&md5(b"The quick brown fox jumps over the lazy dog")), "9E107D9D372BB6826BD81D3542A419D6");
+        assert_eq!(
+            hex(&md5(b"The quick brown fox jumps over the lazy dog")),
+            "9E107D9D372BB6826BD81D3542A419D6"
+        );
         assert_eq!(hex(&rc4(b"Key", b"Plaintext")), "BBF316E8D940AF0AD3");
     }
     #[test]
     fn length_is_replaced_but_not_length1() {
-        assert_eq!(replace_length("<< /Length 10 /Length1 10 >>", 5), "<< /Length 5 /Length1 10 >>");
+        assert_eq!(
+            replace_length("<< /Length 10 /Length1 10 >>", 5),
+            "<< /Length 5 /Length1 10 >>"
+        );
     }
 }

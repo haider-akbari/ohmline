@@ -7,7 +7,10 @@ use crate::model::*;
 use crate::render::{self, Pen, Rgb};
 use crate::reports;
 use crate::seed;
-use eframe::egui::{self, pos2, vec2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use eframe::egui::{
+    self, pos2, vec2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
+    Vec2,
+};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -33,20 +36,44 @@ pub(crate) enum Sel {
 #[derive(Clone, PartialEq)]
 pub(crate) enum Tool {
     /// Insert → Field: frame an area with its own assignment and location
-    Field { start: Option<[f32; 2]> },
+    Field {
+        start: Option<[f32; 2]>,
+    },
     Select,
     Wire(Vec<[f32; 2]>),
-    PlaceComp { name: String, version: u32, rot: u8 },
-    PlaceGate { gate: Id, rot: u8 },
+    PlaceComp {
+        name: String,
+        version: u32,
+        rot: u8,
+    },
+    PlaceGate {
+        gate: Id,
+        rot: u8,
+    },
     Text,
     /// Z: drag/click a zoom window
-    Zoom { start: Option<[f32; 2]> },
+    Zoom {
+        start: Option<[f32; 2]>,
+    },
     /// Ctrl+V / Ctrl+D: copied symbols follow the cursor until clicked
-    Paste { items: Vec<ClipItem> },
+    Paste {
+        items: Vec<ClipItem>,
+    },
     /// Insert → Autoconnect: frame an area; free pins facing each other get connected
-    Autoconnect { vertical: bool, horizontal: bool, start: Option<[f32; 2]> },
+    Autoconnect {
+        vertical: bool,
+        horizontal: bool,
+        start: Option<[f32; 2]>,
+    },
     /// Terminals of one strip: each click places the next terminal number; Esc ends
-    PlaceTerminal { strip: String, hla: String, loc: String, comp: String, version: u32, rot: u8 },
+    PlaceTerminal {
+        strip: String,
+        hla: String,
+        loc: String,
+        comp: String,
+        version: u32,
+        rot: u8,
+    },
 }
 
 /// One copied symbol: its device (so symbols of one device stay one device), component, gate and offset.
@@ -154,7 +181,11 @@ pub(crate) struct Drag {
 
 #[derive(Clone, Debug)]
 pub(crate) enum PendingPinAction {
-    ChangeComponent { dev_id: Id, name: String, version: u32 },
+    ChangeComponent {
+        dev_id: Id,
+        name: String,
+        version: u32,
+    },
     UpdateFromLibrary,
 }
 
@@ -279,6 +310,11 @@ pub struct App {
     pub(crate) clip_wires: Vec<ClipWire>,
     /// the wires of the paste in progress (turned with R / X / Y like its symbols, G30)
     pub(crate) paste_wires: Vec<ClipWire>,
+    /// Name of the macro on the cursor (G37); its wires never fall back to the clipboard's.
+    pub(crate) paste_macro: Option<String>,
+    pub(crate) macro_dialog: Option<crate::macros::MacroDialog>,
+    pub(crate) options_dialog: Option<crate::options_ui::OptionsDialog>,
+    pub(crate) plc_dialog: Option<crate::plc_ui::PlcDialog>,
     /// the frame of the last area selection and the symbols it selected (G30)
     pub(crate) sel_frame: Option<([f32; 2], [f32; 2], Vec<Id>)>,
     /// The source wires of the last copy (a cut removes them).
@@ -390,31 +426,54 @@ impl App {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
             .unwrap_or_else(|| PathBuf::from("library.ohmlib"));
-        let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", env!("CARGO_PKG_VERSION"))];
-        let mut lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
+        let mut messages = vec![format!(
+            "Ohmline {} (independent electrical CAD) 64 Bit",
+            env!("CARGO_PKG_VERSION")
+        )];
+        let mut lib = match std::fs::read_to_string(&lib_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Library>(&s).ok())
+        {
             Some(l) if shot.is_none() => {
-                messages.push(format!("I - Library {} loaded: {} components, {} symbols", lib_path.display(), l.components.len(), l.symbols.len()));
+                messages.push(format!(
+                    "I - Library {} loaded: {} components, {} symbols",
+                    lib_path.display(),
+                    l.components.len(),
+                    l.symbols.len()
+                ));
                 l
             }
             _ => {
                 let l = seed::library();
-                messages.push(format!("I - Built-in library: {} components, {} symbols", l.components.len(), l.symbols.len()));
+                messages.push(format!(
+                    "I - Built-in library: {} components, {} symbols",
+                    l.components.len(),
+                    l.symbols.len()
+                ));
                 l
             }
         };
         lib.ensure_builtin_frames();
         let added = seed::add_missing_symbols(&mut lib);
         if added > 0 {
-            messages.push(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
+            messages.push(format!(
+                "I - {added} built-in symbol(s) added to the symbol list (saved with the library)"
+            ));
         }
+        seed::add_missing_macros(&mut lib);
         let added = seed::add_missing_components(&mut lib);
         if added > 0 {
-            messages.push(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
+            messages.push(format!(
+                "I - {added} built-in component(s) added to the database (saved with the library)"
+            ));
         }
         let mut project = seed::demo_project(&lib);
         let mut path = None;
         if let Some(p) = open {
-            match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
+            match std::fs::read_to_string(&p)
+                .map_err(|e| e.to_string())
+                .and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string()))
+            {
                 Ok(mut pr) => {
                     pr.upgrade_frame();
                     project = pr;
@@ -434,16 +493,29 @@ impl App {
             derived.potentials.len()
         ));
         let args: Vec<String> = std::env::args().collect();
-        let start = args.iter().position(|a| a == "--sheet").and_then(|i| args.get(i + 1)).cloned();
+        let start = args
+            .iter()
+            .position(|a| a == "--sheet")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
         let cur_sheet = if let Some(n) = start {
-            project.sheets.iter().find(|s| s.name == n).map(|s| s.id).unwrap_or(0)
+            project
+                .sheets
+                .iter()
+                .find(|s| s.name == n)
+                .map(|s| s.id)
+                .unwrap_or(0)
         } else if shot.is_some() || path.is_none() {
             project.sheets.first().map(|s| s.id).unwrap_or(0)
         } else {
             // File opened from disk starts with no sheet open (G15 / e3_strict)
             0
         };
-        let open_sheets = if cur_sheet != 0 { vec![cur_sheet] } else { vec![] };
+        let open_sheets = if cur_sheet != 0 {
+            vec![cur_sheet]
+        } else {
+            vec![]
+        };
         App {
             lib,
             lib_path,
@@ -470,7 +542,11 @@ impl App {
             sel: None,
             hi_net: None,
             drag: None,
-            left_tab: if args.iter().any(|a| a == "--devices") { LeftTab::Devices } else { LeftTab::Sheet },
+            left_tab: if args.iter().any(|a| a == "--devices") {
+                LeftTab::Devices
+            } else {
+                LeftTab::Sheet
+            },
             right_tab: RightTab::Component,
             bottom_tab: BottomTab::Messages,
             filter_article: String::new(),
@@ -491,7 +567,12 @@ impl App {
             wire_color: "BK".into(),
             wire_section: "1.5".into(),
             text_h: 2.5,
-            shot: shot.map(|path| Shot { path, frame: 0, requested: false, done: Arc::new(Mutex::new(None)) }),
+            shot: shot.map(|path| Shot {
+                path,
+                frame: 0,
+                requested: false,
+                done: Arc::new(Mutex::new(None)),
+            }),
             last_title: String::new(),
             focus_canvas: false,
             sheet_sel: Default::default(),
@@ -508,6 +589,10 @@ impl App {
             clipboard: vec![],
             clip_wires: vec![],
             paste_wires: vec![],
+            paste_macro: None,
+            macro_dialog: None,
+            options_dialog: None,
+            plc_dialog: None,
             sel_frame: None,
             clip_wire_ids: vec![],
             label_drag: None,
@@ -525,7 +610,7 @@ impl App {
             show_rotdlg: false,
             fullscreen: false,
             zoom_req: None,
-            
+
             rubber: None,
             wdrag: None,
             dnd: false,
@@ -611,7 +696,8 @@ impl App {
         }
     }
     pub(crate) fn ensure_sheet(&mut self) {
-        self.open_sheets.retain(|id| self.project.sheet(*id).is_some());
+        self.open_sheets
+            .retain(|id| self.project.sheet(*id).is_some());
         if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_none() {
             self.cur_sheet = self.open_sheets.last().copied().unwrap_or(0);
         }
@@ -661,6 +747,9 @@ impl App {
 
     pub(crate) fn refresh(&mut self) {
         if self.derived.rev != self.project.rev {
+            if self.project.park_inactive_members() > 0 {
+                self.clear_selection();
+            }
             self.derived = engine::compute(&self.project);
             // report sheets follow the data: a page set that no longer matches is redone
             // before anything draws or exports it (G26)
@@ -682,21 +771,35 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         {
             match serde_json::to_string_pretty(&self.project) {
-                Ok(s) => crate::web::project_save(s, as_new, format!("{}.ohm", self.project.name), self.project.rev),
+                Ok(s) => crate::web::project_save(
+                    s,
+                    as_new,
+                    format!("{}.ohm", self.project.name),
+                    self.project.rev,
+                ),
                 Err(e) => self.log(format!("E - Save failed: {e}")),
             }
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         let path = if as_new || self.path.is_none() {
-            rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).set_file_name(format!("{}.ohm", self.project.name)).save_file()
+            rfd::FileDialog::new()
+                .add_filter("Ohmline project", &["ohm"])
+                .set_file_name(format!("{}.ohm", self.project.name))
+                .save_file()
         } else {
             self.path.clone()
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let Some(path) = path else { return };
+        let Some(path) = path
+        else {
+            return;
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        match serde_json::to_string_pretty(&self.project).map_err(|e| e.to_string()).and_then(|s| write_safely(&path, s.as_bytes())) {
+        match serde_json::to_string_pretty(&self.project)
+            .map_err(|e| e.to_string())
+            .and_then(|s| write_safely(&path, s.as_bytes()))
+        {
             Ok(()) => {
                 self.log(format!("I - Project saved to {}", path.display()));
                 self.path = Some(path);
@@ -742,12 +845,17 @@ impl App {
         let mut open = true;
         let mut answer = None;
         let name = self.project.name.clone();
-        crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.label(format!("Do you want to save the changes to project '{name}'?"));
-            ui.add_space(10.0);
-            answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true), ("Cancel", true)]);
-        });
+        crate::dialog::Dialog::new("Ohmline")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "Do you want to save the changes to project '{name}'?"
+                ));
+                ui.add_space(10.0);
+                answer =
+                    crate::dialog::buttons(ui, &[("Yes", true), ("No", true), ("Cancel", true)]);
+            });
         match (answer, open) {
             (Some(0), _) => {
                 self.pending_file = None;
@@ -780,7 +888,12 @@ impl App {
         crate::web::project_open();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(path) = rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Ohmline project", &["ohm"])
+                .pick_file()
+            else {
+                return;
+            };
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
             self.load_project_text(path, text);
         }
@@ -799,7 +912,11 @@ impl App {
                 self.clear_selection();
                 if self.shot.is_some() {
                     self.cur_sheet = self.project.sheets.first().map(|s| s.id).unwrap_or(0);
-                    self.open_sheets = if self.cur_sheet != 0 { vec![self.cur_sheet] } else { vec![] };
+                    self.open_sheets = if self.cur_sheet != 0 {
+                        vec![self.cur_sheet]
+                    } else {
+                        vec![]
+                    };
                 } else {
                     // G15: opening an existing project starts with no sheet open
                     self.open_sheets.clear();
@@ -828,16 +945,27 @@ impl App {
         self.path = None;
         #[cfg(target_arch = "wasm32")]
         crate::web::project_forget();
-        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or(self.project.sheets[0].id);
+        self.cur_sheet = self
+            .project
+            .sheets
+            .iter()
+            .find(|s| s.doc_type == DocType::Schematic)
+            .map(|s| s.id)
+            .unwrap_or(self.project.sheets[0].id);
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
         self.clear_selection();
-        self.log(format!("I - New project created from the template: {}", t.label()));
+        self.log(format!(
+            "I - New project created from the template: {}",
+            t.label()
+        ));
     }
 
     /// The File ▸ New template choice (G13).
     pub(crate) fn new_project_window(&mut self, ctx: &egui::Context) {
-        let Some(mut pick) = self.new_dialog else { return };
+        let Some(mut pick) = self.new_dialog else {
+            return;
+        };
         let mut open = true;
         let mut answer = None;
         crate::dialog::Dialog::new("New Project").open(&mut open).show(ctx, |ui| {
@@ -873,22 +1001,41 @@ impl App {
         self.refresh();
         let which: Vec<Id> = match range {
             1 if self.cur_sheet != 0 => vec![self.cur_sheet],
-            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
+            2 if !self.sheet_sel.is_empty() => self
+                .project
+                .sheets
+                .iter()
+                .filter(|s| self.sheet_sel.contains(&s.id))
+                .map(|s| s.id)
+                .collect(),
             _ => self.project.sheets.iter().map(|s| s.id).collect(),
         };
-        let opts = render::PdfOptions { user_password: String::new(), owner_password: String::new(), pdf_a: false, ..opts };
-        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+        let opts = render::PdfOptions {
+            user_password: String::new(),
+            owner_password: String::new(),
+            pdf_a: false,
+            ..opts
+        };
+        let bytes =
+            render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
         #[cfg(target_arch = "wasm32")]
         {
             crate::web::print_pdf(&bytes);
-            self.log(format!("I - {} sheet(s) sent to the print dialog", which.len()));
+            self.log(format!(
+                "I - {} sheet(s) sent to the print dialog",
+                which.len()
+            ));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let path = std::env::temp_dir().join(format!("ohmline-print-{}.pdf", std::process::id()));
+            let path =
+                std::env::temp_dir().join(format!("ohmline-print-{}.pdf", std::process::id()));
             match std::fs::write(&path, &bytes) {
                 Ok(()) => match print_with_system(&path) {
-                    Ok(()) => self.log(format!("I - {} sheet(s) sent to the default printer", which.len())),
+                    Ok(()) => self.log(format!(
+                        "I - {} sheet(s) sent to the default printer",
+                        which.len()
+                    )),
                     Err(e) => {
                         self.log(format!("W - Printing failed ({e}); the PDF opens instead, print it from the viewer"));
                         open_with_system(&path);
@@ -916,7 +1063,12 @@ impl App {
         crate::web::pick_png(crate::web::PngTarget::Sheet);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(path) = rfd::FileDialog::new().add_filter("Image (PNG / JPEG)", &["png", "jpg", "jpeg"]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Image (PNG / JPEG)", &["png", "jpg", "jpeg"])
+                .pick_file()
+            else {
+                return;
+            };
             match std::fs::read(&path) {
                 Ok(b) => self.place_image(&path, &b),
                 Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
@@ -930,7 +1082,12 @@ impl App {
         crate::web::pick_png(crate::web::PngTarget::Logo(key.to_string()));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(path) = rfd::FileDialog::new().add_filter("Image (PNG / JPEG)", &["png", "jpg", "jpeg"]).pick_file() else { return };
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("Image (PNG / JPEG)", &["png", "jpg", "jpeg"])
+                .pick_file()
+            else {
+                return;
+            };
             match std::fs::read(&path) {
                 Ok(b) => self.set_logo(key, &path.display().to_string(), &b),
                 Err(e) => self.log(format!("E - Could not read image {}: {e}", path.display())),
@@ -942,7 +1099,11 @@ impl App {
         match image::load_from_memory(bytes) {
             Ok(im) => {
                 // keep the project small: logos are scaled down to at most 600 px wide
-                let im = if im.width() > 600 { im.resize(600, 600, image::imageops::FilterType::Triangle) } else { im };
+                let im = if im.width() > 600 {
+                    im.resize(600, 600, image::imageops::FilterType::Triangle)
+                } else {
+                    im
+                };
                 let rgba = im.to_rgba8();
                 let (w, h) = rgba.dimensions();
                 if let Some(e) = EmbeddedImage::from_rgba(w, h, rgba.as_raw()) {
@@ -974,21 +1135,39 @@ impl App {
         if pw == 0 || ph == 0 {
             return;
         }
-        let Some(emb) = EmbeddedImage::from_rgba(pw, ph, rgba.as_raw()) else { return };
+        let Some(emb) = EmbeddedImage::from_rgba(pw, ph, rgba.as_raw()) else {
+            return;
+        };
         let aspect = (ph as f32 / pw as f32).clamp(0.05, 20.0);
         let w_mm = 40.0;
         let h_mm = (w_mm * aspect).clamp(5.0, 200.0);
         let sf = self.project.sheet_frame(self.cur_sheet);
-        let at = self.mouse_mm.unwrap_or([sf.area_lo()[0] + 20.0, sf.area_lo()[1] + 20.0]);
+        let at = self
+            .mouse_mm
+            .unwrap_or([sf.area_lo()[0] + 20.0, sf.area_lo()[1] + 20.0]);
         let g = self.project.settings.grid_mm;
         let x = snap(at[0], g);
         let y = snap(at[1], g);
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png").to_string();
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image.png")
+            .to_string();
         self.checkpoint();
         let id = self.project.alloc();
         self.project.images.insert(
             id,
-            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None },
+            SheetImage {
+                id,
+                sheet: self.cur_sheet,
+                x,
+                y,
+                w: w_mm,
+                h: h_mm,
+                name: name.clone(),
+                image: emb,
+                dxf: None,
+            },
         );
         self.project.touch();
         self.clear_selection();
@@ -1007,8 +1186,17 @@ impl App {
         crate::web::pick_sheet_dxf();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let Some(path) = rfd::FileDialog::new().add_filter("AutoCAD DXF", &["dxf", "DXF"]).pick_file() else { return };
-            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("drawing.dxf").to_string();
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("AutoCAD DXF", &["dxf", "DXF"])
+                .pick_file()
+            else {
+                return;
+            };
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("drawing.dxf")
+                .to_string();
             match std::fs::read(&path) {
                 Ok(bytes) => self.place_dxf(&name, &String::from_utf8_lossy(&bytes)),
                 Err(e) => self.log(format!("E - Could not read DXF {}: {e}", path.display())),
@@ -1032,23 +1220,55 @@ impl App {
         };
         let sf = self.project.sheet_frame(self.cur_sheet);
         let (lo, hi) = (sf.area_lo(), sf.frame_hi());
-        let (aw, ah) = ((hi[0] - lo[0] - 20.0).max(20.0), (sf.title_y() - lo[1] - 20.0).max(20.0));
+        let (aw, ah) = (
+            (hi[0] - lo[0] - 20.0).max(20.0),
+            (sf.title_y() - lo[1] - 20.0).max(20.0),
+        );
         let (mut w, mut h) = (dg.w.max(1.0), dg.h.max(1.0));
         let k = (aw / w).min(ah / h).min(1.0);
         w *= k;
         h *= k;
         let at = self.mouse_mm.unwrap_or([lo[0] + 10.0, lo[1] + 10.0]);
         let g = self.project.settings.grid_mm;
-        let (x, y) = (snap(at[0], g).clamp(lo[0], (hi[0] - w).max(lo[0])), snap(at[1], g).clamp(lo[1], (sf.title_y() - h).max(lo[1])));
+        let (x, y) = (
+            snap(at[0], g).clamp(lo[0], (hi[0] - w).max(lo[0])),
+            snap(at[1], g).clamp(lo[1], (sf.title_y() - h).max(lo[1])),
+        );
         let n = (dg.graphics.len(), dg.texts.len());
         self.checkpoint();
         let id = self.project.alloc();
-        let empty = EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() };
-        self.project.images.insert(id, SheetImage { id, sheet: self.cur_sheet, x, y, w, h, name: name.to_string(), image: empty, dxf: Some(dg) });
+        let empty = EmbeddedImage {
+            width: 0,
+            height: 0,
+            rgba_hex: String::new(),
+        };
+        self.project.images.insert(
+            id,
+            SheetImage {
+                id,
+                sheet: self.cur_sheet,
+                x,
+                y,
+                w,
+                h,
+                name: name.to_string(),
+                image: empty,
+                dxf: Some(dg),
+            },
+        );
         self.project.touch();
         self.clear_selection();
         self.sel = Some(Sel::Image(id));
-        self.log(format!("I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}", n.0, n.1, if k < 1.0 { format!(", scaled to {:.0} %", k * 100.0) } else { String::new() }));
+        self.log(format!(
+            "I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}",
+            n.0,
+            n.1,
+            if k < 1.0 {
+                format!(", scaled to {:.0} %", k * 100.0)
+            } else {
+                String::new()
+            }
+        ));
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
@@ -1056,21 +1276,39 @@ impl App {
         self.refresh();
         let which: Vec<Id> = match range {
             1 if self.cur_sheet != 0 => vec![self.cur_sheet],
-            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
+            2 if !self.sheet_sel.is_empty() => self
+                .project
+                .sheets
+                .iter()
+                .filter(|s| self.sheet_sel.contains(&s.id))
+                .map(|s| s.id)
+                .collect(),
             _ => self.project.sheets.iter().map(|s| s.id).collect(),
         };
         #[cfg(target_arch = "wasm32")]
         {
-            let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+            let bytes =
+                render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
             let name = format!("{}.pdf", self.project.name);
             crate::web::download(&name, "application/pdf", &bytes, show);
             self.log(format!("I - {} sheet(s) exported to {name}", which.len()));
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(format!("{}.pdf", self.project.name))
+            .save_file()
+        else {
+            return;
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts.clone());
+        let bytes = render::export_pdf_sheets_with_options(
+            &self.project,
+            &self.derived,
+            &which,
+            opts.clone(),
+        );
         #[cfg(not(target_arch = "wasm32"))]
         match write_safely(&path, &bytes) {
             Ok(()) => {
@@ -1080,7 +1318,11 @@ impl App {
                     render::PdfColorMode::Monochrome => "Black & White",
                 };
                 let pdfa_lbl = if opts.pdf_a { ", PDF/A-1b" } else { "" };
-                self.log(format!("I - {} sheet(s) exported ({mode_lbl}{pdfa_lbl}) to {}", which.len(), path.display()));
+                self.log(format!(
+                    "I - {} sheet(s) exported ({mode_lbl}{pdfa_lbl}) to {}",
+                    which.len(),
+                    path.display()
+                ));
                 if show {
                     open_with_system(&path);
                 } else {
@@ -1101,7 +1343,11 @@ impl App {
             if !has_cur && range == 1 {
                 range = 0;
             }
-            let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
+            let cur = self
+                .project
+                .sheet(self.cur_sheet)
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
             let printing = self.print_mode;
             crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
@@ -1182,12 +1428,14 @@ impl App {
         if let Some(path) = self.pdf_written.clone() {
             let mut open = true;
             let mut answer = None;
-            crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
-                ui.add_space(6.0);
-                ui.label("Show the exported PDF file?");
-                ui.add_space(10.0);
-                answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true)]);
-            });
+            crate::dialog::Dialog::new("Ohmline")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    ui.add_space(6.0);
+                    ui.label("Show the exported PDF file?");
+                    ui.add_space(10.0);
+                    answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true)]);
+                });
             match (answer, open) {
                 (Some(0), _) => {
                     open_with_system(&path);
@@ -1203,12 +1451,23 @@ impl App {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
         {
-            let files = self.all_reports().iter().map(|t| (format!("{} - {}.csv", self.project.name, t.title), t.to_csv())).collect();
+            let files = self
+                .all_reports()
+                .iter()
+                .map(|t| {
+                    (
+                        format!("{} - {}.csv", self.project.name, t.title),
+                        t.to_csv(),
+                    )
+                })
+                .collect();
             crate::web::write_folder(files);
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let tables = self.all_reports();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1221,7 +1480,10 @@ impl App {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.log(format!("I - {n} reports written as CSV to {}", dir.display()));
+        self.log(format!(
+            "I - {n} reports written as CSV to {}",
+            dir.display()
+        ));
     }
 
     pub(crate) fn all_reports(&self) -> Vec<reports::Table> {
@@ -1244,7 +1506,10 @@ impl App {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string())) {
+        match serde_json::to_string_pretty(&self.lib)
+            .map_err(|e| e.to_string())
+            .and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string()))
+        {
             Ok(()) => self.log(format!("I - Library saved to {}", self.lib_path.display())),
             Err(e) => self.log(format!("E - Library save failed: {e}")),
         }
@@ -1255,7 +1520,10 @@ impl App {
     pub(crate) fn update_from_library(&mut self) {
         let impacts = engine::preview_library_update(&self.project, &self.lib);
         if !impacts.is_empty() {
-            self.pending_pin_warn = Some(PendingPinWarning { action: PendingPinAction::UpdateFromLibrary, impacts });
+            self.pending_pin_warn = Some(PendingPinWarning {
+                action: PendingPinAction::UpdateFromLibrary,
+                impacts,
+            });
             return;
         }
         self.apply_update_from_library();
@@ -1271,32 +1539,68 @@ impl App {
                 let d = &self.project.devices[&id];
                 (d.component.clone(), d.comp_version)
             };
-            let Some(cur) = self.lib.current_component(&name).cloned() else { continue };
-            let sym_changed = cur.gates.iter().any(|g| match (self.project.library.symbol(&g.symbol), self.lib.symbol(&g.symbol)) {
-                (Some(ps), Some(ls)) => ps != ls,
-                _ => false,
+            let Some(cur) = self.lib.current_component(&name).cloned() else {
+                continue;
+            };
+            let sym_changed = cur.gates.iter().any(|g| {
+                match (
+                    self.project.library.symbol(&g.symbol),
+                    self.lib.symbol(&g.symbol),
+                ) {
+                    (Some(ps), Some(ls)) => ps != ls,
+                    _ => false,
+                }
             });
             if cur.version <= ver && !sym_changed {
                 continue;
             }
-            let old_gates: Vec<u32> = self.project.device_gates(id).iter().map(|g| g.gate_no).collect();
+            let old_gates: Vec<u32> = self
+                .project
+                .device_gates(id)
+                .iter()
+                .map(|g| g.gate_no)
+                .collect();
             if old_gates.iter().any(|g| cur.gate(*g).is_none()) {
                 skipped += 1;
                 continue;
             }
             self.project.import_component(&self.lib, &name, cur.version);
-            if let Some(pos) = self.project.library.components.iter().position(|c| c.name == name && c.version == cur.version) {
+            if let Some(pos) = self
+                .project
+                .library
+                .components
+                .iter()
+                .position(|c| c.name == name && c.version == cur.version)
+            {
                 self.project.library.components[pos] = cur.clone();
             }
             for g in &cur.gates {
                 if let Some(s) = self.lib.symbol(&g.symbol) {
-                    if let Some(pos) = self.project.library.symbols.iter().position(|x| x.name == g.symbol) {
+                    if let Some(pos) = self
+                        .project
+                        .library
+                        .symbols
+                        .iter()
+                        .position(|x| x.name == g.symbol)
+                    {
                         self.project.library.symbols[pos] = s.clone();
                     }
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() });
+                    self.project.gates.insert(
+                        gid,
+                        GateInst {
+                            id: gid,
+                            device: id,
+                            gate_no: g.no,
+                            sheet: None,
+                            x: 0.0,
+                            y: 0.0,
+                            rot: 0,
+                            text_moves: Default::default(),
+                        },
+                    );
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -1320,7 +1624,13 @@ impl App {
                 .device_gates(d.id)
                 .into_iter()
                 .filter(|g| g.sheet.is_some())
-                .map(|g| (p.sheet_index(g.sheet.unwrap()), (g.x * 10.0) as i64, (g.y * 10.0) as i64))
+                .map(|g| {
+                    (
+                        p.sheet_index(g.sheet.unwrap()),
+                        (g.x * 10.0) as i64,
+                        (g.y * 10.0) as i64,
+                    )
+                })
                 .min()
                 .unwrap_or((usize::MAX, 0, 0));
             items.push((c.letter_code.clone(), first.0, first.1, first.2, d.id));
@@ -1344,7 +1654,9 @@ impl App {
             WireNumbering::SheetNumber => "Sheet.Number",
             WireNumbering::Signal => "Signal",
         };
-        self.log(format!("I - Wire numbering ({mode}) completed: {n} new numbers"));
+        self.log(format!(
+            "I - Wire numbering ({mode}) completed: {n} new numbers"
+        ));
     }
 
     pub(crate) fn open_props_for_sel(&mut self) {
@@ -1375,20 +1687,44 @@ impl App {
     pub(crate) fn gate_bbox(&self, g: &GateInst) -> Option<([f32; 2], [f32; 2])> {
         let (_, _, sym) = self.project.gate_def(g)?;
         let (lo, hi) = sym.bbox();
-        let corners = [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]];
-        let pts: Vec<[f32; 2]> = corners.iter().map(|c| xform(*c, g.rot, [g.x, g.y])).collect();
-        let mn = [pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min), pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min)];
-        let mx = [pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max), pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max)];
+        let corners = [
+            [lo[0], lo[1]],
+            [hi[0], lo[1]],
+            [lo[0], hi[1]],
+            [hi[0], hi[1]],
+        ];
+        let pts: Vec<[f32; 2]> = corners
+            .iter()
+            .map(|c| xform(*c, g.rot, [g.x, g.y]))
+            .collect();
+        let mn = [
+            pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min),
+            pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min),
+        ];
+        let mx = [
+            pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max),
+            pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max),
+        ];
         Some((mn, mx))
     }
 
     /// A movable symbol text (designation, function …) under `mm` (G2).
     pub(crate) fn hit_label(&self, mm: [f32; 2]) -> Option<(Id, u32)> {
         let pad = (2.0 / self.zoom).max(0.3);
-        for g in self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)) {
+        for g in self
+            .project
+            .gates
+            .values()
+            .filter(|g| g.sheet == Some(self.cur_sheet))
+        {
             for t in render::gate_texts(&self.project, &self.derived, g) {
                 let (lo, hi) = t.bbox();
-                if t.movable() && mm[0] >= lo[0] - pad && mm[0] <= hi[0] + pad && mm[1] >= lo[1] - pad && mm[1] <= hi[1] + pad {
+                if t.movable()
+                    && mm[0] >= lo[0] - pad
+                    && mm[0] <= hi[0] + pad
+                    && mm[1] >= lo[1] - pad
+                    && mm[1] <= hi[1] + pad
+                {
                     return Some((g.id, t.slot));
                 }
             }
@@ -1402,34 +1738,66 @@ impl App {
         if let Some((g, slot)) = self.hit_label(mm) {
             return Some(Sel::Label(g, slot));
         }
-        for g in self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)) {
+        for g in self
+            .project
+            .gates
+            .values()
+            .filter(|g| g.sheet == Some(self.cur_sheet))
+        {
             if let Some((lo, hi)) = self.gate_bbox(g) {
-                if mm[0] >= lo[0] - 1.0 && mm[0] <= hi[0] + 1.0 && mm[1] >= lo[1] - 1.0 && mm[1] <= hi[1] + 1.0 {
+                if mm[0] >= lo[0] - 1.0
+                    && mm[0] <= hi[0] + 1.0
+                    && mm[1] >= lo[1] - 1.0
+                    && mm[1] <= hi[1] + 1.0
+                {
                     return Some(Sel::Gate(g.id));
                 }
             }
         }
-        for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
+        for w in self
+            .project
+            .wires
+            .values()
+            .filter(|w| w.sheet == self.cur_sheet)
+        {
             let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
             if seg_distance(mm, [a.x, a.y], [b.x, b.y]) < tol {
                 return Some(Sel::Wire(w.id));
             }
         }
-        for t in self.project.texts.values().filter(|t| t.sheet == self.cur_sheet) {
+        for t in self
+            .project
+            .texts
+            .values()
+            .filter(|t| t.sheet == self.cur_sheet)
+        {
             let w = t.text.chars().count() as f32 * t.h * 0.6;
             if mm[0] >= t.x && mm[0] <= t.x + w && (mm[1] - t.y).abs() < t.h {
                 return Some(Sel::Text(t.id));
             }
         }
         // a field is picked on its outline
-        for f in self.project.fields.values().filter(|f| f.sheet == self.cur_sheet) {
+        for f in self
+            .project
+            .fields
+            .values()
+            .filter(|f| f.sheet == self.cur_sheet)
+        {
             let (lo, hi) = (f.lo, f.hi);
             let corners = [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo];
-            if corners.windows(2).any(|w| seg_distance(mm, w[0], w[1]) < tol) {
+            if corners
+                .windows(2)
+                .any(|w| seg_distance(mm, w[0], w[1]) < tol)
+            {
                 return Some(Sel::Field(f.id));
             }
         }
-        for im in self.project.images.values().filter(|im| im.sheet == self.cur_sheet) {
+        for im in self
+            .project
+            .images
+            .values()
+            .filter(|im| im.sheet == self.cur_sheet)
+        {
             if mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h {
                 return Some(Sel::Image(im.id));
             }
@@ -1442,13 +1810,23 @@ impl App {
         let snap_r = self.project.settings.snap_mm.max(0.25);
         let r = (6.0 / self.zoom).max(snap_r);
         let mut best: Option<([f32; 2], f32)> = None;
-        for pp in self.derived.pins.iter().filter(|p| p.sheet == self.cur_sheet) {
+        for pp in self
+            .derived
+            .pins
+            .iter()
+            .filter(|p| p.sheet == self.cur_sheet)
+        {
             let d = dist2(pp.pos, mm).sqrt();
             if d < r && best.map(|b| d < b.1).unwrap_or(true) {
                 best = Some((pp.pos, d));
             }
         }
-        for n in self.project.nodes.values().filter(|n| n.sheet == self.cur_sheet) {
+        for n in self
+            .project
+            .nodes
+            .values()
+            .filter(|n| n.sheet == self.cur_sheet)
+        {
             let d = dist2([n.x, n.y], mm).sqrt();
             if d < r && best.map(|b| d < b.1).unwrap_or(true) {
                 best = Some(([n.x, n.y], d));
@@ -1462,26 +1840,44 @@ impl App {
     }
 
     pub(crate) fn is_connection_target(&self, p: [f32; 2]) -> bool {
-        self.derived.pins.iter().any(|pp| pp.sheet == self.cur_sheet && dist2(pp.pos, p) < 0.01)
+        self.derived
+            .pins
+            .iter()
+            .any(|pp| pp.sheet == self.cur_sheet && dist2(pp.pos, p) < 0.01)
             || self.project.node_at(self.cur_sheet, p).is_some()
-            || self.project.wires.values().filter(|w| w.sheet == self.cur_sheet).any(|w| {
-                let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
-                point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05)
-            })
+            || self
+                .project
+                .wires
+                .values()
+                .filter(|w| w.sheet == self.cur_sheet)
+                .any(|w| {
+                    let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                    point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05)
+                })
     }
 
     pub(crate) fn gate_pin_positions(&self, g: &GateInst) -> Vec<(u32, [f32; 2])> {
-        let Some((_, gd, sym)) = self.project.gate_def(g) else { return vec![] };
+        let Some((_, gd, sym)) = self.project.gate_def(g) else {
+            return vec![];
+        };
         gd.map
             .iter()
-            .filter_map(|(n, _)| sym.node(*n).map(|sn| (*n, xform([sn.x, sn.y], g.rot, [g.x, g.y]))))
+            .filter_map(|(n, _)| {
+                sym.node(*n)
+                    .map(|sn| (*n, xform([sn.x, sn.y], g.rot, [g.x, g.y])))
+            })
             .collect()
     }
 
     pub(crate) fn attached_nodes(&self, gid: Id) -> Vec<(Id, u32)> {
-        let Some(g) = self.project.gates.get(&gid) else { return vec![] };
+        let Some(g) = self.project.gates.get(&gid) else {
+            return vec![];
+        };
         let Some(sheet) = g.sheet else { return vec![] };
-        self.gate_pin_positions(g).into_iter().filter_map(|(no, p)| self.project.node_at(sheet, p).map(|n| (n, no))).collect()
+        self.gate_pin_positions(g)
+            .into_iter()
+            .filter_map(|(no, p)| self.project.node_at(sheet, p).map(|n| (n, no)))
+            .collect()
     }
 
     /// After an edit that started with `checkpoint()`: connect the given symbols into any
@@ -1491,13 +1887,22 @@ impl App {
         for g in gates {
             self.project.insert_into_wires(*g);
         }
-        let sheets: std::collections::BTreeSet<Id> = gates.iter().filter_map(|g| self.project.gates.get(g).and_then(|g| g.sheet)).collect();
-        let Some(before) = self.undo.last() else { return true };
-        let worse = sheets.iter().any(|s| self.project.conflicts(*s) > before.conflicts(*s));
+        let sheets: std::collections::BTreeSet<Id> = gates
+            .iter()
+            .filter_map(|g| self.project.gates.get(g).and_then(|g| g.sheet))
+            .collect();
+        let Some(before) = self.undo.last() else {
+            return true;
+        };
+        let worse = sheets
+            .iter()
+            .any(|s| self.project.conflicts(*s) > before.conflicts(*s));
         if worse {
             self.project = self.undo.pop().unwrap();
             self.bump_rev();
-            self.log(format!("W - {what} refused: connection points or wires would overlap"));
+            self.log(format!(
+                "W - {what} refused: connection points or wires would overlap"
+            ));
             return false;
         }
         true
@@ -1505,11 +1910,15 @@ impl App {
 
     /// Same check for wire edits on one sheet.
     pub(crate) fn settle_wires(&mut self, sheet: Id, what: &str) -> bool {
-        let Some(before) = self.undo.last() else { return true };
+        let Some(before) = self.undo.last() else {
+            return true;
+        };
         if self.project.conflicts(sheet) > before.conflicts(sheet) {
             self.project = self.undo.pop().unwrap();
             self.bump_rev();
-            self.log(format!("W - {what} refused: it would lie on top of another wire"));
+            self.log(format!(
+                "W - {what} refused: it would lie on top of another wire"
+            ));
             return false;
         }
         true
@@ -1521,7 +1930,9 @@ impl App {
 
     /// Rotate or mirror the selected symbol; wires attached to its pins follow orthogonally.
     pub(crate) fn reorient_selected(&mut self, f: fn(u8) -> u8) {
-        let Some(Sel::Gate(gid)) = self.sel else { return };
+        let Some(Sel::Gate(gid)) = self.sel else {
+            return;
+        };
         self.checkpoint();
         let att = self.attached_nodes(gid);
         if let Some(g) = self.project.gates.get_mut(&gid) {
@@ -1552,7 +1963,11 @@ impl App {
         let extra_t = std::mem::take(&mut self.extra_texts);
         let extra_f = std::mem::take(&mut self.extra_fields);
         let extra_i = std::mem::take(&mut self.extra_images);
-        let has_extra = !extra.is_empty() || !extra_w.is_empty() || !extra_t.is_empty() || !extra_f.is_empty() || !extra_i.is_empty();
+        let has_extra = !extra.is_empty()
+            || !extra_w.is_empty()
+            || !extra_t.is_empty()
+            || !extra_f.is_empty()
+            || !extra_i.is_empty();
         if has_extra {
             self.checkpoint();
             for wid in extra_w {
@@ -1613,15 +2028,27 @@ impl App {
                 // the symbol leaves the sheet; the device stays in the project, not placed
                 // (QT p. 19). Delete Forced in the Devices tree removes the device itself.
                 let dev = self.project.gates[&gid].device;
-                let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
+                let name = self
+                    .project
+                    .devices
+                    .get(&dev)
+                    .map(|d| self.project.designation(d))
+                    .unwrap_or_default();
                 let (c, removed) = self.project.delete_symbol(gid, reconnect);
                 closed += c;
                 if !removed {
-                    let left = self.project.device_gates(dev).iter().filter(|g| g.sheet.is_some()).count();
+                    let left = self
+                        .project
+                        .device_gates(dev)
+                        .iter()
+                        .filter(|g| g.sheet.is_some())
+                        .count();
                     if left == 0 {
                         self.log(format!("I - {name}: symbol removed from the sheet; the device stays in the project, not placed (Delete Forced or Purge Unused Objects removes it)"));
                     } else {
-                        self.log(format!("I - {name}: symbol removed from the sheet ({left} still placed)"));
+                        self.log(format!(
+                            "I - {name}: symbol removed from the sheet ({left} still placed)"
+                        ));
                     }
                 }
             }
@@ -1653,7 +2080,14 @@ impl App {
     /// Symbol tab drag & drop: place a symbol on its own, as a graphical device with
     /// connection points but no article (kept out of the parts list; designation hidden).
     pub(crate) fn start_place_symbol(&mut self, symbol: &str) {
-        let Some(sym) = self.lib.symbol(symbol).or_else(|| self.project.library.symbol(symbol)).cloned() else { return };
+        let Some(sym) = self
+            .lib
+            .symbol(symbol)
+            .or_else(|| self.project.library.symbol(symbol))
+            .cloned()
+        else {
+            return;
+        };
         let comp = symbolic_component(&sym);
         let name = comp.name.clone();
         if self.project.library.symbol(&sym.name).is_none() {
@@ -1666,17 +2100,33 @@ impl App {
     }
 
     pub(crate) fn start_place_comp(&mut self, name: &str, version: u32) {
-        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+        if self.cur_sheet == 0
+            || self
+                .project
+                .sheet(self.cur_sheet)
+                .map(|s| s.doc_type != DocType::Schematic || s.report.is_some())
+                .unwrap_or(true)
+        {
             self.log("W - Open a schematic sheet first before placing components");
             return;
         }
-        self.tool = Tool::PlaceComp { name: name.to_string(), version, rot: 0 };
+        self.tool = Tool::PlaceComp {
+            name: name.to_string(),
+            version,
+            rot: 0,
+        };
         self.dnd = true;
         self.focus_canvas = true;
     }
 
     pub(crate) fn place_next_unplaced(&mut self) {
-        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+        if self.cur_sheet == 0
+            || self
+                .project
+                .sheet(self.cur_sheet)
+                .map(|s| s.doc_type != DocType::Schematic || s.report.is_some())
+                .unwrap_or(true)
+        {
             self.log("W - Open a schematic sheet first before placing symbols");
             return;
         }
@@ -1685,7 +2135,12 @@ impl App {
             _ => None,
         };
         if let Some(dev) = dev {
-            if let Some(g) = self.project.device_gates(dev).into_iter().find(|g| g.sheet.is_none()) {
+            if let Some(g) = self
+                .project
+                .device_gates(dev)
+                .into_iter()
+                .find(|g| g.sheet.is_none())
+            {
                 self.tool = Tool::PlaceGate { gate: g.id, rot: 0 };
                 return;
             }
@@ -1697,18 +2152,35 @@ impl App {
 
     /// Open the shared properties dialog for the selected sheets (prefilled from the first one).
     pub(crate) fn open_multi_sheet_props(&mut self) {
-        self.sheet_sel.retain(|id| self.project.sheet(*id).is_some());
-        if self.sheet_sel.is_empty() && self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() {
+        self.sheet_sel
+            .retain(|id| self.project.sheet(*id).is_some());
+        if self.sheet_sel.is_empty()
+            && self.cur_sheet != 0
+            && self.project.sheet(self.cur_sheet).is_some()
+        {
             self.sheet_sel.insert(self.cur_sheet);
         }
         if self.sheet_sel.is_empty() {
             return;
         }
-        let sel: Vec<Sheet> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).cloned().collect();
+        let sel: Vec<Sheet> = self
+            .project
+            .sheets
+            .iter()
+            .filter(|s| self.sheet_sel.contains(&s.id))
+            .cloned()
+            .collect();
         // a value all selected sheets share is shown; one that differs is left blank
         let common = |f: &dyn Fn(&Sheet) -> String| -> (bool, String) {
             let v = sel.first().map(f).unwrap_or_default();
-            (false, if sel.iter().all(|s| f(s) == v) { v } else { String::new() })
+            (
+                false,
+                if sel.iter().all(|s| f(s) == v) {
+                    v
+                } else {
+                    String::new()
+                },
+            )
         };
         let covers: Vec<bool> = sel.iter().map(|s| s.doc_type == DocType::Cover).collect();
         self.sheet_draft = SheetDraft {
@@ -1721,8 +2193,18 @@ impl App {
             drawn_by: common(&|s| s.drawn_by.clone()),
             cover_mixed: covers.iter().any(|c| *c != covers[0]),
             mixed: {
-                let fs: [&dyn Fn(&Sheet) -> String; 6] = [&|s| s.title.clone(), &|s| s.hla.clone(), &|s| s.loc.clone(), &|s| s.issue.clone(), &|s| s.date.clone(), &|s| s.drawn_by.clone()];
-                fs.map(|f| sel.iter().any(|s| f(s) != sel.first().map(f).unwrap_or_default()))
+                let fs: [&dyn Fn(&Sheet) -> String; 6] = [
+                    &|s| s.title.clone(),
+                    &|s| s.hla.clone(),
+                    &|s| s.loc.clone(),
+                    &|s| s.issue.clone(),
+                    &|s| s.date.clone(),
+                    &|s| s.drawn_by.clone(),
+                ];
+                fs.map(|f| {
+                    sel.iter()
+                        .any(|s| f(s) != sel.first().map(f).unwrap_or_default())
+                })
             },
         };
         self.checkpoint();
@@ -1734,8 +2216,15 @@ impl App {
     pub(crate) fn sheet_area_follow(&mut self, pr: Props) {
         match pr {
             Props::Sheet(id) => {
-                let old = self.props_base.as_ref().and_then(|(_, b)| b.sheet(id)).map(|s| (s.hla.clone(), s.loc.clone()));
-                let new = self.project.sheet(id).map(|s| (s.hla.clone(), s.loc.clone()));
+                let old = self
+                    .props_base
+                    .as_ref()
+                    .and_then(|(_, b)| b.sheet(id))
+                    .map(|s| (s.hla.clone(), s.loc.clone()));
+                let new = self
+                    .project
+                    .sheet(id)
+                    .map(|s| (s.hla.clone(), s.loc.clone()));
                 if let (Some(old), Some(new)) = (old, new) {
                     if old != new {
                         if let Some(s) = self.project.sheets.iter_mut().find(|s| s.id == id) {
@@ -1743,18 +2232,37 @@ impl App {
                             s.loc = old.1;
                         }
                         let n = self.project.set_sheet_area(id, &new.0, &new.1);
-                        self.log(format!("I - Sheet now ={} +{}; {n} device(s) on it moved along", new.0, new.1));
+                        self.log(format!(
+                            "I - Sheet now ={} +{}; {n} device(s) on it moved along",
+                            new.0, new.1
+                        ));
                     }
                 }
             }
             Props::Sheets => {
                 let d = self.sheet_draft.clone();
-                let ids: Vec<Id> = self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect();
+                let ids: Vec<Id> = self
+                    .project
+                    .sheets
+                    .iter()
+                    .filter(|s| self.sheet_sel.contains(&s.id))
+                    .map(|s| s.id)
+                    .collect();
                 let mut moved = 0;
                 for id in &ids {
-                    let Some(s) = self.project.sheet(*id).cloned() else { continue };
-                    let h = if d.hla.0 { d.hla.1.clone() } else { s.hla.clone() };
-                    let l = if d.loc.0 { d.loc.1.clone() } else { s.loc.clone() };
+                    let Some(s) = self.project.sheet(*id).cloned() else {
+                        continue;
+                    };
+                    let h = if d.hla.0 {
+                        d.hla.1.clone()
+                    } else {
+                        s.hla.clone()
+                    };
+                    let l = if d.loc.0 {
+                        d.loc.1.clone()
+                    } else {
+                        s.loc.clone()
+                    };
                     moved += self.project.set_sheet_area(*id, &h, &l);
                     if let Some(s) = self.project.sheets.iter_mut().find(|s| s.id == *id) {
                         if d.title.0 {
@@ -1770,12 +2278,19 @@ impl App {
                             s.drawn_by = d.drawn_by.1.clone();
                         }
                         if d.cover.0 {
-                            s.doc_type = if d.cover.1 { DocType::Cover } else { DocType::Schematic };
+                            s.doc_type = if d.cover.1 {
+                                DocType::Cover
+                            } else {
+                                DocType::Schematic
+                            };
                         }
                     }
                 }
                 self.project.touch();
-                self.log(format!("I - Properties applied to {} sheets; {moved} device(s) moved along", ids.len()));
+                self.log(format!(
+                    "I - Properties applied to {} sheets; {moved} device(s) moved along",
+                    ids.len()
+                ));
             }
             _ => {}
         }
@@ -1806,7 +2321,11 @@ impl App {
             return;
         }
         if self.cur_sheet == 0 {
-            let idx = if delta >= 0 { 0 } else { self.project.sheets.len() - 1 };
+            let idx = if delta >= 0 {
+                0
+            } else {
+                self.project.sheets.len() - 1
+            };
             let id = self.project.sheets[idx].id;
             self.goto_sheet(id);
             return;
@@ -1820,8 +2339,17 @@ impl App {
 
     pub(crate) fn add_sheet(&mut self) {
         self.checkpoint();
-        let n = self.project.sheets.iter().filter_map(|s| s.name.parse::<u32>().ok()).max().map(|m| m + 1).unwrap_or(1);
-        let id = self.project.add_sheet(&n.to_string(), "Circuit diagram", DocType::Schematic);
+        let n = self
+            .project
+            .sheets
+            .iter()
+            .filter_map(|s| s.name.parse::<u32>().ok())
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(1);
+        let id = self
+            .project
+            .add_sheet(&n.to_string(), "Circuit diagram", DocType::Schematic);
         self.goto_sheet(id);
         self.log(format!("I - Sheet {n} inserted"));
     }
@@ -1853,7 +2381,6 @@ impl App {
         self.zoom = (self.zoom * f).clamp(0.4, 60.0);
     }
 
-
     // ───────────── canvas ─────────────
 
     pub(crate) fn sheet_tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -1868,20 +2395,48 @@ impl App {
             let tabs: Vec<(Id, String, String)> = self
                 .open_sheets
                 .iter()
-                .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
+                .filter_map(|id| {
+                    self.project
+                        .sheet(*id)
+                        .map(|s| (*id, s.name.clone(), s.title.clone()))
+                })
                 .collect();
             for (id, name, title) in tabs {
                 let active = id == self.cur_sheet;
-                let bg = if active { Color32::WHITE } else { Color32::from_rgb(224, 224, 224) };
-                let stroke = Stroke::new(1.0, if active { Color32::from_rgb(160, 160, 160) } else { Color32::from_rgb(196, 196, 196) });
+                let bg = if active {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(224, 224, 224)
+                };
+                let stroke = Stroke::new(
+                    1.0,
+                    if active {
+                        Color32::from_rgb(160, 160, 160)
+                    } else {
+                        Color32::from_rgb(196, 196, 196)
+                    },
+                );
                 egui::Frame::new()
                     .fill(bg)
                     .stroke(stroke)
                     .inner_margin(egui::Margin::symmetric(6, 2))
                     .show(ui, |ui| {
                         let r = ui
-                            .add(egui::Label::new(egui::RichText::new(format!("Sheet {name}")).strong().color(if active { Color32::BLACK } else { Color32::from_rgb(60, 60, 60) })).sense(Sense::click()))
-                            .on_hover_text(format!("Sheet {name} – {title} (middle-click or × to close)"));
+                            .add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("Sheet {name}")).strong().color(
+                                        if active {
+                                            Color32::BLACK
+                                        } else {
+                                            Color32::from_rgb(60, 60, 60)
+                                        },
+                                    ),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text(format!(
+                                "Sheet {name} – {title} (middle-click or × to close)"
+                            ));
                         if r.clicked() {
                             goto = Some(id);
                         }
@@ -1892,11 +2447,20 @@ impl App {
                             if crate::menus::item(ui, "Close", "Ctrl+F4", true) {
                                 close = Some(id);
                             }
-                            if crate::menus::item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
+                            if crate::menus::item(
+                                ui,
+                                "Close Other Sheets",
+                                "",
+                                self.open_sheets.len() > 1,
+                            ) {
                                 close_others = Some(id);
                             }
                         });
-                        if ui.add(egui::Button::new(egui::RichText::new("×").small()).frame(false)).on_hover_text("Close sheet").clicked() {
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new("×").small()).frame(false))
+                            .on_hover_text("Close sheet")
+                            .clicked()
+                        {
                             close = Some(id);
                         }
                     });
@@ -1918,7 +2482,10 @@ impl App {
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = resp.rect;
         // U7: working on the sheet takes keyboard focus away from any toolbar widget
-        if resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started() || resp.secondary_clicked() {
+        if resp.clicked_by(egui::PointerButton::Primary)
+            || resp.drag_started()
+            || resp.secondary_clicked()
+        {
             if let Some(f) = ui.memory(|m| m.focused()) {
                 if f != resp.id {
                     ui.memory_mut(|m| m.surrender_focus(f));
@@ -1943,8 +2510,12 @@ impl App {
         }
         let sf = self.project.sheet_frame(self.cur_sheet);
         if self.need_fit && rect.width() > 50.0 {
-            self.zoom = ((rect.width() - 24.0) / sf.size()[0]).min((rect.height() - 16.0) / sf.size()[1]);
-            self.pan = vec2((rect.width() - sf.size()[0] * self.zoom) / 2.0, (rect.height() - sf.size()[1] * self.zoom) / 2.0);
+            self.zoom =
+                ((rect.width() - 24.0) / sf.size()[0]).min((rect.height() - 16.0) / sf.size()[1]);
+            self.pan = vec2(
+                (rect.width() - sf.size()[0] * self.zoom) / 2.0,
+                (rect.height() - sf.size()[1] * self.zoom) / 2.0,
+            );
             self.need_fit = false;
         }
         if let Some((lo, hi)) = self.zoom_req.take() {
@@ -1994,14 +2565,31 @@ impl App {
             ui.data_mut(|d| d.remove::<[f32; 2]>(mid_id));
         }
         // also while something is dragged in from a tree (then the sheet is not "hovered")
-        let latest = ui.input(|i| i.pointer.latest_pos()).filter(|p| rect.contains(*p) && ui.ctx().layer_id_at(*p).map(|l| l.order == egui::Order::Background).unwrap_or(true));
-        self.mouse_mm = resp.hover_pos().or(if self.dnd { latest } else { None }).map(|p| self.to_mm(rect, p));
+        let latest = ui.input(|i| i.pointer.latest_pos()).filter(|p| {
+            rect.contains(*p)
+                && ui
+                    .ctx()
+                    .layer_id_at(*p)
+                    .map(|l| l.order == egui::Order::Background)
+                    .unwrap_or(true)
+        });
+        self.mouse_mm = resp
+            .hover_pos()
+            .or(if self.dnd { latest } else { None })
+            .map(|p| self.to_mm(rect, p));
         self.canvas_input(&resp, rect);
         self.refresh();
 
         let sf = self.project.sheet_frame(self.cur_sheet);
-        let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, sf.size()));
-        painter.rect_filled(paper.translate(vec2(3.0, 3.0)), 0.0, Color32::from_rgb(190, 190, 190));
+        let paper = Rect::from_min_max(
+            self.to_screen(rect, [0.0, 0.0]),
+            self.to_screen(rect, sf.size()),
+        );
+        painter.rect_filled(
+            paper.translate(vec2(3.0, 3.0)),
+            0.0,
+            Color32::from_rgb(190, 190, 190),
+        );
         painter.rect_filled(paper, 0.0, Color32::WHITE);
         if self.show_grid && self.zoom > 3.0 {
             let g = self.project.settings.grid_mm;
@@ -2012,7 +2600,11 @@ impl App {
                 while y < sf.title_y() {
                     let sp = self.to_screen(rect, [x, y]);
                     if rect.contains(sp) {
-                        painter.rect_filled(Rect::from_center_size(sp, vec2(1.0, 1.0)), 0.0, Color32::from_rgb(175, 175, 175));
+                        painter.rect_filled(
+                            Rect::from_center_size(sp, vec2(1.0, 1.0)),
+                            0.0,
+                            Color32::from_rgb(175, 175, 175),
+                        );
                     }
                     y += step;
                 }
@@ -2021,11 +2613,21 @@ impl App {
         }
         let clip = painter.with_clip_rect(rect);
         let origin = self.to_screen(rect, [0.0, 0.0]);
-        let mut pen = EguiPen { painter: clip.clone(), origin, z: self.zoom, open_ends: self.mark_open_ends };
+        let mut pen = EguiPen {
+            painter: clip.clone(),
+            origin,
+            z: self.zoom,
+            open_ends: self.mark_open_ends,
+        };
         render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
 
         if let Some(k) = self.hi_net {
-            for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
+            for w in self
+                .project
+                .wires
+                .values()
+                .filter(|w| w.sheet == self.cur_sheet)
+            {
                 if self.derived.pot_of_node.get(&w.a) == Some(&k) {
                     let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
                     pen.line([a.x, a.y], [b.x, b.y], 0.7, NET_HI);
@@ -2040,8 +2642,16 @@ impl App {
                             render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], &mut pen, SEL);
                         }
                         if let Some((lo, hi)) = self.gate_bbox(&gi) {
-                            let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));
-                            clip.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(230, 110, 0)), StrokeKind::Middle);
+                            let r = Rect::from_min_max(
+                                self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]),
+                                self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]),
+                            );
+                            clip.rect_stroke(
+                                r,
+                                0.0,
+                                Stroke::new(1.0, Color32::from_rgb(230, 110, 0)),
+                                StrokeKind::Middle,
+                            );
                         }
                     }
                 }
@@ -2055,14 +2665,29 @@ impl App {
             Some(Sel::Text(t)) => {
                 if let Some(tx) = self.project.texts.get(&t) {
                     let w = tx.text.chars().count() as f32 * tx.h * 0.6;
-                    pen.rect([tx.x - 0.5, tx.y - tx.h * 0.7], [tx.x + w, tx.y + tx.h * 0.7], 0.2, SEL, None);
+                    pen.rect(
+                        [tx.x - 0.5, tx.y - tx.h * 0.7],
+                        [tx.x + w, tx.y + tx.h * 0.7],
+                        0.2,
+                        SEL,
+                        None,
+                    );
                 }
             }
             Some(Sel::Label(g, slot)) => {
                 if let Some(gi) = self.project.gates.get(&g) {
-                    if let Some(t) = render::gate_texts(&self.project, &self.derived, gi).into_iter().find(|t| t.slot == slot) {
+                    if let Some(t) = render::gate_texts(&self.project, &self.derived, gi)
+                        .into_iter()
+                        .find(|t| t.slot == slot)
+                    {
                         let (lo, hi) = t.bbox();
-                        pen.rect([lo[0] - 0.4, lo[1] - 0.2], [hi[0] + 0.4, hi[1] + 0.2], 0.2, SEL, None);
+                        pen.rect(
+                            [lo[0] - 0.4, lo[1] - 0.2],
+                            [hi[0] + 0.4, hi[1] + 0.2],
+                            0.2,
+                            SEL,
+                            None,
+                        );
                     }
                 }
             }
@@ -2081,7 +2706,6 @@ impl App {
         self.draw_tool_preview(&mut pen, &clip, rect);
         self.draw_overlays(&mut pen, &clip, rect, mid_start);
     }
-
 }
 
 // ───────────── screen pen ─────────────
@@ -2108,40 +2732,61 @@ impl EguiPen {
 
 impl Pen for EguiPen {
     fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb) {
-        self.painter.line_segment([self.p(a), self.p(b)], Stroke::new(self.w(w), c32(c)));
+        self.painter
+            .line_segment([self.p(a), self.p(b)], Stroke::new(self.w(w), c32(c)));
     }
     fn rect(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb, fill: Option<Rgb>) {
         let r = Rect::from_two_pos(self.p(a), self.p(b));
         if let Some(f) = fill {
             self.painter.rect_filled(r, 0.0, c32(f));
         }
-        self.painter.rect_stroke(r, 0.0, Stroke::new(self.w(w), c32(c)), StrokeKind::Middle);
+        self.painter
+            .rect_stroke(r, 0.0, Stroke::new(self.w(w), c32(c)), StrokeKind::Middle);
     }
     fn circle(&mut self, c: [f32; 2], r: f32, w: f32, col: Rgb, fill: Option<Rgb>) {
         let rr = (r * self.z).max(1.0);
         if let Some(f) = fill {
             self.painter.circle_filled(self.p(c), rr, c32(f));
         }
-        self.painter.circle_stroke(self.p(c), rr, Stroke::new(self.w(w), c32(col)));
+        self.painter
+            .circle_stroke(self.p(c), rr, Stroke::new(self.w(w), c32(col)));
     }
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>) {
         let v: Vec<Pos2> = pts.iter().map(|q| self.p(*q)).collect();
         if let Some(f) = fill {
-            self.painter.add(Shape::convex_polygon(v.clone(), c32(f), Stroke::NONE));
+            self.painter
+                .add(Shape::convex_polygon(v.clone(), c32(f), Stroke::NONE));
         }
         if closed {
-            self.painter.add(Shape::closed_line(v, Stroke::new(self.w(w), c32(c))));
+            self.painter
+                .add(Shape::closed_line(v, Stroke::new(self.w(w), c32(c))));
         } else {
-            self.painter.add(Shape::line(v, Stroke::new(self.w(w), c32(c))));
+            self.painter
+                .add(Shape::line(v, Stroke::new(self.w(w), c32(c))));
         }
     }
-    fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
+    fn text(
+        &mut self,
+        p: [f32; 2],
+        h: f32,
+        s: &str,
+        align: Align,
+        vertical: bool,
+        c: Rgb,
+        mono: bool,
+    ) {
         let size = h * self.z * 1.3;
         if size < 3.2 || s.is_empty() {
             return;
         }
-        let fam = if mono { FontFamily::Monospace } else { FontFamily::Proportional };
-        let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
+        let fam = if mono {
+            FontFamily::Monospace
+        } else {
+            FontFamily::Proportional
+        };
+        let galley = self
+            .painter
+            .layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
         let gs = galley.size();
         let at = self.p(p);
         if vertical {
@@ -2151,14 +2796,18 @@ impl Pen for EguiPen {
                 Align::Right => gs.x,
             };
             let pos = pos2(at.x - gs.y / 2.0, at.y + dx);
-            self.painter.add(egui::epaint::TextShape::new(pos, galley, c32(c)).with_angle(-std::f32::consts::FRAC_PI_2));
+            self.painter.add(
+                egui::epaint::TextShape::new(pos, galley, c32(c))
+                    .with_angle(-std::f32::consts::FRAC_PI_2),
+            );
         } else {
             let x = match align {
                 Align::Left => at.x,
                 Align::Center => at.x - gs.x / 2.0,
                 Align::Right => at.x - gs.x,
             };
-            self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
+            self.painter
+                .galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
         }
     }
     fn screen(&self) -> bool {
@@ -2167,11 +2816,21 @@ impl Pen for EguiPen {
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let r = Rect::from_two_pos(self.p(a), self.p(b));
         if img.width == 0 || img.height == 0 {
-            self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, c32(render::FRAME_INK)), StrokeKind::Middle);
+            self.painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.0, c32(render::FRAME_INK)),
+                StrokeKind::Middle,
+            );
             return;
         }
         let Some(rgba) = img.to_rgba() else {
-            self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, c32(render::FRAME_INK)), StrokeKind::Middle);
+            self.painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.0, c32(render::FRAME_INK)),
+                StrokeKind::Middle,
+            );
             return;
         };
         let step_x = ((img.width as f32 / 96.0).ceil() as u32).max(1);
@@ -2187,8 +2846,16 @@ impl Pen for EguiPen {
                 let idx = ((y * img.width + x) * 4) as usize;
                 let alpha = rgba[idx + 3];
                 if alpha > 8 {
-                    let col = Color32::from_rgba_unmultiplied(rgba[idx], rgba[idx + 1], rgba[idx + 2], alpha);
-                    let cell = Rect::from_min_size(r.min + vec2(x as f32 * sx, y as f32 * sy), vec2(pw, ph));
+                    let col = Color32::from_rgba_unmultiplied(
+                        rgba[idx],
+                        rgba[idx + 1],
+                        rgba[idx + 2],
+                        alpha,
+                    );
+                    let cell = Rect::from_min_size(
+                        r.min + vec2(x as f32 * sx, y as f32 * sy),
+                        vec2(pw, ph),
+                    );
                     self.painter.rect_filled(cell, 0.0, col);
                 }
                 x += step_x;
@@ -2201,8 +2868,14 @@ impl Pen for EguiPen {
 pub(crate) fn natural(s: &str) -> (String, u64, String) {
     let digits_at = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
     let (pre, rest) = s.split_at(digits_at);
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-    (pre.to_string(), rest[..end].parse().unwrap_or(0), rest[end..].to_string())
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (
+        pre.to_string(),
+        rest[..end].parse().unwrap_or(0),
+        rest[end..].to_string(),
+    )
 }
 
 fn setup_style(ctx: &egui::Context) {
@@ -2211,11 +2884,16 @@ fn setup_style(ctx: &egui::Context) {
         s.spacing.item_spacing = vec2(6.0, 3.0);
         s.spacing.button_padding = vec2(6.0, 1.0);
         s.spacing.interact_size.y = 18.0;
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(12.5));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(12.5));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(10.5));
-        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
-        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(15.0));
+        s.text_styles
+            .insert(egui::TextStyle::Body, FontId::proportional(12.5));
+        s.text_styles
+            .insert(egui::TextStyle::Button, FontId::proportional(12.5));
+        s.text_styles
+            .insert(egui::TextStyle::Small, FontId::proportional(10.5));
+        s.text_styles
+            .insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles
+            .insert(egui::TextStyle::Heading, FontId::proportional(15.0));
         s.visuals.panel_fill = PANEL_BG;
         s.visuals.window_fill = crate::dialog::DLG_BG;
         // controls finished like the reference's Windows 11 common controls: white fields and
@@ -2255,8 +2933,18 @@ fn setup_style(ctx: &egui::Context) {
         s.visuals.window_corner_radius = egui::CornerRadius::same(8);
         s.visuals.window_stroke = Stroke::new(1.0, crate::dialog::DLG_BORDER);
         s.visuals.menu_corner_radius = egui::CornerRadius::same(4);
-        s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(45) };
-        s.visuals.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(60) };
+        s.visuals.popup_shadow = egui::epaint::Shadow {
+            offset: [0, 3],
+            blur: 10,
+            spread: 0,
+            color: Color32::from_black_alpha(45),
+        };
+        s.visuals.window_shadow = egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_black_alpha(60),
+        };
         s.visuals.striped = true;
         s.visuals.faint_bg_color = Color32::from_rgb(246, 246, 246);
     });
@@ -2269,36 +2957,43 @@ impl App {
         use crate::web::Incoming;
         for m in crate::web::drain() {
             match m {
-                Incoming::LibLoaded { name, text } => match serde_json::from_str::<Library>(&text) {
-                    Ok(mut l) => {
-                        l.ensure_builtin_frames();
-                        let added = seed::add_missing_symbols(&mut l);
-                        if added > 0 {
-                            self.log(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
-                        }
-                        let added = seed::add_missing_components(&mut l);
-                        if added > 0 {
-                            self.log(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
-                        }
-                        self.log(format!(
+                Incoming::LibLoaded { name, text } => {
+                    match serde_json::from_str::<Library>(&text) {
+                        Ok(mut l) => {
+                            l.ensure_builtin_frames();
+                            let added = seed::add_missing_symbols(&mut l);
+                            if added > 0 {
+                                self.log(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
+                            }
+                            seed::add_missing_macros(&mut l);
+                            let added = seed::add_missing_components(&mut l);
+                            if added > 0 {
+                                self.log(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
+                            }
+                            self.log(format!(
                             "I - Component database {name} linked from this PC: {} components, {} symbols",
                             l.components.len(),
                             l.symbols.len()
                         ));
-                        self.lib = l;
-                        self.lib_path = PathBuf::from(name);
-                        self.lib_prompt = None;
+                            self.lib = l;
+                            self.lib_path = PathBuf::from(name);
+                            self.lib_prompt = None;
+                        }
+                        Err(e) => self.log(format!("E - {name} is not an Ohmline library: {e}")),
                     }
-                    Err(e) => self.log(format!("E - {name} is not an Ohmline library: {e}")),
-                },
-                Incoming::LibNeedsReconnect { name } => self.lib_prompt = Some(LibPrompt::Reconnect(name)),
+                }
+                Incoming::LibNeedsReconnect { name } => {
+                    self.lib_prompt = Some(LibPrompt::Reconnect(name))
+                }
                 Incoming::LibNone => self.lib_prompt = Some(LibPrompt::Link),
                 Incoming::LibSaved { name } => {
                     self.lib_path = PathBuf::from(&name);
                     self.lib_prompt = None;
                     self.log(format!("I - Library saved to {name} on this PC"));
                 }
-                Incoming::ProjectOpened { name, text } => self.load_project_text(PathBuf::from(name), Ok(text)),
+                Incoming::ProjectOpened { name, text } => {
+                    self.load_project_text(PathBuf::from(name), Ok(text))
+                }
                 Incoming::ProjectSaved { name, rev } => {
                     self.log(format!("I - Project saved to {name}"));
                     self.path = Some(PathBuf::from(name));
@@ -2310,8 +3005,14 @@ impl App {
                     }
                 }
                 Incoming::ProjectSaveAborted => self.after_save = None,
-                Incoming::Png { target, name, bytes } => match target {
-                    crate::web::PngTarget::Sheet => self.place_image(std::path::Path::new(&name), &bytes),
+                Incoming::Png {
+                    target,
+                    name,
+                    bytes,
+                } => match target {
+                    crate::web::PngTarget::Sheet => {
+                        self.place_image(std::path::Path::new(&name), &bytes)
+                    }
                     crate::web::PngTarget::Logo(key) => self.set_logo(&key, &name, &bytes),
                     crate::web::PngTarget::FrameImage => {
                         if let Err(e) = self.frame_ed.add_image_bytes(&name, &bytes) {
@@ -2327,7 +3028,9 @@ impl App {
                                 d.picture = EmbeddedImage::from_rgba(w, h, rgba.as_raw());
                                 d.image_path = name;
                             }
-                            (Err(e), _) => self.log(format!("E - Could not decode PNG {name}: {e}")),
+                            (Err(e), _) => {
+                                self.log(format!("E - Could not decode PNG {name}: {e}"))
+                            }
                             _ => {}
                         }
                     }
@@ -2348,7 +3051,9 @@ impl App {
     /// "Component database" question on load: link a library file on this PC, or allow
     /// access to the remembered one again.
     pub(crate) fn lib_prompt_dialog(&mut self, ctx: &egui::Context) {
-        let Some(prompt) = self.lib_prompt.clone() else { return };
+        let Some(prompt) = self.lib_prompt.clone() else {
+            return;
+        };
         let mut open = true;
         let mut answer = None;
         crate::dialog::Dialog::new("Component database").open(&mut open).show(ctx, |ui| {
@@ -2425,7 +3130,11 @@ impl eframe::App for App {
         let title = format!(
             "{}{} - Ohmline{}",
             self.project.name,
-            if self.project.rev != self.saved_rev { "*" } else { "" },
+            if self.project.rev != self.saved_rev {
+                "*"
+            } else {
+                ""
+            },
             sheet_part
         );
         #[cfg(target_arch = "wasm32")]
@@ -2442,29 +3151,55 @@ impl eframe::App for App {
             self.last_title = title;
         }
 
-        let bar = egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 1));
-        egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbars").frame(bar).show(ui, |ui| self.toolbars(ui));
+        let bar = egui::Frame::new()
+            .fill(PANEL_BG)
+            .inner_margin(egui::Margin::symmetric(4, 1));
+        egui::Panel::top("menu")
+            .frame(bar)
+            .show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbars")
+            .frame(bar)
+            .show(ui, |ui| self.toolbars(ui));
         if self.show_status {
-            egui::Panel::bottom("status").frame(bar).exact_size(22.0).show(ui, |ui| self.status_bar(ui));
+            egui::Panel::bottom("status")
+                .frame(bar)
+                .exact_size(22.0)
+                .show(ui, |ui| self.status_bar(ui));
         }
-        egui::Panel::bottom("gfxbar").frame(bar).exact_size(30.0).show(ui, |ui| self.graphics_bar(ui));
+        egui::Panel::bottom("gfxbar")
+            .frame(bar)
+            .exact_size(30.0)
+            .show(ui, |ui| self.graphics_bar(ui));
         egui::Panel::bottom("output")
-            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(2, 4)),
+            )
             .resizable(true)
             .default_size(222.0)
             .show(ui, |ui| self.bottom_area(ui));
         egui::Panel::left("tree")
-            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(2, 4)),
+            )
             .resizable(true)
             .default_size(372.0)
             .show(ui, |ui| self.left_panel(ui));
         egui::Panel::right("database")
-            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(PANEL_BG)
+                    .inner_margin(egui::Margin::symmetric(4, 4)),
+            )
             .resizable(true)
             .default_size(366.0)
             .show(ui, |ui| self.right_panel(ui));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS_BG)).show(ui, |ui| self.canvas(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(CANVAS_BG))
+            .show(ui, |ui| self.canvas(ui));
 
         self.dialogs(&ctx);
         self.file_guard(&ctx);
@@ -2599,13 +3334,25 @@ mod tests {
     fn g47_dxf_drawing_placed_on_a_sheet_moves_like_an_image_and_exports() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
-        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        let sheet = app
+            .project
+            .sheets
+            .iter()
+            .find(|s| s.doc_type == crate::model::DocType::Schematic)
+            .unwrap()
+            .id;
         app.cur_sheet = sheet;
         let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n500\n21\n0\n0\nCIRCLE\n8\n0\n10\n250\n20\n100\n40\n50\n0\nTEXT\n8\n0\n10\n10\n20\n150\n40\n20\n1\nSIDE_VIEW_DXF\n0\nENDSEC\n0\nEOF\n";
         let before = app.project.images.len();
         app.place_dxf("side.dxf", dxf);
         assert_eq!(app.project.images.len(), before + 1);
-        let im = app.project.images.values().find(|i| i.dxf.is_some()).unwrap().clone();
+        let im = app
+            .project
+            .images
+            .values()
+            .find(|i| i.dxf.is_some())
+            .unwrap()
+            .clone();
         assert!(im.w > 0.0 && im.h > 0.0);
         // stays within the drawing area (a 500 mm line is scaled down)
         let sf = app.project.sheet_frame(sheet);
@@ -2613,9 +3360,20 @@ mod tests {
         // round-trips through the project file
         let json = serde_json::to_string(&app.project).unwrap();
         let back: crate::model::Project = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.images.get(&im.id).and_then(|i| i.dxf.as_ref()).map(|d| d.graphics.len()), im.dxf.as_ref().map(|d| d.graphics.len()));
+        assert_eq!(
+            back.images
+                .get(&im.id)
+                .and_then(|i| i.dxf.as_ref())
+                .map(|d| d.graphics.len()),
+            im.dxf.as_ref().map(|d| d.graphics.len())
+        );
         app.refresh();
-        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(
+            &app.project,
+            &app.derived,
+            &[sheet],
+        ))
+        .to_string();
         assert!(pdf.contains("SIDE_VIEW_DXF"));
     }
 
@@ -2641,7 +3399,9 @@ mod tests {
         assert_eq!(app.frame_ed.draft.name, "Classic");
 
         // 2. Open existing frame ("Utility") as a new named copy ("Utility — Customer A") without altering original
-        let orig_utility = app.resolve_frame_by_name("Utility").expect("built-in Utility frame");
+        let orig_utility = app
+            .resolve_frame_by_name("Utility")
+            .expect("built-in Utility frame");
         let existing_names = app.available_frame_names();
         let copy_name = app.lib.unique_frame_copy_name("Utility", &existing_names);
         assert_eq!(copy_name, "Utility (Copy)");
@@ -2700,7 +3460,8 @@ mod tests {
         assert_eq!(hit_attr, Some(FrameItemSel::Text(0)));
         let base_before_move = app.frame_ed.draft.clone();
         app.frame_ed.push_undo_state(base_before_move.clone());
-        app.frame_ed.move_item_from_base(FrameItemSel::Text(0), &base_before_move, 12.5, 4.0);
+        app.frame_ed
+            .move_item_from_base(FrameItemSel::Text(0), &base_before_move, 12.5, 4.0);
         assert!((app.frame_ed.draft.texts[0].x - 54.5).abs() < 1e-3);
         assert!((app.frame_ed.draft.texts[0].y - 22.0).abs() < 1e-3);
         app.frame_ed.undo();
@@ -2727,7 +3488,9 @@ mod tests {
 0\nENDSEC\n0\nEOF\n";
 
         app.frame_ed.dxf_fit_to_frame = false;
-        app.frame_ed.add_dxf_str("company_border.dxf", sample_dxf).expect("DXF should parse cleanly");
+        app.frame_ed
+            .add_dxf_str("company_border.dxf", sample_dxf)
+            .expect("DXF should parse cleanly");
         assert_eq!(app.frame_ed.draft.dxf_groups.len(), 1);
         assert!(app.frame_ed.draft.dxf_groups[0].graphics.len() >= 4);
         assert_eq!(app.frame_ed.draft.dxf_groups[0].texts.len(), 2);
@@ -2743,24 +3506,29 @@ mod tests {
                 .write_to(&mut cursor, image::ImageFormat::Png)
                 .expect("encode PNG");
         }
-        app.frame_ed.add_image_bytes("brand_logo.png", &png_bytes).expect("PNG frame import");
+        app.frame_ed
+            .add_image_bytes("brand_logo.png", &png_bytes)
+            .expect("PNG frame import");
         assert_eq!(app.frame_ed.draft.images.len(), 1);
 
         // Minimal valid 1x1 baseline JPEG test to verify JPEG decoding (`features = ["png", "jpeg"]`)
         let tiny_jpeg: &[u8] = &[
-            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48,
-            0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02, 0x03, 0x02, 0x02, 0x03,
-            0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05, 0x05, 0x04, 0x04, 0x05, 0x0A, 0x07,
-            0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B, 0x0A, 0x0B, 0x0B, 0x0D, 0x0E, 0x12, 0x10, 0x0D,
-            0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10, 0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0C, 0x0F,
-            0x17, 0x18, 0x16, 0x14, 0x18, 0x12, 0x14, 0x15, 0x14, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
-            0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14,
-            0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF,
-            0xD9,
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01,
+            0x00, 0x48, 0x00, 0x48, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x03, 0x02, 0x02,
+            0x03, 0x02, 0x02, 0x03, 0x03, 0x03, 0x03, 0x04, 0x03, 0x03, 0x04, 0x05, 0x08, 0x05,
+            0x05, 0x04, 0x04, 0x05, 0x0A, 0x07, 0x07, 0x06, 0x08, 0x0C, 0x0A, 0x0C, 0x0C, 0x0B,
+            0x0A, 0x0B, 0x0B, 0x0D, 0x0E, 0x12, 0x10, 0x0D, 0x0E, 0x11, 0x0E, 0x0B, 0x0B, 0x10,
+            0x16, 0x10, 0x11, 0x13, 0x14, 0x15, 0x15, 0x15, 0x0C, 0x0F, 0x17, 0x18, 0x16, 0x14,
+            0x18, 0x12, 0x14, 0x15, 0x14, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01,
+            0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4,
+            0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00,
+            0x3F, 0x00, 0xD2, 0xCF, 0x20, 0xFF, 0xD9,
         ];
-        app.frame_ed.add_image_bytes("stamp.jpg", tiny_jpeg).expect("JPEG frame import");
+        app.frame_ed
+            .add_image_bytes("stamp.jpg", tiny_jpeg)
+            .expect("JPEG frame import");
         assert_eq!(app.frame_ed.draft.images.len(), 2);
 
         // Exercise all right-hand tabs + canvas rendering with selected DXF/Image/Text/Graphic items
@@ -2774,7 +3542,11 @@ mod tests {
             app.frame_ed.right_tab = FrameInspectorTab::Inspector;
             run_step(&ctx, &mut app);
         }
-        for tab in [FrameInspectorTab::Setup, FrameInspectorTab::CellsTable, FrameInspectorTab::ProjectAttrs] {
+        for tab in [
+            FrameInspectorTab::Setup,
+            FrameInspectorTab::CellsTable,
+            FrameInspectorTab::ProjectAttrs,
+        ] {
             app.frame_ed.right_tab = tab;
             app.frame_ed.tool = FrameTool::PlaceAttr;
             run_step(&ctx, &mut app);
@@ -2786,14 +3558,37 @@ mod tests {
         app.project.library.save_frame(saved_custom.clone());
         assert_eq!(app.resolve_frame_by_name("Utility").unwrap(), orig_utility);
 
-        let cover_id = app.project.sheets.iter().find(|s| s.doc_type == DocType::Cover).unwrap().id;
-        let s1_id = app.project.sheets.iter().find(|s| s.name == "1").unwrap().id;
-        app.project.sheets.iter_mut().find(|s| s.id == s1_id).unwrap().frame_name = Some("Customer_A3_Format".into());
-        app.project.sheets.iter_mut().find(|s| s.id == cover_id).unwrap().frame_name = Some("Customer_A3_Format".into());
+        let cover_id = app
+            .project
+            .sheets
+            .iter()
+            .find(|s| s.doc_type == DocType::Cover)
+            .unwrap()
+            .id;
+        let s1_id = app
+            .project
+            .sheets
+            .iter()
+            .find(|s| s.name == "1")
+            .unwrap()
+            .id;
+        app.project
+            .sheets
+            .iter_mut()
+            .find(|s| s.id == s1_id)
+            .unwrap()
+            .frame_name = Some("Customer_A3_Format".into());
+        app.project
+            .sheets
+            .iter_mut()
+            .find(|s| s.id == cover_id)
+            .unwrap()
+            .frame_name = Some("Customer_A3_Format".into());
 
         // JSON round-trip preserves named frames, DXF groups, embedded images, graphics, and per-sheet assignment
         let json = serde_json::to_string(&app.project).expect("serialize project");
-        let mut reloaded: crate::model::Project = serde_json::from_str(&json).expect("deserialize project");
+        let mut reloaded: crate::model::Project =
+            serde_json::from_str(&json).expect("deserialize project");
         reloaded.upgrade_frame();
         assert_eq!(reloaded.sheet_frame(s1_id).name, "Customer_A3_Format");
         assert_eq!(reloaded.sheet_frame(s1_id).dxf_groups.len(), 1);
@@ -2803,7 +3598,8 @@ mod tests {
         let derived = crate::engine::compute(&reloaded);
         let pdf_s1 = crate::render::export_pdf_sheets(&reloaded, &derived, &[s1_id]);
         let pdf_s1_str = String::from_utf8_lossy(&pdf_s1);
-        assert!(pdf_s1_str.contains("SHEET-CODE:1 | PROJ:Demo Conveyor | CLIENT:DEMO MANUFACTURING LTD."));
+        assert!(pdf_s1_str
+            .contains("SHEET-CODE:1 | PROJ:Demo Conveyor | CLIENT:DEMO MANUFACTURING LTD."));
         assert!(!pdf_s1_str.contains("COVER-ONLY-BADGE:"));
         assert!(pdf_s1_str.contains("DXF_BLOCK_STAMP"));
         assert!(pdf_s1_str.contains("CAD_REV_HEADER"));
@@ -2821,6 +3617,216 @@ mod tests {
             std::fs::write(pdir.join("frame_cover.pdf"), &pdf_cover).unwrap();
         }
     }
+    #[test]
+    fn g37_macro_dropped_under_supply_lines_taps_them_and_takes_new_tags() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app
+            .project
+            .add_sheet("M1", "Macro test", crate::model::DocType::Schematic);
+        app.cur_sheet = sheet;
+        for y in [40.0, 48.0, 56.0] {
+            app.project.add_wire_path(sheet, &[[40.0, y], [240.0, y]]);
+        }
+        let devs0 = app.project.devices.len();
+        for (k, x) in [(0, 80.0), (1, 160.0)] {
+            app.start_macro("DOL-Motor_01");
+            let crate::app::Tool::Paste { items } = app.tool.clone() else {
+                panic!("macro not on the cursor")
+            };
+            assert_eq!(items.len(), 3);
+            app.paste_at([x, 64.0], &items);
+            assert_eq!(app.project.devices.len(), devs0 + 3 * (k + 1));
+        }
+        app.refresh();
+        let d = &app.derived;
+        // each supply line is one potential that now reaches a breaker pin of both feeders
+        for y in [40.0, 48.0, 56.0] {
+            let n = app.project.node_at(sheet, [40.0, y]).unwrap();
+            let pot = d.pot_of_node[&n];
+            let pins = d
+                .pins
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| d.pot_of_pin[*i] == pot)
+                .count();
+            assert_eq!(pins, 2, "line at y={y}");
+        }
+        // the two feeders got different designations
+        let names: std::collections::BTreeSet<String> = app
+            .project
+            .devices
+            .values()
+            .filter(|dv| dv.component == "MPCB-6.3A")
+            .map(|dv| app.project.designation(dv))
+            .collect();
+        assert!(names.len() >= 2);
+        // a selection saved as a macro round-trips through the library
+        let gid = app
+            .project
+            .gates
+            .values()
+            .find(|g| g.sheet == Some(sheet))
+            .unwrap()
+            .id;
+        app.sel = Some(crate::app::Sel::Gate(gid));
+        app.extra_sel.clear();
+        let m = app.macro_from_selection("Mine", "").unwrap();
+        assert_eq!(m.items.len(), 1);
+        app.lib.save_macro(m);
+        assert!(app.lib.macro_def("Mine").is_some());
+    }
+    #[test]
+    fn g39_option_off_removes_devices_and_their_branch_and_on_restores_them() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app
+            .project
+            .add_sheet("O1", "Option test", crate::model::DocType::Schematic);
+        app.cur_sheet = sheet;
+        for y in [40.0, 48.0, 56.0] {
+            app.project.add_wire_path(sheet, &[[40.0, y], [240.0, y]]);
+        }
+        let mut pump2 = vec![];
+        for x in [80.0, 160.0] {
+            let before: Vec<u64> = app.project.devices.keys().copied().collect();
+            app.start_macro("DOL-Motor_01");
+            let crate::app::Tool::Paste { items } = app.tool.clone() else {
+                panic!()
+            };
+            app.paste_at([x, 64.0], &items);
+            pump2 = app
+                .project
+                .devices
+                .keys()
+                .copied()
+                .filter(|k| !before.contains(k))
+                .collect();
+        }
+        app.project.options.push(crate::model::ProjectOption {
+            name: "Additional pump 1".into(),
+            active: true,
+            ..Default::default()
+        });
+        for d in &pump2 {
+            app.project.devices.get_mut(d).unwrap().option = "Additional pump 1".into();
+        }
+        app.refresh();
+        let full = app.project.clone();
+        let line_pins = |app: &super::App| -> Vec<usize> {
+            let d = &app.derived;
+            [40.0, 48.0, 56.0]
+                .iter()
+                .map(|y| {
+                    let n = app.project.node_at(sheet, [40.0, *y]).unwrap();
+                    d.pot_of_pin
+                        .iter()
+                        .filter(|p| **p == d.pot_of_node[&n])
+                        .count()
+                })
+                .collect()
+        };
+        assert_eq!(line_pins(&app), vec![2, 2, 2]);
+        app.toggle_option("Additional pump 1", false);
+        app.refresh();
+        assert!(pump2.iter().all(|d| !app.project.devices.contains_key(d)));
+        assert_eq!(
+            full.wires.len() - app.project.wires.len(),
+            9,
+            "3 legs + 6 links of the feeder"
+        );
+        assert_eq!(line_pins(&app), vec![1, 1, 1]);
+        // the supply lines still run end to end
+        for y in [40.0, 48.0, 56.0] {
+            let (a, b) = (
+                app.project.node_at(sheet, [40.0, y]).unwrap(),
+                app.project.node_at(sheet, [240.0, y]).unwrap(),
+            );
+            assert_eq!(app.derived.pot_of_node[&a], app.derived.pot_of_node[&b]);
+        }
+        // the BOM no longer lists the second motor
+        let mot = |p: &crate::model::Project| {
+            crate::reports::bom(p)
+                .rows
+                .iter()
+                .filter(|r| r.iter().any(|c| c == "OL-M15-4P"))
+                .map(|r| r.join("|"))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(mot(&full), mot(&app.project));
+        // survives save/load while off
+        let back: crate::model::Project =
+            serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.options[0].parked.devices.len(), 3);
+        app.toggle_option("Additional pump 1", true);
+        app.refresh();
+        assert_eq!(app.project.devices, full.devices);
+        assert_eq!(app.project.gates, full.gates);
+        assert_eq!(app.project.wires.len(), full.wires.len());
+        assert_eq!(line_pins(&app), vec![2, 2, 2]);
+    }
+    #[test]
+    fn g38_plc_channel_address_and_comment_are_one_record_for_table_and_drawing() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app
+            .project
+            .add_sheet("P1", "PLC", crate::model::DocType::Schematic);
+        let lib = app.lib.clone();
+        app.project.import_component(&lib, "PLC-16DI-16DO-24DC", 1);
+        let d = app.project.create_device("PLC-16DI-16DO-24DC", 1).unwrap();
+        for (k, g) in app
+            .project
+            .gates
+            .values_mut()
+            .filter(|g| g.device == d)
+            .enumerate()
+        {
+            g.sheet = Some(sheet);
+            g.x = 60.0 + 40.0 * (k % 4) as f32;
+            g.y = if k < 4 { 60.0 } else { 120.0 };
+        }
+        let rows = app.project.plc_rows();
+        assert_eq!(rows.len(), 32);
+        assert_eq!((rows[0].kind, rows[0].address.as_str()), ("DI", "%I0.0"));
+        let q5 = rows.iter().find(|r| r.pin == "Q0.5").unwrap().clone();
+        assert_eq!((q5.kind, q5.address.as_str()), ("DO", "%Q0.5"));
+        app.project
+            .set_plc_channel(d, q5.pin_no, "%Q0.5", "Pump 3 on");
+        let q6 = rows.iter().find(|r| r.pin == "Q0.6").unwrap().clone();
+        app.project
+            .set_plc_channel(d, q6.pin_no, "%Q4.6", "Pump 3 fault lamp");
+        // the default address is not stored; a changed one is
+        assert_eq!(app.project.devices[&d].channels[&q5.pin_no].address, "");
+        assert_eq!(
+            app.project.plc_address(&app.project.devices[&d], q6.pin_no),
+            "%Q4.6"
+        );
+        let rows = app.project.plc_rows();
+        assert_eq!(
+            rows.iter().find(|r| r.pin == "Q0.5").unwrap().comment,
+            "Pump 3 on"
+        );
+        let back: crate::model::Project =
+            serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.plc_rows(), rows);
+        app.refresh();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(
+            &app.project,
+            &app.derived,
+            &[sheet],
+        ))
+        .to_string();
+        assert!(pdf.contains("%Q0.5  Pump 3 on"));
+        assert!(pdf.contains("%Q4.6  Pump 3 fault lamp"));
+        assert!(pdf.contains("%I0.0"));
+        if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join("plc.pdf"),
+                crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet]),
+            );
+        }
+    }
 }
 
 /// Send a PDF to the default printer: Windows shell "Print" verb, `lp` on macOS / Linux.
@@ -2829,7 +3835,14 @@ pub(crate) fn print_with_system(path: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
     let r = {
         let quoted = path.display().to_string().replace('\'', "''");
-        std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &format!("Start-Process -FilePath '{quoted}' -Verb Print")]).status()
+        std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!("Start-Process -FilePath '{quoted}' -Verb Print"),
+            ])
+            .status()
     };
     #[cfg(not(windows))]
     let r = std::process::Command::new("lp").arg(path).status();
@@ -2844,7 +3857,10 @@ pub(crate) fn print_with_system(path: &std::path::Path) -> Result<(), String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_with_system(path: &std::path::Path) {
     #[cfg(windows)]
-    let r = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();
+    let r = std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(path)
+        .spawn();
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]

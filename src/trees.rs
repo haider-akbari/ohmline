@@ -103,10 +103,18 @@ fn click_mods(ui: &egui::Ui) -> egui::Modifiers {
             .iter()
             .rev()
             .find_map(|e| match e {
-                egui::Event::PointerButton { button: egui::PointerButton::Primary, modifiers, .. } => Some(*modifiers),
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    modifiers,
+                    ..
+                } => Some(*modifiers),
                 _ => None,
             })
-            .map(|m| egui::Modifiers { command: m.command || i.modifiers.command, shift: m.shift || i.modifiers.shift, ..m })
+            .map(|m| egui::Modifiers {
+                command: m.command || i.modifiers.command,
+                shift: m.shift || i.modifiers.shift,
+                ..m
+            })
             .unwrap_or(i.modifiers)
     })
 }
@@ -123,14 +131,26 @@ fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Optio
         ui.separator();
         // the guide: change = and + of all devices in a folder through its Properties
         if item(ui, "Properties...", "", true) {
-            *cmd = Some(DevCmd::FolderProps(hla.to_string(), loc.map(str::to_string)));
+            *cmd = Some(DevCmd::FolderProps(
+                hla.to_string(),
+                loc.map(str::to_string),
+            ));
         }
     });
 }
 
 /// One tree row with three columns. Returns the row's response.
 #[allow(clippy::too_many_arguments)]
-fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text: &str, place: &str, info: &str, selected: bool) -> egui::Response {
+fn row(
+    ui: &mut egui::Ui,
+    indent: f32,
+    expander: Option<bool>,
+    icon: Icon,
+    text: &str,
+    place: &str,
+    info: &str,
+    selected: bool,
+) -> egui::Response {
     let w = ui.available_width().max(COL_INFO + 80.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
     let p = ui.painter();
@@ -139,10 +159,24 @@ fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text:
     if let Some(open) = expander {
         let b = Rect::from_center_size(pos2(x + 4.0, cy), vec2(8.0, 8.0));
         p.rect_filled(b, 0.0, Color32::WHITE);
-        p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(150, 150, 150)), StrokeKind::Inside);
-        p.line_segment([pos2(b.min.x + 2.0, cy), pos2(b.max.x - 2.0, cy)], Stroke::new(1.0, Color32::BLACK));
+        p.rect_stroke(
+            b,
+            0.0,
+            Stroke::new(1.0, Color32::from_rgb(150, 150, 150)),
+            StrokeKind::Inside,
+        );
+        p.line_segment(
+            [pos2(b.min.x + 2.0, cy), pos2(b.max.x - 2.0, cy)],
+            Stroke::new(1.0, Color32::BLACK),
+        );
         if !open {
-            p.line_segment([pos2(b.center().x, b.min.y + 2.0), pos2(b.center().x, b.max.y - 2.0)], Stroke::new(1.0, Color32::BLACK));
+            p.line_segment(
+                [
+                    pos2(b.center().x, b.min.y + 2.0),
+                    pos2(b.center().x, b.max.y - 2.0),
+                ],
+                Stroke::new(1.0, Color32::BLACK),
+            );
         }
     }
     let ix = x + 12.0;
@@ -151,22 +185,45 @@ fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text:
         Icon::Project => {
             let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
             p.rect_filled(pg, 0.0, Color32::WHITE);
-            p.rect_stroke(pg, 0.0, st(Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
-            p.rect_stroke(pg.translate(vec2(2.0, -2.0)), 0.0, st(Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
+            p.rect_stroke(
+                pg,
+                0.0,
+                st(Color32::from_rgb(30, 30, 30)),
+                StrokeKind::Inside,
+            );
+            p.rect_stroke(
+                pg.translate(vec2(2.0, -2.0)),
+                0.0,
+                st(Color32::from_rgb(30, 30, 30)),
+                StrokeKind::Inside,
+            );
         }
         Icon::Folder => {
             let f = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(14.0, 10.0));
             p.rect_filled(f, 1.0, Color32::from_rgb(244, 204, 84));
-            p.rect_stroke(f, 1.0, st(Color32::from_rgb(176, 132, 30)), StrokeKind::Inside);
+            p.rect_stroke(
+                f,
+                1.0,
+                st(Color32::from_rgb(176, 132, 30)),
+                StrokeKind::Inside,
+            );
         }
         Icon::Sheet => {
             let pg = Rect::from_min_size(pos2(ix + 13.0, cy - 6.0), vec2(9.0, 12.0));
             p.rect_filled(pg, 0.0, Color32::WHITE);
-            p.rect_stroke(pg, 0.0, st(Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
+            p.rect_stroke(
+                pg,
+                0.0,
+                st(Color32::from_rgb(60, 60, 60)),
+                StrokeKind::Inside,
+            );
         }
         Icon::Device => {
             // green "device" glyph with a dark outline (as in the original)
-            for (w, c) in [(3.2, Color32::from_rgb(20, 60, 20)), (2.0, Color32::from_rgb(40, 200, 60))] {
+            for (w, c) in [
+                (3.2, Color32::from_rgb(20, 60, 20)),
+                (2.0, Color32::from_rgb(40, 200, 60)),
+            ] {
                 let s = Stroke::new(w, c);
                 p.line_segment([pos2(ix, cy + 5.0), pos2(ix, cy - 5.0)], s);
                 p.line_segment([pos2(ix, cy - 5.0), pos2(ix + 5.0, cy + 3.0)], s);
@@ -178,33 +235,66 @@ fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text:
             // grey terminal strip: a row of blocks on a rail
             let g = Color32::from_rgb(120, 120, 120);
             for i in 0..4 {
-                let b = Rect::from_min_size(pos2(ix + i as f32 * 3.2, cy - 4.0 + i as f32 * 0.6), vec2(3.0, 7.0));
+                let b = Rect::from_min_size(
+                    pos2(ix + i as f32 * 3.2, cy - 4.0 + i as f32 * 0.6),
+                    vec2(3.0, 7.0),
+                );
                 p.rect_filled(b, 0.0, Color32::from_rgb(200, 200, 200));
                 p.rect_stroke(b, 0.0, st(g), StrokeKind::Inside);
             }
-            p.line_segment([pos2(ix - 1.0, cy + 4.5), pos2(ix + 13.0, cy + 4.5)], Stroke::new(1.5, Color32::from_rgb(70, 70, 70)));
+            p.line_segment(
+                [pos2(ix - 1.0, cy + 4.5), pos2(ix + 13.0, cy + 4.5)],
+                Stroke::new(1.5, Color32::from_rgb(70, 70, 70)),
+            );
         }
         Icon::Terminal => {
             // green terminal: a block with screw slots on top
             let b = Rect::from_min_size(pos2(ix, cy - 3.0), vec2(13.0, 8.0));
             p.rect_filled(b, 0.0, Color32::from_rgb(40, 200, 60));
-            p.rect_stroke(b, 0.0, st(Color32::from_rgb(20, 60, 20)), StrokeKind::Inside);
+            p.rect_stroke(
+                b,
+                0.0,
+                st(Color32::from_rgb(20, 60, 20)),
+                StrokeKind::Inside,
+            );
             for i in 0..3 {
                 let x = ix + 2.0 + i as f32 * 4.0;
-                p.line_segment([pos2(x, cy - 6.0), pos2(x, cy - 3.0)], Stroke::new(1.5, Color32::from_rgb(20, 60, 20)));
+                p.line_segment(
+                    [pos2(x, cy - 6.0), pos2(x, cy - 3.0)],
+                    Stroke::new(1.5, Color32::from_rgb(20, 60, 20)),
+                );
             }
         }
         Icon::Panel => {
             let b = Rect::from_min_size(pos2(ix + 1.0, cy - 6.0), vec2(9.0, 12.0));
             p.rect_filled(b, 1.0, Color32::from_rgb(244, 214, 80));
-            p.rect_stroke(b, 1.0, st(Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
-            p.line_segment([pos2(b.min.x + 3.0, b.min.y + 2.0), pos2(b.min.x + 3.0, b.max.y - 2.0)], st(Color32::from_rgb(60, 60, 60)));
+            p.rect_stroke(
+                b,
+                1.0,
+                st(Color32::from_rgb(60, 60, 60)),
+                StrokeKind::Inside,
+            );
+            p.line_segment(
+                [
+                    pos2(b.min.x + 3.0, b.min.y + 2.0),
+                    pos2(b.min.x + 3.0, b.max.y - 2.0),
+                ],
+                st(Color32::from_rgb(60, 60, 60)),
+            );
         }
         Icon::SymPlaced | Icon::SymOpen => {
-            let c = if icon == Icon::SymPlaced { BLUE } else { YELLOW };
+            let c = if icon == Icon::SymPlaced {
+                BLUE
+            } else {
+                YELLOW
+            };
             let r = Rect::from_center_size(pos2(ix + 5.0, cy), vec2(5.0, 11.0));
             p.rect_filled(r, 0.0, c);
-            p.rect_filled(Rect::from_center_size(pos2(ix + 5.0, cy), vec2(11.0, 4.0)), 0.0, c);
+            p.rect_filled(
+                Rect::from_center_size(pos2(ix + 5.0, cy), vec2(11.0, 4.0)),
+                0.0,
+                c,
+            );
         }
         Icon::Pin => {
             p.line_segment([pos2(ix, cy), pos2(ix + 9.0, cy)], Stroke::new(2.0, BLUE));
@@ -215,13 +305,48 @@ fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text:
     let col1 = rect.min.x + COL_PLACE;
     let col2 = rect.min.x + COL_INFO;
     if selected {
-        p.rect_filled(Rect::from_min_max(pos2(tx - 2.0, rect.min.y), pos2(rect.max.x, rect.max.y)), 0.0, Color32::from_rgb(204, 228, 247));
+        p.rect_filled(
+            Rect::from_min_max(pos2(tx - 2.0, rect.min.y), pos2(rect.max.x, rect.max.y)),
+            0.0,
+            Color32::from_rgb(204, 228, 247),
+        );
     }
-    let clip1 = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(if place.is_empty() && info.is_empty() { rect.max.x } else { col1 - 3.0 }, rect.max.y)));
-    clip1.text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), Color32::BLACK);
-    p.with_clip_rect(Rect::from_min_max(pos2(col1, rect.min.y), pos2(col2 - 3.0, rect.max.y)))
-        .text(pos2(col1 + 4.0, cy), Align2::LEFT_CENTER, place, FontId::proportional(11.5), Color32::from_rgb(40, 40, 40));
-    p.text(pos2(col2 + 4.0, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), Color32::from_rgb(40, 40, 40));
+    let clip1 = p.with_clip_rect(Rect::from_min_max(
+        rect.min,
+        pos2(
+            if place.is_empty() && info.is_empty() {
+                rect.max.x
+            } else {
+                col1 - 3.0
+            },
+            rect.max.y,
+        ),
+    ));
+    clip1.text(
+        pos2(tx, cy),
+        Align2::LEFT_CENTER,
+        text,
+        FontId::proportional(12.0),
+        Color32::BLACK,
+    );
+    p.with_clip_rect(Rect::from_min_max(
+        pos2(col1, rect.min.y),
+        pos2(col2 - 3.0, rect.max.y),
+    ))
+    .text(
+        pos2(col1 + 4.0, cy),
+        Align2::LEFT_CENTER,
+        place,
+        FontId::proportional(11.5),
+        Color32::from_rgb(40, 40, 40),
+    );
+    p.text(
+        pos2(col2 + 4.0, cy),
+        Align2::LEFT_CENTER,
+        info,
+        FontId::proportional(11.5),
+        Color32::from_rgb(40, 40, 40),
+    );
     resp
 }
 
@@ -233,9 +358,18 @@ fn header(ui: &mut egui::Ui, cols: &[&str]) {
     for (i, c) in cols.iter().enumerate() {
         let x = hr.min.x + xs[i];
         if i > 0 {
-            p.line_segment([pos2(x, hr.min.y), pos2(x, hr.max.y + 2000.0)], Stroke::new(1.0, Color32::from_rgb(222, 222, 222)));
+            p.line_segment(
+                [pos2(x, hr.min.y), pos2(x, hr.max.y + 2000.0)],
+                Stroke::new(1.0, Color32::from_rgb(222, 222, 222)),
+            );
         }
-        p.text(pos2(x + 4.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(12.0), Color32::BLACK);
+        p.text(
+            pos2(x + 4.0, hr.center().y),
+            Align2::LEFT_CENTER,
+            *c,
+            FontId::proportional(12.0),
+            Color32::BLACK,
+        );
     }
 }
 
@@ -260,14 +394,24 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
         let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        ui.painter().text(hr.min + vec2(5.0, 9.0), Align2::LEFT_CENTER, "Sheets", FontId::proportional(12.0), Color32::from_rgb(20, 20, 20));
+        ui.painter().text(
+            hr.min + vec2(5.0, 9.0),
+            Align2::LEFT_CENTER,
+            "Sheets",
+            FontId::proportional(12.0),
+            Color32::from_rgb(20, 20, 20),
+        );
         let mut cmd: Option<SheetCmd> = None;
         let mut clicked: Option<Id> = None;
         let mut dbl: Option<(Id, bool)> = None;
         let mut toggled_open: Option<Id> = None;
         let n_sel = self.sheet_sel.len();
         let has_hi = self.hi_net.is_some() || !self.hi_gates.is_empty();
-        let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
+        let dirty = if self.project.rev != self.saved_rev {
+            "*"
+        } else {
+            ""
+        };
 
         // ── structure nodes in creation order ──
         let mut hlas: Vec<String> = vec![];
@@ -296,7 +440,12 @@ impl App {
                 add(&s.hla, &s.loc);
             }
             for d in self.project.devices.values() {
-                if self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false) {
+                if self
+                    .project
+                    .device_comp(d)
+                    .map(|c| c.kind != CompKind::SignalRef)
+                    .unwrap_or(false)
+                {
                     add(&d.hla, &d.loc);
                 }
             }
@@ -320,7 +469,9 @@ impl App {
             key: String,
         }
         let sheets = self.project.sheets.clone();
-        let sheets_in = |h: &str, l: &str| -> Vec<&Sheet> { sheets.iter().filter(|s| s.hla == h && s.loc == l).collect() };
+        let sheets_in = |h: &str, l: &str| -> Vec<&Sheet> {
+            sheets.iter().filter(|s| s.hla == h && s.loc == l).collect()
+        };
         let label = |s: &Sheet| {
             if s.report == Some(ReportKind::Terminals) && !s.title.is_empty() {
                 format!("{} {}", s.name, s.title)
@@ -328,25 +479,53 @@ impl App {
                 s.name.clone()
             }
         };
-        let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];
+        let mut nodes: Vec<N> = vec![N {
+            depth: 0,
+            last: true,
+            kind: K::Project,
+            text: format!("{}{}", self.project.name, dirty),
+            open: Some(true),
+            key: "proj".into(),
+        }];
         // the = / + a sheet dropped on a folder takes (None: keeps its location, guide p. 2270)
-        let mut areas: std::collections::HashMap<String, (String, Option<String>)> = Default::default();
+        let mut areas: std::collections::HashMap<String, (String, Option<String>)> =
+            Default::default();
         let root_sheets = sheets_in("", "");
         let n_root = root_sheets.len() + hlas.len() + loose_locs.len();
         let mut i_root = 0;
         let open_of = |ui: &mut egui::Ui, key: &str| open_state(ui, &format!("st3{key}")).1;
         for s in &root_sheets {
             i_root += 1;
-            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+            nodes.push(N {
+                depth: 1,
+                last: i_root == n_root,
+                kind: K::Sheet(s.id),
+                text: label(s),
+                open: None,
+                key: String::new(),
+            });
         }
         for h in &hlas {
             i_root += 1;
             let key = format!("h{h}");
-            let mut children: Vec<(String, String)> = locs_of.get(h).cloned().unwrap_or_default().into_iter().map(|l| (format!("+{l}"), l)).collect();
+            let mut children: Vec<(String, String)> = locs_of
+                .get(h)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|l| (format!("+{l}"), l))
+                .collect();
             children.push(("<Location>".into(), String::new()));
             let first = sheets.iter().find(|s| &s.hla == h).map(|s| s.id);
             let o = open_of(ui, &key);
-            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("={h}"), open: Some(o), key: key.clone() });
+            nodes.push(N {
+                depth: 1,
+                last: i_root == n_root,
+                kind: K::Folder(key.clone(), first),
+                text: format!("={h}"),
+                open: Some(o),
+                key: key.clone(),
+            });
             areas.insert(key.clone(), (h.clone(), None));
             if !o {
                 continue;
@@ -357,12 +536,26 @@ impl App {
                 let ckey = format!("h{h}l{l}");
                 let co = open_of(ui, &ckey);
                 let first = list.first().map(|s| s.id);
-                nodes.push(N { depth: 2, last: ci + 1 == nc, kind: K::Folder(ckey.clone(), first), text, open: if list.is_empty() { None } else { Some(co) }, key: ckey.clone() });
+                nodes.push(N {
+                    depth: 2,
+                    last: ci + 1 == nc,
+                    kind: K::Folder(ckey.clone(), first),
+                    text,
+                    open: if list.is_empty() { None } else { Some(co) },
+                    key: ckey.clone(),
+                });
                 areas.insert(ckey.clone(), (h.clone(), Some(l.clone())));
                 if co {
                     let n = list.len();
                     for (si, s) in list.iter().enumerate() {
-                        nodes.push(N { depth: 3, last: si + 1 == n, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+                        nodes.push(N {
+                            depth: 3,
+                            last: si + 1 == n,
+                            kind: K::Sheet(s.id),
+                            text: label(s),
+                            open: None,
+                            key: String::new(),
+                        });
                     }
                 }
             }
@@ -373,12 +566,26 @@ impl App {
             let key = format!("l{l}");
             let o = open_of(ui, &key);
             let first = list.first().map(|s| s.id);
-            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("+{l}"), open: if list.is_empty() { None } else { Some(o) }, key: key.clone() });
+            nodes.push(N {
+                depth: 1,
+                last: i_root == n_root,
+                kind: K::Folder(key.clone(), first),
+                text: format!("+{l}"),
+                open: if list.is_empty() { None } else { Some(o) },
+                key: key.clone(),
+            });
             areas.insert(key.clone(), (String::new(), Some(l.clone())));
             if o {
                 let n = list.len();
                 for (si, s) in list.iter().enumerate() {
-                    nodes.push(N { depth: 2, last: si + 1 == n, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+                    nodes.push(N {
+                        depth: 2,
+                        last: si + 1 == n,
+                        kind: K::Sheet(s.id),
+                        text: label(s),
+                        open: None,
+                        key: String::new(),
+                    });
                 }
             }
         }
@@ -395,7 +602,14 @@ impl App {
                 if !s.loc.is_empty() {
                     t += &format!(" {}{}", self.project.settings.sep_loc, s.loc);
                 }
-                nodes.push(N { depth: 1, last: i + 1 == n, kind: K::Sheet(s.id), text: t, open: None, key: String::new() });
+                nodes.push(N {
+                    depth: 1,
+                    last: i + 1 == n,
+                    kind: K::Sheet(s.id),
+                    text: t,
+                    open: None,
+                    key: String::new(),
+                });
             }
         }
 
@@ -411,11 +625,21 @@ impl App {
         // "has more siblings below" per depth, to continue vertical lines through deeper rows
         let mut more: Vec<bool> = vec![false; 8];
         // sheets in the order the tree shows them (Shift+click ranges, drag and drop)
-        let visible: Vec<Id> = nodes.iter().filter_map(|n| if let K::Sheet(id) = n.kind { Some(id) } else { None }).collect();
+        let visible: Vec<Id> = nodes
+            .iter()
+            .filter_map(|n| {
+                if let K::Sheet(id) = n.kind {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
         let mut drop_at: Option<(SheetDrop, Rect)> = None;
         let mut start_drag: Option<Id> = None;
         for n in &nodes {
-            let (rect, resp) = ui.allocate_exact_size(vec2(w.max(200.0), ROW), Sense::click_and_drag());
+            let (rect, resp) =
+                ui.allocate_exact_size(vec2(w.max(200.0), ROW), Sense::click_and_drag());
             let p = ui.painter().clone();
             let x0 = rect.min.x + 2.0;
             let cy = rect.center().y.round() + 0.5;
@@ -467,11 +691,22 @@ impl App {
             if let Some(o) = n.open {
                 let b = Rect::from_center_size(pos2(bx, cy), vec2(9.0, 9.0));
                 p.rect_filled(b, 0.0, Color32::WHITE);
-                p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(145, 145, 145)), StrokeKind::Inside);
+                p.rect_stroke(
+                    b,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_rgb(145, 145, 145)),
+                    StrokeKind::Inside,
+                );
                 let c = Color32::from_rgb(40, 60, 120);
-                p.line_segment([pos2(bx - 2.5, cy), pos2(bx + 2.5, cy)], Stroke::new(1.0, c));
+                p.line_segment(
+                    [pos2(bx - 2.5, cy), pos2(bx + 2.5, cy)],
+                    Stroke::new(1.0, c),
+                );
                 if !o {
-                    p.line_segment([pos2(bx, cy - 2.5), pos2(bx, cy + 2.5)], Stroke::new(1.0, c));
+                    p.line_segment(
+                        [pos2(bx, cy - 2.5), pos2(bx, cy + 2.5)],
+                        Stroke::new(1.0, c),
+                    );
                 }
             }
             let ix = bx + 12.0;
@@ -486,7 +721,10 @@ impl App {
                         p.rect_filled(r, 0.0, Color32::WHITE);
                         p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
                     }
-                    p.line_segment([pos2(b.max.x - 3.0, b.min.y), pos2(b.max.x, b.min.y + 3.0)], Stroke::new(1.0, Color32::BLACK));
+                    p.line_segment(
+                        [pos2(b.max.x - 3.0, b.min.y), pos2(b.max.x, b.min.y + 3.0)],
+                        Stroke::new(1.0, Color32::BLACK),
+                    );
                 }
                 K::Folder(key, _) => {
                     let open_icon = n.open == Some(true);
@@ -500,7 +738,12 @@ impl App {
                     p.rect_stroke(r, 1.0, Stroke::new(1.0, edge), StrokeKind::Inside);
                     if open_icon {
                         p.add(egui::Shape::convex_polygon(
-                            vec![pos2(ix + 2.0, cy - 1.0), pos2(ix + 17.0, cy - 1.0), pos2(ix + 14.0, cy + 6.0), pos2(ix, cy + 6.0)],
+                            vec![
+                                pos2(ix + 2.0, cy - 1.0),
+                                pos2(ix + 17.0, cy - 1.0),
+                                pos2(ix + 14.0, cy + 6.0),
+                                pos2(ix, cy + 6.0),
+                            ],
                             Color32::from_rgb(252, 230, 140),
                             Stroke::new(1.0, edge),
                         ));
@@ -514,21 +757,49 @@ impl App {
                     // check box (open sheet = red tick), then the page with a folded corner
                     let cb = Rect::from_min_size(pos2(ix - 3.0, cy - 5.5), vec2(11.0, 11.0));
                     p.rect_filled(cb, 0.0, Color32::WHITE);
-                    p.rect_stroke(cb, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+                    p.rect_stroke(
+                        cb,
+                        0.0,
+                        Stroke::new(1.0, Color32::BLACK),
+                        StrokeKind::Inside,
+                    );
                     if self.open_sheets.contains(id) {
                         let red = Stroke::new(1.6, Color32::from_rgb(220, 20, 20));
-                        p.line_segment([pos2(cb.min.x + 2.0, cy), pos2(cb.min.x + 4.5, cy + 2.5)], red);
-                        p.line_segment([pos2(cb.min.x + 4.5, cy + 2.5), pos2(cb.max.x - 2.0, cy - 3.0)], red);
+                        p.line_segment(
+                            [pos2(cb.min.x + 2.0, cy), pos2(cb.min.x + 4.5, cy + 2.5)],
+                            red,
+                        );
+                        p.line_segment(
+                            [
+                                pos2(cb.min.x + 4.5, cy + 2.5),
+                                pos2(cb.max.x - 2.0, cy - 3.0),
+                            ],
+                            red,
+                        );
                     }
                     let pg = Rect::from_min_size(pos2(ix + 12.0, cy - 6.5), vec2(10.0, 13.0));
-                    p.rect_filled(pg.translate(vec2(1.0, 1.0)), 0.0, Color32::from_rgb(120, 120, 120));
+                    p.rect_filled(
+                        pg.translate(vec2(1.0, 1.0)),
+                        0.0,
+                        Color32::from_rgb(120, 120, 120),
+                    );
                     p.add(egui::Shape::convex_polygon(
-                        vec![pg.min, pos2(pg.max.x - 4.0, pg.min.y), pos2(pg.max.x, pg.min.y + 4.0), pg.max, pos2(pg.min.x, pg.max.y)],
+                        vec![
+                            pg.min,
+                            pos2(pg.max.x - 4.0, pg.min.y),
+                            pos2(pg.max.x, pg.min.y + 4.0),
+                            pg.max,
+                            pos2(pg.min.x, pg.max.y),
+                        ],
                         Color32::WHITE,
                         Stroke::new(1.0, Color32::BLACK),
                     ));
                     p.add(egui::Shape::convex_polygon(
-                        vec![pos2(pg.max.x - 4.0, pg.min.y), pos2(pg.max.x, pg.min.y + 4.0), pos2(pg.max.x - 4.0, pg.min.y + 4.0)],
+                        vec![
+                            pos2(pg.max.x - 4.0, pg.min.y),
+                            pos2(pg.max.x, pg.min.y + 4.0),
+                            pos2(pg.max.x - 4.0, pg.min.y + 4.0),
+                        ],
                         Color32::from_rgb(150, 150, 150),
                         Stroke::new(1.0, Color32::BLACK),
                     ));
@@ -540,17 +811,29 @@ impl App {
                     }
                 }
             }
-            let font = if matches!(n.kind, K::Project) { FontId::new(12.0, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(12.0) };
+            let font = if matches!(n.kind, K::Project) {
+                FontId::new(12.0, egui::FontFamily::Name("bold".into()))
+            } else {
+                FontId::proportional(12.0)
+            };
             let color = highlight.map(|h| h.1).unwrap_or(ink);
             if let Some((bg, _)) = highlight {
-                p.rect_filled(Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max), 0.0, bg);
+                p.rect_filled(
+                    Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max),
+                    0.0,
+                    bg,
+                );
             }
             p.text(pos2(tx, cy), Align2::LEFT_CENTER, &n.text, font, color);
 
             // interaction
             let hit = resp.interact_pointer_pos();
-            let on_box = hit.map(|q| n.open.is_some() && (q.x - bx).abs() <= 6.0).unwrap_or(false);
-            let on_check = hit.map(|q| matches!(n.kind, K::Sheet(_)) && q.x >= ix - 4.0 && q.x <= ix + 9.0).unwrap_or(false);
+            let on_box = hit
+                .map(|q| n.open.is_some() && (q.x - bx).abs() <= 6.0)
+                .unwrap_or(false);
+            let on_check = hit
+                .map(|q| matches!(n.kind, K::Sheet(_)) && q.x >= ix - 4.0 && q.x <= ix + 9.0)
+                .unwrap_or(false);
             // drag and drop: a sheet row drags the sheet (or all selected sheets)
             if let K::Sheet(id) = &n.kind {
                 if resp.drag_started() {
@@ -578,74 +861,98 @@ impl App {
                         select_all = true;
                     }
                     if !is_long_touch {
-                    resp.context_menu(|ui| {
-                        ui.menu_button("New Sub-Object", |ui| {
-                            if item(ui, "Sheet...", "", true) {
-                                cmd = Some(SheetCmd::NewSheet(None));
+                        resp.context_menu(|ui| {
+                            ui.menu_button("New Sub-Object", |ui| {
+                                if item(ui, "Sheet...", "", true) {
+                                    cmd = Some(SheetCmd::NewSheet(None));
+                                }
+                            });
+                            if item(ui, "Purge Unused Objects", "", true) {
+                                cmd = Some(SheetCmd::Purge);
                             }
+                            ui.separator();
+                            let first_sheet = self.project.sheets.first().map(|s| s.id);
+                            if item(ui, "Open", "", first_sheet.is_some()) {
+                                cmd = first_sheet.map(SheetCmd::Open);
+                            }
+                            item(ui, "Open read only", "", false);
+                            item(ui, "Open Referenced Sheets Read-Only", "", false);
+                            ui.separator();
+                            item(ui, "Export Drawing...", "", false);
+                            item(ui, "Export DXF/DWG...", "", false);
+                            if item(ui, "Export PDF...", "", true) {
+                                cmd = Some(SheetCmd::Pdf);
+                            }
+                            item(ui, "Export as Image...", "", false);
+                            if item(ui, "Print...", "Ctrl+P", true) {
+                                cmd = Some(SheetCmd::Pdf);
+                            }
+                            ui.separator();
+                            item(ui, "Lock Structure", "", false);
+                            item(ui, "Lock Objects", "Ctrl+L", false);
+                            if item(ui, "Renumber...", "", true) {
+                                cmd = Some(SheetCmd::Renumber(
+                                    self.project.sheets.iter().map(|s| s.id).collect(),
+                                ));
+                            }
+                            if item(ui, "Reset Highlight", "", has_hi) {
+                                cmd = Some(SheetCmd::ResetHighlight);
+                            }
+                            if item(ui, "Sort", "", true) {
+                                cmd = Some(SheetCmd::Sort(
+                                    self.project.sheets.iter().map(|s| s.id).collect(),
+                                ));
+                            }
+                            ui.separator();
+                            item(ui, "Group Objects", "", false);
+                            ui.separator();
+                            item(ui, "Ignore for Cabling Table", "", false);
+                            item(ui, "Allow for Cabling Table", "", false);
+                            ui.separator();
+                            if item(ui, "Project Properties...", "", true) {
+                                cmd = Some(SheetCmd::ProjectProps);
+                            }
+                            let prop_sheet = if self.cur_sheet != 0 {
+                                Some(self.cur_sheet)
+                            } else {
+                                first_sheet
+                            };
+                            if item(
+                                ui,
+                                "Sheet Properties...",
+                                "",
+                                n_sel > 1 || prop_sheet.is_some(),
+                            ) {
+                                cmd = if n_sel > 1 {
+                                    Some(SheetCmd::MultiProps)
+                                } else {
+                                    prop_sheet.map(SheetCmd::Props)
+                                };
+                            }
+                            if item(
+                                ui,
+                                "Properties of All Sheets...",
+                                "",
+                                !self.project.sheets.is_empty(),
+                            ) {
+                                cmd = Some(SheetCmd::AllProps);
+                            }
+                            if item(ui, "Device Table...", "", true) {
+                                cmd = Some(SheetCmd::DeviceTable);
+                            }
+                            if item(ui, "Terminal Table...", "", true) {
+                                cmd = Some(SheetCmd::TerminalTable);
+                            }
+                            ui.separator();
+                            if item(ui, "Tree Control Properties...", "", true) {
+                                ui.data_mut(|m| {
+                                    m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true)
+                                });
+                                ui.close();
+                            }
+                            item(ui, "Search Configuration...", "", false);
+                            item(ui, "Load Search Configuration...", "", false);
                         });
-                        if item(ui, "Purge Unused Objects", "", true) {
-                            cmd = Some(SheetCmd::Purge);
-                        }
-                        ui.separator();
-                        let first_sheet = self.project.sheets.first().map(|s| s.id);
-                        if item(ui, "Open", "", first_sheet.is_some()) {
-                            cmd = first_sheet.map(SheetCmd::Open);
-                        }
-                        item(ui, "Open read only", "", false);
-                        item(ui, "Open Referenced Sheets Read-Only", "", false);
-                        ui.separator();
-                        item(ui, "Export Drawing...", "", false);
-                        item(ui, "Export DXF/DWG...", "", false);
-                        if item(ui, "Export PDF...", "", true) {
-                            cmd = Some(SheetCmd::Pdf);
-                        }
-                        item(ui, "Export as Image...", "", false);
-                        if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Pdf);
-                        }
-                        ui.separator();
-                        item(ui, "Lock Structure", "", false);
-                        item(ui, "Lock Objects", "Ctrl+L", false);
-                        if item(ui, "Renumber...", "", true) {
-                            cmd = Some(SheetCmd::Renumber(self.project.sheets.iter().map(|s| s.id).collect()));
-                        }
-                        if item(ui, "Reset Highlight", "", has_hi) {
-                            cmd = Some(SheetCmd::ResetHighlight);
-                        }
-                        if item(ui, "Sort", "", true) {
-                            cmd = Some(SheetCmd::Sort(self.project.sheets.iter().map(|s| s.id).collect()));
-                        }
-                        ui.separator();
-                        item(ui, "Group Objects", "", false);
-                        ui.separator();
-                        item(ui, "Ignore for Cabling Table", "", false);
-                        item(ui, "Allow for Cabling Table", "", false);
-                        ui.separator();
-                        if item(ui, "Project Properties...", "", true) {
-                            cmd = Some(SheetCmd::ProjectProps);
-                        }
-                        let prop_sheet = if self.cur_sheet != 0 { Some(self.cur_sheet) } else { first_sheet };
-                        if item(ui, "Sheet Properties...", "", n_sel > 1 || prop_sheet.is_some()) {
-                            cmd = if n_sel > 1 { Some(SheetCmd::MultiProps) } else { prop_sheet.map(SheetCmd::Props) };
-                        }
-                        if item(ui, "Properties of All Sheets...", "", !self.project.sheets.is_empty()) {
-                            cmd = Some(SheetCmd::AllProps);
-                        }
-                        if item(ui, "Device Table...", "", true) {
-                            cmd = Some(SheetCmd::DeviceTable);
-                        }
-                        if item(ui, "Terminal Table...", "", true) {
-                            cmd = Some(SheetCmd::TerminalTable);
-                        }
-                        ui.separator();
-                        if item(ui, "Tree Control Properties...", "", true) {
-                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
-                ui.close();
-            }
-                        item(ui, "Search Configuration...", "", false);
-                        item(ui, "Load Search Configuration...", "", false);
-                    });
                     }
                 }
                 K::Folder(key, first) => {
@@ -660,87 +967,114 @@ impl App {
                     let first = *first;
                     // the folder's sheets, plus any sheets selected with Ctrl (guide p. 3406)
                     let mut members: Vec<Id> = match areas.get(key) {
-                        Some((h, Some(l))) => sheets.iter().filter(|s| &s.hla == h && &s.loc == l).map(|s| s.id).collect(),
-                        Some((h, None)) => sheets.iter().filter(|s| &s.hla == h).map(|s| s.id).collect(),
+                        Some((h, Some(l))) => sheets
+                            .iter()
+                            .filter(|s| &s.hla == h && &s.loc == l)
+                            .map(|s| s.id)
+                            .collect(),
+                        Some((h, None)) => sheets
+                            .iter()
+                            .filter(|s| &s.hla == h)
+                            .map(|s| s.id)
+                            .collect(),
                         None => vec![],
                     };
-                    let with_sel: Vec<Id> = sheets.iter().map(|s| s.id).filter(|id| members.contains(id) || self.sheet_sel.contains(id)).collect();
+                    let with_sel: Vec<Id> = sheets
+                        .iter()
+                        .map(|s| s.id)
+                        .filter(|id| members.contains(id) || self.sheet_sel.contains(id))
+                        .collect();
                     members.sort_by_key(|id| visible.iter().position(|v| v == id));
                     if !is_long_touch {
-                    resp.context_menu(|ui| {
-                        ui.menu_button("New Object", |ui| {
-                            if item(ui, "Sheet...", "", true) {
-                                cmd = Some(SheetCmd::NewSheet(first));
+                        resp.context_menu(|ui| {
+                            ui.menu_button("New Object", |ui| {
+                                if item(ui, "Sheet...", "", true) {
+                                    cmd = Some(SheetCmd::NewSheet(first));
+                                }
+                            });
+                            ui.menu_button("New Sub-Object", |ui| {
+                                if item(ui, "Sheet...", "", true) {
+                                    cmd = Some(SheetCmd::NewSheet(first));
+                                }
+                            });
+                            ui.separator();
+                            if item(ui, "Open", "", first.is_some()) {
+                                cmd = first.map(SheetCmd::Open);
                             }
-                        });
-                        ui.menu_button("New Sub-Object", |ui| {
-                            if item(ui, "Sheet...", "", true) {
-                                cmd = Some(SheetCmd::NewSheet(first));
+                            item(ui, "Open read only", "", false);
+                            item(ui, "Open Referenced Sheets Read-Only", "", false);
+                            ui.separator();
+                            item(ui, "Export Drawing...", "", false);
+                            item(ui, "Export DXF/DWG...", "", false);
+                            if item(ui, "Export PDF...", "", true) {
+                                cmd = Some(SheetCmd::Pdf);
                             }
+                            item(ui, "Export as Image...", "", false);
+                            if item(ui, "Print...", "Ctrl+P", true) {
+                                cmd = Some(SheetCmd::Pdf);
+                            }
+                            ui.separator();
+                            item(ui, "Cut", "Shift+Delete", false);
+                            item(ui, "Cut External", "", false);
+                            item(ui, "Copy", "Ctrl+C", false);
+                            item(ui, "Delete Forced", "", false);
+                            item(ui, "Lock Objects", "Ctrl+L", false);
+                            item(ui, "Rename", "", false);
+                            if item(ui, "Renumber...", "", !with_sel.is_empty()) {
+                                cmd = Some(SheetCmd::Renumber(with_sel.clone()));
+                            }
+                            item(ui, "Highlight", "", false);
+                            if item(ui, "Sort", "", members.len() > 1) {
+                                cmd = Some(SheetCmd::Sort(members.clone()));
+                            }
+                            ui.separator();
+                            item(ui, "Group Objects", "", false);
+                            ui.separator();
+                            item(ui, "Ignore for Cabling Table", "", false);
+                            item(ui, "Allow for Cabling Table", "", false);
+                            ui.separator();
+                            if item(ui, "Sheet Properties...", "", first.is_some()) {
+                                cmd = Some(if members.len() > 1 {
+                                    SheetCmd::PropsOf(members.clone())
+                                } else {
+                                    first
+                                        .map(SheetCmd::Props)
+                                        .unwrap_or(SheetCmd::PropsOf(vec![]))
+                                });
+                            }
+                            item(ui, "Structure Node Properties...", "", false);
+                            if item(
+                                ui,
+                                "Properties of All Sheets...",
+                                "",
+                                !self.project.sheets.is_empty(),
+                            ) {
+                                cmd = Some(SheetCmd::AllProps);
+                            }
+                            if item(ui, "Device Table...", "", true) {
+                                cmd = Some(SheetCmd::DeviceTable);
+                            }
+                            if item(ui, "Terminal Table...", "", true) {
+                                cmd = Some(SheetCmd::TerminalTable);
+                            }
+                            ui.separator();
+                            if item(ui, "Tree Control Properties...", "", true) {
+                                ui.data_mut(|m| {
+                                    m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true)
+                                });
+                                ui.close();
+                            }
+                            item(ui, "Search Configuration...", "", false);
+                            item(ui, "Load Search Configuration...", "", false);
                         });
-                        ui.separator();
-                        if item(ui, "Open", "", first.is_some()) {
-                            cmd = first.map(SheetCmd::Open);
-                        }
-                        item(ui, "Open read only", "", false);
-                        item(ui, "Open Referenced Sheets Read-Only", "", false);
-                        ui.separator();
-                        item(ui, "Export Drawing...", "", false);
-                        item(ui, "Export DXF/DWG...", "", false);
-                        if item(ui, "Export PDF...", "", true) {
-                            cmd = Some(SheetCmd::Pdf);
-                        }
-                        item(ui, "Export as Image...", "", false);
-                        if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Pdf);
-                        }
-                        ui.separator();
-                        item(ui, "Cut", "Shift+Delete", false);
-                        item(ui, "Cut External", "", false);
-                        item(ui, "Copy", "Ctrl+C", false);
-                        item(ui, "Delete Forced", "", false);
-                        item(ui, "Lock Objects", "Ctrl+L", false);
-                        item(ui, "Rename", "", false);
-                        if item(ui, "Renumber...", "", !with_sel.is_empty()) {
-                            cmd = Some(SheetCmd::Renumber(with_sel.clone()));
-                        }
-                        item(ui, "Highlight", "", false);
-                        if item(ui, "Sort", "", members.len() > 1) {
-                            cmd = Some(SheetCmd::Sort(members.clone()));
-                        }
-                        ui.separator();
-                        item(ui, "Group Objects", "", false);
-                        ui.separator();
-                        item(ui, "Ignore for Cabling Table", "", false);
-                        item(ui, "Allow for Cabling Table", "", false);
-                        ui.separator();
-                        if item(ui, "Sheet Properties...", "", first.is_some()) {
-                            cmd = Some(if members.len() > 1 { SheetCmd::PropsOf(members.clone()) } else { first.map(SheetCmd::Props).unwrap_or(SheetCmd::PropsOf(vec![])) });
-                        }
-                        item(ui, "Structure Node Properties...", "", false);
-                        if item(ui, "Properties of All Sheets...", "", !self.project.sheets.is_empty()) {
-                            cmd = Some(SheetCmd::AllProps);
-                        }
-                        if item(ui, "Device Table...", "", true) {
-                            cmd = Some(SheetCmd::DeviceTable);
-                        }
-                        if item(ui, "Terminal Table...", "", true) {
-                            cmd = Some(SheetCmd::TerminalTable);
-                        }
-                        ui.separator();
-                        if item(ui, "Tree Control Properties...", "", true) {
-                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
-                ui.close();
-            }
-                        item(ui, "Search Configuration...", "", false);
-                        item(ui, "Load Search Configuration...", "", false);
-                    });
                     }
                 }
                 K::Sheet(id) => {
                     let id = *id;
                     if let Some(s) = self.project.sheet(id) {
-                        let _ = resp.clone().on_hover_text(format!("{}  –  {}", s.name, s.title));
+                        let _ = resp
+                            .clone()
+                            .on_hover_text(format!("{}  –  {}", s.name, s.title));
                     }
                     if resp.secondary_clicked() && !is_long_touch && !self.sheet_sel.contains(&id) {
                         self.sheet_sel = [id].into_iter().collect();
@@ -757,84 +1091,110 @@ impl App {
                         new_folder_sel = Some(None);
                     }
                     if !is_long_touch {
-                    resp.context_menu(|ui| {
-                        let sel_count = self.sheet_sel.len().max(1);
-                        let is_open = self.open_sheets.contains(&id);
-                        if item(ui, "New Sheet...", "", true) {
-                            cmd = Some(SheetCmd::NewSheet(Some(id)));
-                        }
-                        item(ui, "Insert File...", "", false);
-                        ui.separator();
-                        if is_open {
-                            if id != self.cur_sheet && item(ui, "Activate", "", true) {
-                                cmd = Some(SheetCmd::Open(id));
+                        resp.context_menu(|ui| {
+                            let sel_count = self.sheet_sel.len().max(1);
+                            let is_open = self.open_sheets.contains(&id);
+                            if item(ui, "New Sheet...", "", true) {
+                                cmd = Some(SheetCmd::NewSheet(Some(id)));
                             }
-                            item(ui, "Open Referenced Sheets Read-Only", "", false);
+                            item(ui, "Insert File...", "", false);
                             ui.separator();
-                            if item(ui, "Close", "Ctrl+F4", true) {
-                                cmd = Some(SheetCmd::Close(id));
+                            if is_open {
+                                if id != self.cur_sheet && item(ui, "Activate", "", true) {
+                                    cmd = Some(SheetCmd::Open(id));
+                                }
+                                item(ui, "Open Referenced Sheets Read-Only", "", false);
+                                ui.separator();
+                                if item(ui, "Close", "Ctrl+F4", true) {
+                                    cmd = Some(SheetCmd::Close(id));
+                                }
+                                if item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
+                                    cmd = Some(SheetCmd::CloseOthers(id));
+                                }
+                            } else {
+                                if item(ui, "Open", "", true) {
+                                    cmd = Some(SheetCmd::Open(id));
+                                }
+                                item(ui, "Open read only", "", false);
+                                item(ui, "Open Referenced Sheets Read-Only", "", false);
                             }
-                            if item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
-                                cmd = Some(SheetCmd::CloseOthers(id));
+                            ui.separator();
+                            item(ui, "Export Drawing...", "", false);
+                            item(ui, "Export DXF/DWG...", "", false);
+                            if item(ui, "Export PDF...", "", true) {
+                                cmd = Some(SheetCmd::Pdf);
                             }
-                        } else {
-                            if item(ui, "Open", "", true) {
-                                cmd = Some(SheetCmd::Open(id));
+                            item(ui, "Export as Image...", "", false);
+                            if item(ui, "Print...", "Ctrl+P", true) {
+                                cmd = Some(SheetCmd::Pdf);
                             }
-                            item(ui, "Open read only", "", false);
-                            item(ui, "Open Referenced Sheets Read-Only", "", false);
-                        }
-                        ui.separator();
-                        item(ui, "Export Drawing...", "", false);
-                        item(ui, "Export DXF/DWG...", "", false);
-                        if item(ui, "Export PDF...", "", true) {
-                            cmd = Some(SheetCmd::Pdf);
-                        }
-                        item(ui, "Export as Image...", "", false);
-                        if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Pdf);
-                        }
-                        ui.separator();
-                        item(ui, "Cut", "Shift+Delete", false);
-                        item(ui, "Cut External", "", false);
-                        item(ui, "Copy", "Ctrl+C", false);
-                        if item(ui, &format!("Delete{}", if sel_count > 1 { format!(" ({sel_count} sheets)") } else { String::new() }), "Delete", self.project.sheets.len() > 1) {
-                            cmd = Some(SheetCmd::Delete);
-                        }
-                        item(ui, "Lock Objects", "Ctrl+L", false);
-                        if item(ui, "Rename", "", true) {
-                            cmd = Some(SheetCmd::Props(id));
-                        }
-                        ui.add_enabled_ui(false, |ui| {
-                            ui.menu_button("Jump", |_ui| {});
+                            ui.separator();
+                            item(ui, "Cut", "Shift+Delete", false);
+                            item(ui, "Cut External", "", false);
+                            item(ui, "Copy", "Ctrl+C", false);
+                            if item(
+                                ui,
+                                &format!(
+                                    "Delete{}",
+                                    if sel_count > 1 {
+                                        format!(" ({sel_count} sheets)")
+                                    } else {
+                                        String::new()
+                                    }
+                                ),
+                                "Delete",
+                                self.project.sheets.len() > 1,
+                            ) {
+                                cmd = Some(SheetCmd::Delete);
+                            }
+                            item(ui, "Lock Objects", "Ctrl+L", false);
+                            if item(ui, "Rename", "", true) {
+                                cmd = Some(SheetCmd::Props(id));
+                            }
+                            ui.add_enabled_ui(false, |ui| {
+                                ui.menu_button("Jump", |_ui| {});
+                            });
+                            item(ui, "Mark for Hyperlink", "", false);
+                            ui.separator();
+                            item(ui, "Group Objects", "", false);
+                            ui.separator();
+                            item(ui, "Ignore for Cabling Table", "", false);
+                            item(ui, "Allow for Cabling Table", "", false);
+                            ui.separator();
+                            if item(ui, "Sheet Properties...", "", true) {
+                                cmd = Some(if sel_count > 1 {
+                                    SheetCmd::MultiProps
+                                } else {
+                                    SheetCmd::Props(id)
+                                });
+                            }
+                            if item(ui, "Device Table...", "", true) {
+                                cmd = Some(SheetCmd::DeviceTable);
+                            }
+                            ui.separator();
+                            if item(ui, "Tree Control Properties...", "", true) {
+                                ui.data_mut(|m| {
+                                    m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true)
+                                });
+                                ui.close();
+                            }
+                            item(ui, "Search Configuration...", "", false);
+                            item(ui, "Load Search Configuration...", "", false);
                         });
-                        item(ui, "Mark for Hyperlink", "", false);
-                        ui.separator();
-                        item(ui, "Group Objects", "", false);
-                        ui.separator();
-                        item(ui, "Ignore for Cabling Table", "", false);
-                        item(ui, "Allow for Cabling Table", "", false);
-                        ui.separator();
-                        if item(ui, "Sheet Properties...", "", true) {
-                            cmd = Some(if sel_count > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
-                        }
-                        if item(ui, "Device Table...", "", true) {
-                            cmd = Some(SheetCmd::DeviceTable);
-                        }
-                        ui.separator();
-                        if item(ui, "Tree Control Properties...", "", true) {
-                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
-                ui.close();
-            }
-                        item(ui, "Search Configuration...", "", false);
-                        item(ui, "Load Search Configuration...", "", false);
-                    });
                     }
                 }
             }
         }
         if let Some(id) = start_drag {
-            let ids: Vec<Id> = if self.sheet_sel.contains(&id) && self.sheet_sel.len() > 1 { visible.iter().copied().filter(|s| self.sheet_sel.contains(s)).collect() } else { vec![id] };
+            let ids: Vec<Id> = if self.sheet_sel.contains(&id) && self.sheet_sel.len() > 1 {
+                visible
+                    .iter()
+                    .copied()
+                    .filter(|s| self.sheet_sel.contains(s))
+                    .collect()
+            } else {
+                vec![id]
+            };
             self.sheet_drag = Some(ids);
         }
         if let Some(ids) = self.sheet_drag.clone() {
@@ -842,15 +1202,32 @@ impl App {
             if let Some((t, r)) = &drop_at {
                 match t {
                     SheetDrop::Sheet(_) => {
-                        ui.painter().line_segment([pos2(r.min.x + 30.0, r.min.y + 0.5), pos2(r.max.x - 4.0, r.min.y + 0.5)], Stroke::new(2.0, blue));
+                        ui.painter().line_segment(
+                            [
+                                pos2(r.min.x + 30.0, r.min.y + 0.5),
+                                pos2(r.max.x - 4.0, r.min.y + 0.5),
+                            ],
+                            Stroke::new(2.0, blue),
+                        );
                     }
                     _ => {
-                        ui.painter().rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, blue), StrokeKind::Inside);
+                        ui.painter().rect_stroke(
+                            r.shrink(0.5),
+                            0.0,
+                            Stroke::new(1.5, blue),
+                            StrokeKind::Inside,
+                        );
                     }
                 }
             }
             let what = match &drop_at {
-                Some((SheetDrop::Sheet(t), _)) => format!("in front of sheet {}", self.project.sheet(*t).map(|s| s.name.clone()).unwrap_or_default()),
+                Some((SheetDrop::Sheet(t), _)) => format!(
+                    "in front of sheet {}",
+                    self.project
+                        .sheet(*t)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_default()
+                ),
                 Some((SheetDrop::Folder(k), _)) => match areas.get(k) {
                     Some((h, Some(l))) if h.is_empty() => format!("into +{l}"),
                     Some((h, Some(l))) if l.is_empty() => format!("into ={h}"),
@@ -861,7 +1238,13 @@ impl App {
                 Some((SheetDrop::Project, _)) => "to the end, without = / +".into(),
                 None => "(release over the tree)".into(),
             };
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("sheet_drag_tip"), egui::PopupAnchor::Pointer).show(|ui| {
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                egui::Id::unique("sheet_drag_tip"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
                 ui.label(format!("Move {} sheet(s) {what}", ids.len()));
             });
             if ui.input(|i| i.pointer.any_released()) {
@@ -912,7 +1295,10 @@ impl App {
                 self.sheet_anchor = Some(id);
             } else if shift {
                 // a range in the order the tree shows, from the last plain click
-                let from = self.sheet_anchor.filter(|a| visible.contains(a)).unwrap_or(self.cur_sheet);
+                let from = self
+                    .sheet_anchor
+                    .filter(|a| visible.contains(a))
+                    .unwrap_or(self.cur_sheet);
                 let a = visible.iter().position(|x| *x == from).unwrap_or(0);
                 let b = visible.iter().position(|x| *x == id).unwrap_or(0);
                 self.sheet_sel = visible[a.min(b)..=a.max(b)].iter().copied().collect();
@@ -961,7 +1347,13 @@ impl App {
             }
             Some(SheetCmd::Renumber(ids)) => {
                 // report sheets keep their own names (BOM.1, TP.1 …)
-                let ids: Vec<Id> = self.project.sheets.iter().filter(|s| ids.contains(&s.id) && s.report.is_none()).map(|s| s.id).collect();
+                let ids: Vec<Id> = self
+                    .project
+                    .sheets
+                    .iter()
+                    .filter(|s| ids.contains(&s.id) && s.report.is_none())
+                    .map(|s| s.id)
+                    .collect();
                 if !ids.is_empty() {
                     let start = self.project.renumber_start(&ids);
                     self.renumber = Some((ids, start));
@@ -974,7 +1366,11 @@ impl App {
             }
             Some(SheetCmd::DeviceTable) => {
                 // several sheets selected: the table lists only the devices on them
-                self.devtable_sheets = if self.sheet_sel.len() > 1 { Some(self.sheet_sel.iter().copied().collect()) } else { None };
+                self.devtable_sheets = if self.sheet_sel.len() > 1 {
+                    Some(self.sheet_sel.iter().copied().collect())
+                } else {
+                    None
+                };
                 self.show_device_table = true;
             }
             Some(SheetCmd::TerminalTable) => self.open_report(3),
@@ -992,7 +1388,10 @@ impl App {
                     for n in &names {
                         self.log(format!("I - {n} purged (not placed)"));
                     }
-                    self.log(format!("I - Purge Unused Objects: {} device(s) removed", names.len()));
+                    self.log(format!(
+                        "I - Purge Unused Objects: {} device(s) removed",
+                        names.len()
+                    ));
                 }
                 self.sel = None;
             }
@@ -1012,7 +1411,9 @@ impl App {
     /// U5: switch the left pane to the Devices tab, open the folders down to the device of
     /// symbol `gate`, expand its symbols and scroll it into view.
     pub(crate) fn reveal_device(&mut self, gate: Id) {
-        let Some(dev) = self.project.gates.get(&gate).map(|g| g.device) else { return };
+        let Some(dev) = self.project.gates.get(&gate).map(|g| g.device) else {
+            return;
+        };
         self.left_tab = LeftTab::Devices;
         self.reveal_dev = Some(dev);
         self.tree_pick = Some(TreePick::Device(dev));
@@ -1021,8 +1422,16 @@ impl App {
     pub(crate) fn device_tree(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
         if let Some(d) = self.reveal_dev.and_then(|id| self.project.devices.get(&id)) {
-            let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
-            for k in [format!("h{hkey}"), format!("h{hkey}l{}", d.loc), format!("dev{}", d.id)] {
+            let hkey = if d.hla.is_empty() {
+                "{FFFF}".to_string()
+            } else {
+                d.hla.clone()
+            };
+            for k in [
+                format!("h{hkey}"),
+                format!("h{hkey}l{}", d.loc),
+                format!("dev{}", d.id),
+            ] {
                 let id = ui.make_persistent_id(("ptree", k.as_str()));
                 ui.data_mut(|m| m.insert_temp(id, true));
             }
@@ -1030,24 +1439,57 @@ impl App {
         header(ui, &["Devices", "Placement"]);
         let sep = self.project.settings.clone();
         // =HLA → +LOC → (devices, strips)
-        type Loc = (Vec<(String, Id)>, BTreeMap<(String, u64, String), (String, Vec<(String, Id)>)>);
+        type Loc = (
+            Vec<(String, Id)>,
+            BTreeMap<(String, u64, String), (String, Vec<(String, Id)>)>,
+        );
         let mut tree: BTreeMap<String, BTreeMap<String, Loc>> = Default::default();
         for d in self.project.devices.values() {
-            let Some(c) = self.project.device_comp(d) else { continue };
+            let Some(c) = self.project.device_comp(d) else {
+                continue;
+            };
             if c.kind == CompKind::SignalRef {
                 continue;
             }
-            let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
-            let slot = tree.entry(hkey).or_default().entry(d.loc.clone()).or_default();
+            let hkey = if d.hla.is_empty() {
+                "{FFFF}".to_string()
+            } else {
+                d.hla.clone()
+            };
+            let slot = tree
+                .entry(hkey)
+                .or_default()
+                .entry(d.loc.clone())
+                .or_default();
             if c.kind == CompKind::Terminal {
-                slot.1.entry(natural(&d.name)).or_insert_with(|| (d.name.clone(), vec![])).1.push((d.pin_names.values().next().cloned().unwrap_or_default(), d.id));
+                slot.1
+                    .entry(natural(&d.name))
+                    .or_insert_with(|| (d.name.clone(), vec![]))
+                    .1
+                    .push((
+                        d.pin_names.values().next().cloned().unwrap_or_default(),
+                        d.id,
+                    ));
             } else {
                 slot.0.push((d.name.clone(), d.id));
             }
         }
         let mut cmd: Option<DevCmd> = None;
-        let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
-        row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
+        let dirty = if self.project.rev != self.saved_rev {
+            "*"
+        } else {
+            ""
+        };
+        row(
+            ui,
+            0.0,
+            Some(true),
+            Icon::Project,
+            &format!("{}{}", self.project.name, dirty),
+            "",
+            "",
+            false,
+        );
         if sep.tree_layout == TreeLayout::Flat {
             self.device_tree_flat(ui, &mut cmd);
             self.reveal_dev = None;
@@ -1058,8 +1500,16 @@ impl App {
         let mut targets: Vec<(Rect, String, Option<String>)> = vec![];
         for (hla, locs) in tree.iter_mut() {
             let (key, open) = open_state(ui, &format!("h{hla}"));
-            let t = if hla == "{FFFF}" { "Unassigned".to_string() } else { format!("{}{}", sep.sep_hla, hla) };
-            let h = if hla == "{FFFF}" { String::new() } else { hla.clone() };
+            let t = if hla == "{FFFF}" {
+                "Unassigned".to_string()
+            } else {
+                format!("{}{}", sep.sep_hla, hla)
+            };
+            let h = if hla == "{FFFF}" {
+                String::new()
+            } else {
+                hla.clone()
+            };
             let r = row(ui, 16.0, Some(open), Icon::Folder, &t, "", "", false);
             if r.clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !open));
@@ -1075,7 +1525,11 @@ impl App {
             for loc in keys {
                 let (devs, strips) = locs.get_mut(&loc).unwrap();
                 let (key, open) = open_state(ui, &format!("h{hla}l{loc}"));
-                let t = if loc.is_empty() { "<Location>".to_string() } else { format!("{}{}", sep.sep_loc, loc) };
+                let t = if loc.is_empty() {
+                    "<Location>".to_string()
+                } else {
+                    format!("{}{}", sep.sep_loc, loc)
+                };
                 let r = row(ui, 32.0, Some(open), Icon::Folder, &t, "", "", false);
                 if r.clicked() {
                     ui.data_mut(|d| d.insert_temp(key, !open));
@@ -1092,7 +1546,9 @@ impl App {
                 for (_, (strip, terms)) in strips.iter_mut() {
                     let h_str = if hla == "{FFFF}" { "" } else { hla.as_str() };
                     let ordered = self.project.strip_terminals(strip, h_str, &loc);
-                    terms.sort_by_key(|(_, id)| ordered.iter().position(|x| x == id).unwrap_or(usize::MAX));
+                    terms.sort_by_key(|(_, id)| {
+                        ordered.iter().position(|x| x == id).unwrap_or(usize::MAX)
+                    });
                     self.strip_node(ui, strip, h_str, &loc, terms, 48.0, &mut cmd);
                 }
             }
@@ -1100,20 +1556,41 @@ impl App {
         // devices dragged onto a folder take its = (and + for a location folder); an
         // assignment folder keeps their location (guide p. 2270)
         if let Some(ids) = self.dev_drag.clone() {
-            let over = ui.ctx().pointer_latest_pos().and_then(|p| targets.iter().find(|t| t.0.contains(p)).cloned());
+            let over = ui
+                .ctx()
+                .pointer_latest_pos()
+                .and_then(|p| targets.iter().find(|t| t.0.contains(p)).cloned());
             let blue = Color32::from_rgb(0, 120, 215);
             if let Some((r, _, _)) = &over {
-                ui.painter().rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, blue), StrokeKind::Inside);
+                ui.painter().rect_stroke(
+                    r.shrink(0.5),
+                    0.0,
+                    Stroke::new(1.5, blue),
+                    StrokeKind::Inside,
+                );
             }
             let what = match &over {
-                Some((_, h, Some(l))) if l.is_empty() => format!("into {}", if h.is_empty() { "Unassigned".into() } else { format!("={h}") }),
+                Some((_, h, Some(l))) if l.is_empty() => format!(
+                    "into {}",
+                    if h.is_empty() {
+                        "Unassigned".into()
+                    } else {
+                        format!("={h}")
+                    }
+                ),
                 Some((_, h, Some(l))) if h.is_empty() => format!("into +{l}"),
                 Some((_, h, Some(l))) => format!("into ={h} +{l}"),
                 Some((_, h, None)) if h.is_empty() => "into Unassigned".into(),
                 Some((_, h, None)) => format!("into ={h}"),
                 None => "(release over a folder)".into(),
             };
-            egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("dev_drag_tip"), egui::PopupAnchor::Pointer).show(|ui| {
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                egui::Id::unique("dev_drag_tip"),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| {
                 ui.label(format!("Move {} device(s) {what}", ids.len()));
             });
             if ui.input(|i| i.pointer.any_released()) {
@@ -1132,28 +1609,52 @@ impl App {
     fn device_tree_flat(&mut self, ui: &mut egui::Ui, cmd: &mut Option<DevCmd>) {
         let sep = self.project.settings.clone();
         let letter = |name: &str| -> String {
-            let l: String = name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-            if l.is_empty() { "?".into() } else { l.to_uppercase() }
+            let l: String = name
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            if l.is_empty() {
+                "?".into()
+            } else {
+                l.to_uppercase()
+            }
         };
         // letter → (devices, strips (designation → terminals))
         type Strips = BTreeMap<(String, u64, String), (String, String, String, Vec<(String, Id)>)>;
         let mut groups: BTreeMap<String, (Vec<(String, Id)>, Strips)> = BTreeMap::new();
         for d in self.project.devices.values() {
-            let Some(c) = self.project.device_comp(d) else { continue };
+            let Some(c) = self.project.device_comp(d) else {
+                continue;
+            };
             if c.kind == CompKind::SignalRef || c.is_symbolic() {
                 continue;
             }
             let g = groups.entry(letter(&d.name)).or_default();
             if c.kind == CompKind::Terminal {
                 let des = self.project.designation(d);
-                g.1.entry(natural(&des)).or_insert_with(|| (d.name.clone(), d.hla.clone(), d.loc.clone(), vec![])).3.push((d.pin_names.values().next().cloned().unwrap_or_default(), d.id));
+                g.1.entry(natural(&des))
+                    .or_insert_with(|| (d.name.clone(), d.hla.clone(), d.loc.clone(), vec![]))
+                    .3
+                    .push((
+                        d.pin_names.values().next().cloned().unwrap_or_default(),
+                        d.id,
+                    ));
             } else {
                 g.0.push((self.project.designation(d), d.id));
             }
         }
         for (l, (devs, strips)) in groups.iter_mut() {
             let (key, open) = open_state(ui, &format!("flat{l}"));
-            let r = row(ui, 16.0, Some(open), Icon::Folder, &format!("{}{}", sep.sep_dev, l), "", "", false);
+            let r = row(
+                ui,
+                16.0,
+                Some(open),
+                Icon::Folder,
+                &format!("{}{}", sep.sep_dev, l),
+                "",
+                "",
+                false,
+            );
             if r.clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !open));
             }
@@ -1166,7 +1667,9 @@ impl App {
             }
             for (_, (strip, hla, loc, terms)) in strips.iter_mut() {
                 let ordered = self.project.strip_terminals(strip, hla, loc);
-                terms.sort_by_key(|(_, id)| ordered.iter().position(|x| x == id).unwrap_or(usize::MAX));
+                terms.sort_by_key(|(_, id)| {
+                    ordered.iter().position(|x| x == id).unwrap_or(usize::MAX)
+                });
                 self.strip_node(ui, strip, hla, loc, terms, 32.0, cmd);
             }
         }
@@ -1178,7 +1681,9 @@ impl App {
         self.checkpoint();
         let mut n = 0;
         for id in ids {
-            let Some(d) = self.project.devices.get(id) else { continue };
+            let Some(d) = self.project.devices.get(id) else {
+                continue;
+            };
             let l = loc.map(str::to_string).unwrap_or_else(|| d.loc.clone());
             if d.hla != hla || d.loc != l {
                 self.project.assign_area(*id, hla, &l);
@@ -1199,22 +1704,59 @@ impl App {
     /// flat as "-NAME =HLA +LOC" like the original; "Placed" shows the structure only.
     pub(crate) fn panel_tree(&mut self, ui: &mut egui::Ui, placed: bool) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        header(ui, &[if placed { "Panel - Placed" } else { "Panel - Not Placed" }, "Info column"]);
+        header(
+            ui,
+            &[
+                if placed {
+                    "Panel - Placed"
+                } else {
+                    "Panel - Not Placed"
+                },
+                "Info column",
+            ],
+        );
         let sep = self.project.settings.clone();
-        row(ui, 0.0, Some(true), Icon::Project, &self.project.name, "", "", false);
+        row(
+            ui,
+            0.0,
+            Some(true),
+            Icon::Project,
+            &self.project.name,
+            "",
+            "",
+            false,
+        );
         if placed {
-            let mut hlas: Vec<String> = self.project.devices.values().map(|d| d.hla.clone()).filter(|h| !h.is_empty()).collect();
+            let mut hlas: Vec<String> = self
+                .project
+                .devices
+                .values()
+                .map(|d| d.hla.clone())
+                .filter(|h| !h.is_empty())
+                .collect();
             hlas.sort();
             hlas.dedup();
             for h in hlas {
-                row(ui, 16.0, Some(false), Icon::Folder, &format!("{}{h}", sep.sep_hla), "", "", false).on_hover_text("No device has a cabinet view yet");
+                row(
+                    ui,
+                    16.0,
+                    Some(false),
+                    Icon::Folder,
+                    &format!("{}{h}", sep.sep_hla),
+                    "",
+                    "",
+                    false,
+                )
+                .on_hover_text("No device has a cabinet view yet");
             }
             return;
         }
         let mut list: Vec<(String, Id)> = vec![];
         let mut strips_seen: Vec<String> = vec![];
         for d in self.project.devices.values() {
-            let Some(c) = self.project.device_comp(d) else { continue };
+            let Some(c) = self.project.device_comp(d) else {
+                continue;
+            };
             if c.kind == CompKind::SignalRef {
                 continue;
             }
@@ -1244,24 +1786,43 @@ impl App {
         self.apply_dev_cmd(cmd);
     }
 
-    fn device_node(&self, ui: &mut egui::Ui, id: Id, name: &str, ind: f32, cmd: &mut Option<DevCmd>) {
-        let Some(dev) = self.project.devices.get(&id) else { return };
-        let Some(comp) = self.project.device_comp(dev) else { return };
+    fn device_node(
+        &self,
+        ui: &mut egui::Ui,
+        id: Id,
+        name: &str,
+        ind: f32,
+        cmd: &mut Option<DevCmd>,
+    ) {
+        let Some(dev) = self.project.devices.get(&id) else {
+            return;
+        };
+        let Some(comp) = self.project.device_comp(dev) else {
+            return;
+        };
         let gates: Vec<GateInst> = self.project.device_gates(id).into_iter().cloned().collect();
         let (key, open) = open_state(ui, &format!("dev{id}"));
         let sel_here = self.tree_pick == Some(TreePick::Device(id)) || self.dev_sel.contains(&id);
-        let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here).on_hover_text(format!("{}  {}", comp.part_number, comp.description));
+        let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here)
+            .on_hover_text(format!("{}  {}", comp.part_number, comp.description));
         if self.reveal_dev == Some(id) {
             r.scroll_to_me(Some(egui::Align::Center));
         }
         // as in the original: the +/- box or a double-click opens/closes the device, a click on
         // the name selects it (the Preview window shows its symbol)
-        let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        let exp_hit = r
+            .interact_pointer_pos()
+            .map(|p| p.x < r.rect.min.x + ind + 14.0)
+            .unwrap_or(false);
         if r.double_clicked() || (r.clicked() && exp_hit) {
             ui.data_mut(|d| d.insert_temp(key, !open));
         } else if r.clicked() {
             // Ctrl+click adds devices to a selection that moves or opens together
-            *cmd = Some(if click_mods(ui).command { DevCmd::ToggleDev(id) } else { DevCmd::Pick(TreePick::Device(id)) });
+            *cmd = Some(if click_mods(ui).command {
+                DevCmd::ToggleDev(id)
+            } else {
+                DevCmd::Pick(TreePick::Device(id))
+            });
         }
         if r.drag_started() {
             *cmd = Some(DevCmd::DragDevs(id));
@@ -1275,22 +1836,64 @@ impl App {
         }
     }
 
-    fn symbol_node(&self, ui: &mut egui::Ui, dev: &Device, comp: &ComponentDef, g: &GateInst, ind: f32, cmd: &mut Option<DevCmd>) {
-        let Some(gd) = comp.gate(g.gate_no) else { return };
-        let pins: Vec<String> = gd.map.iter().map(|m| self.project.pin_name(dev, m.1)).collect();
+    fn symbol_node(
+        &self,
+        ui: &mut egui::Ui,
+        dev: &Device,
+        comp: &ComponentDef,
+        g: &GateInst,
+        ind: f32,
+        cmd: &mut Option<DevCmd>,
+    ) {
+        let Some(gd) = comp.gate(g.gate_no) else {
+            return;
+        };
+        let pins: Vec<String> = gd
+            .map
+            .iter()
+            .map(|m| self.project.pin_name(dev, m.1))
+            .collect();
         let mut uniq = pins.clone();
         uniq.dedup();
-        let role = if comp.is_master(g.gate_no) { " [M]" } else { "" };
+        let role = if comp.is_master(g.gate_no) {
+            " [M]"
+        } else {
+            ""
+        };
         let text = format!("{} ({}){role}", gd.symbol, uniq.join(","));
-        let place = if g.sheet.is_some() { engine::gate_ref(&self.project, g, None) } else { String::new() };
+        let place = if g.sheet.is_some() {
+            engine::gate_ref(&self.project, g, None)
+        } else {
+            String::new()
+        };
         let (key, open) = open_state(ui, &format!("sym{}", g.id));
         let selected = self.sel == Some(Sel::Gate(g.id)) || self.dev_tree_sel.contains(&g.id);
-        let r = row(ui, ind, Some(open), if g.sheet.is_some() { Icon::SymPlaced } else { Icon::SymOpen }, &text, &place, "", selected);
-        let hint = if g.sheet.is_some() { "placed (blue) – double-click to jump to it on its sheet" } else { "not placed (yellow) – drag onto the sheet, or double-click, to place" };
+        let r = row(
+            ui,
+            ind,
+            Some(open),
+            if g.sheet.is_some() {
+                Icon::SymPlaced
+            } else {
+                Icon::SymOpen
+            },
+            &text,
+            &place,
+            "",
+            selected,
+        );
+        let hint = if g.sheet.is_some() {
+            "placed (blue) – double-click to jump to it on its sheet"
+        } else {
+            "not placed (yellow) – drag onto the sheet, or double-click, to place"
+        };
         let r = r.on_hover_text(hint);
         // as in the original: the +/- box toggles the pins, a click selects (Preview shows it),
         // a double-click jumps to the placed symbol (zoomed in, highlighted) or places it
-        let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        let exp_hit = r
+            .interact_pointer_pos()
+            .map(|p| p.x < r.rect.min.x + ind + 14.0)
+            .unwrap_or(false);
         if r.double_clicked() && !exp_hit {
             *cmd = Some(match g.sheet {
                 Some(_) => DevCmd::Goto(g.id),
@@ -1311,29 +1914,47 @@ impl App {
         if r.drag_started() && g.sheet.is_none() {
             *cmd = Some(DevCmd::Place(g.id));
         }
-        let n_open = self.dev_tree_sel.iter().filter(|x| self.project.gates.get(x).map(|g| g.sheet.is_none()).unwrap_or(false)).count();
+        let n_open = self
+            .dev_tree_sel
+            .iter()
+            .filter(|x| {
+                self.project
+                    .gates
+                    .get(x)
+                    .map(|g| g.sheet.is_none())
+                    .unwrap_or(false)
+            })
+            .count();
         if !r.long_touched() {
-        r.context_menu(|ui| {
-            if item(ui, "Place", "", g.sheet.is_none()) {
-                *cmd = Some(DevCmd::Place(g.id));
-            }
-            if item(ui, &format!("Place One-by-One ({} marked)", n_open.max(usize::from(g.sheet.is_none()))), "", n_open > 0 || g.sheet.is_none()) {
-                *cmd = Some(DevCmd::OneByOne);
-            }
-            if item(ui, "Jump to Symbol", "", g.sheet.is_some()) {
-                *cmd = Some(DevCmd::Goto(g.id));
-            }
-            if item(ui, "Highlight all symbols", "", true) {
-                *cmd = Some(DevCmd::Highlight(dev.id));
-            }
-            ui.separator();
-            if item(ui, "Device Properties...", "", true) {
-                *cmd = Some(DevCmd::Props(dev.id));
-            }
-            if item(ui, "Device Table...", "", true) {
-                *cmd = Some(DevCmd::Table);
-            }
-        });
+            r.context_menu(|ui| {
+                if item(ui, "Place", "", g.sheet.is_none()) {
+                    *cmd = Some(DevCmd::Place(g.id));
+                }
+                if item(
+                    ui,
+                    &format!(
+                        "Place One-by-One ({} marked)",
+                        n_open.max(usize::from(g.sheet.is_none()))
+                    ),
+                    "",
+                    n_open > 0 || g.sheet.is_none(),
+                ) {
+                    *cmd = Some(DevCmd::OneByOne);
+                }
+                if item(ui, "Jump to Symbol", "", g.sheet.is_some()) {
+                    *cmd = Some(DevCmd::Goto(g.id));
+                }
+                if item(ui, "Highlight all symbols", "", true) {
+                    *cmd = Some(DevCmd::Highlight(dev.id));
+                }
+                ui.separator();
+                if item(ui, "Device Properties...", "", true) {
+                    *cmd = Some(DevCmd::Props(dev.id));
+                }
+                if item(ui, "Device Table...", "", true) {
+                    *cmd = Some(DevCmd::Table);
+                }
+            });
         }
         if open {
             let mut seen = vec![];
@@ -1346,9 +1967,22 @@ impl App {
                     .derived
                     .pin_index
                     .get(&(g.id, *node))
-                    .map(|&i| self.derived.potentials[self.derived.pot_of_pin[i]].signal.clone())
+                    .map(|&i| {
+                        self.derived.potentials[self.derived.pot_of_pin[i]]
+                            .signal
+                            .clone()
+                    })
                     .unwrap_or_default();
-                row(ui, ind + 16.0, None, Icon::Pin, &self.project.pin_name(dev, *pin), "", &sig, false);
+                row(
+                    ui,
+                    ind + 16.0,
+                    None,
+                    Icon::Pin,
+                    &self.project.pin_name(dev, *pin),
+                    "",
+                    &sig,
+                    false,
+                );
             }
         }
     }
@@ -1357,7 +1991,12 @@ impl App {
     /// sheet's folder. On a folder: they take its = (and + for a location folder; an
     /// assignment folder keeps their location, guide p. 2270) and go after its last sheet. The
     /// devices on them go along (`set_sheet_area`).
-    pub(crate) fn drop_sheets(&mut self, ids: Vec<Id>, t: SheetDrop, areas: &std::collections::HashMap<String, (String, Option<String>)>) {
+    pub(crate) fn drop_sheets(
+        &mut self,
+        ids: Vec<Id>,
+        t: SheetDrop,
+        areas: &std::collections::HashMap<String, (String, Option<String>)>,
+    ) {
         if ids.is_empty() || matches!(t, SheetDrop::Sheet(s) if ids.contains(&s)) {
             return;
         }
@@ -1371,10 +2010,20 @@ impl App {
         };
         let place = match &t {
             SheetDrop::Sheet(target) => {
-                let (h, l) = self.project.sheet(*target).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+                let (h, l) = self
+                    .project
+                    .sheet(*target)
+                    .map(|s| (s.hla.clone(), s.loc.clone()))
+                    .unwrap_or_default();
                 area(&mut self.project, &h, Some(&l));
                 self.project.move_sheets(&ids, Some(*target));
-                format!("in front of sheet {}", self.project.sheet(*target).map(|s| s.name.clone()).unwrap_or_default())
+                format!(
+                    "in front of sheet {}",
+                    self.project
+                        .sheet(*target)
+                        .map(|s| s.name.clone())
+                        .unwrap_or_default()
+                )
             }
             SheetDrop::Folder(k) => {
                 let Some((h, l)) = areas.get(k).cloned() else {
@@ -1383,8 +2032,17 @@ impl App {
                 };
                 area(&mut self.project, &h, l.as_deref());
                 // after the folder's last other sheet
-                let last = self.project.sheets.iter().rposition(|s| !ids.contains(&s.id) && s.hla == h && l.as_ref().map(|l| &s.loc == l).unwrap_or(true));
-                let before = last.and_then(|i| self.project.sheets[i + 1..].iter().find(|s| !ids.contains(&s.id)).map(|s| s.id));
+                let last = self.project.sheets.iter().rposition(|s| {
+                    !ids.contains(&s.id)
+                        && s.hla == h
+                        && l.as_ref().map(|l| &s.loc == l).unwrap_or(true)
+                });
+                let before = last.and_then(|i| {
+                    self.project.sheets[i + 1..]
+                        .iter()
+                        .find(|s| !ids.contains(&s.id))
+                        .map(|s| s.id)
+                });
                 self.project.move_sheets(&ids, before);
                 match l {
                     Some(l) if h.is_empty() => format!("into +{l}"),
@@ -1399,19 +2057,29 @@ impl App {
             }
         };
         self.sheet_sel = ids.iter().copied().collect();
-        self.log(format!("I - {} sheet(s) moved {place}; {moved_devs} device(s) moved along", ids.len()));
+        self.log(format!(
+            "I - {} sheet(s) moved {place}; {moved_devs} device(s) moved along",
+            ids.len()
+        ));
     }
 
     /// Properties of a =/+ folder in the Devices tree: a new = (and + for a location folder)
     /// for every device in it (guide p. 112).
     pub(crate) fn folder_props_dialog(&mut self, ctx: &egui::Context) {
-        let Some((h0, l0, mut h, mut l)) = self.folder_edit.clone() else { return };
+        let Some((h0, l0, mut h, mut l)) = self.folder_edit.clone() else {
+            return;
+        };
         let devs: Vec<Id> = self
             .project
             .devices
             .values()
             .filter(|d| d.hla == h0 && l0.as_ref().map(|l0| &d.loc == l0).unwrap_or(true))
-            .filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false))
+            .filter(|d| {
+                self.project
+                    .device_comp(d)
+                    .map(|c| c.kind != CompKind::SignalRef)
+                    .unwrap_or(false)
+            })
             .map(|d| d.id)
             .collect();
         let mut open = true;
@@ -1421,21 +2089,23 @@ impl App {
             _ if h0.is_empty() => "Folder Unassigned".to_string(),
             _ => format!("Folder ={h0}"),
         };
-        crate::dialog::Dialog::new(title).open(&mut open).show(ctx, |ui| {
-            ui.label(format!("{} device(s) in this folder", devs.len()));
-            ui.add_space(4.0);
-            egui::Grid::new("folderp").num_columns(2).show(ui, |ui| {
-                ui.label("Higher level assignment (=)");
-                ui.text_edit_singleline(&mut h);
-                ui.end_row();
-                if l0.is_some() {
-                    ui.label("Location (+)");
-                    ui.text_edit_singleline(&mut l);
+        crate::dialog::Dialog::new(title)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(format!("{} device(s) in this folder", devs.len()));
+                ui.add_space(4.0);
+                egui::Grid::new("folderp").num_columns(2).show(ui, |ui| {
+                    ui.label("Higher level assignment (=)");
+                    ui.text_edit_singleline(&mut h);
                     ui.end_row();
-                }
+                    if l0.is_some() {
+                        ui.label("Location (+)");
+                        ui.text_edit_singleline(&mut l);
+                        ui.end_row();
+                    }
+                });
+                answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
             });
-            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
-        });
         if let Some(e) = self.folder_edit.as_mut() {
             e.2 = h.clone();
             e.3 = l.clone();
@@ -1453,38 +2123,48 @@ impl App {
 
     /// The Sheet Renumber dialog (guide p. 3406): start number, current and new names.
     pub(crate) fn renumber_dialog(&mut self, ctx: &egui::Context) {
-        let Some((ids, mut start)) = self.renumber.clone() else { return };
+        let Some((ids, mut start)) = self.renumber.clone() else {
+            return;
+        };
         let mut open = true;
         let mut answer = None;
         let plan = self.project.renumber_plan(&ids, start);
-        crate::dialog::Dialog::new("Sheet Renumber").open(&mut open).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Start sheet name");
-                ui.add(egui::DragValue::new(&mut start).range(0..=99999));
-            });
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                egui::Grid::new("renum").striped(true).num_columns(2).min_col_width(140.0).show(ui, |ui| {
-                    ui.strong("Current sheet name");
-                    ui.strong("New sheet name");
-                    ui.end_row();
-                    match &plan {
-                        Ok(rows) => {
-                            for (_, old, new) in rows {
-                                ui.label(old);
-                                ui.label(new);
-                                ui.end_row();
-                            }
-                        }
-                        Err(e) => {
-                            ui.colored_label(Color32::from_rgb(200, 0, 0), e);
-                            ui.end_row();
-                        }
-                    }
+        crate::dialog::Dialog::new("Sheet Renumber")
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Start sheet name");
+                    ui.add(egui::DragValue::new(&mut start).range(0..=99999));
                 });
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("renum")
+                            .striped(true)
+                            .num_columns(2)
+                            .min_col_width(140.0)
+                            .show(ui, |ui| {
+                                ui.strong("Current sheet name");
+                                ui.strong("New sheet name");
+                                ui.end_row();
+                                match &plan {
+                                    Ok(rows) => {
+                                        for (_, old, new) in rows {
+                                            ui.label(old);
+                                            ui.label(new);
+                                            ui.end_row();
+                                        }
+                                    }
+                                    Err(e) => {
+                                        ui.colored_label(Color32::from_rgb(200, 0, 0), e);
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
+                answer = crate::dialog::buttons(ui, &[("OK", plan.is_ok()), ("Cancel", true)]);
             });
-            answer = crate::dialog::buttons(ui, &[("OK", plan.is_ok()), ("Cancel", true)]);
-        });
         if let Some((_, s)) = self.renumber.as_mut() {
             *s = start;
         }
@@ -1504,27 +2184,59 @@ impl App {
 
     /// Place One-by-One: the marked unplaced symbols follow the cursor in turn.
     fn dev_cmd_one_by_one(&mut self) {
-        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+        if self.cur_sheet == 0
+            || self
+                .project
+                .sheet(self.cur_sheet)
+                .map(|s| s.doc_type != DocType::Schematic || s.report.is_some())
+                .unwrap_or(true)
+        {
             self.log("W - Open a schematic sheet first before placing symbols");
             return;
         }
-        let mut q: std::collections::VecDeque<Id> = self.dev_tree_sel.iter().copied().filter(|g| self.project.gates.get(g).map(|x| x.sheet.is_none()).unwrap_or(false)).collect();
+        let mut q: std::collections::VecDeque<Id> = self
+            .dev_tree_sel
+            .iter()
+            .copied()
+            .filter(|g| {
+                self.project
+                    .gates
+                    .get(g)
+                    .map(|x| x.sheet.is_none())
+                    .unwrap_or(false)
+            })
+            .collect();
         if let Some(first) = q.pop_front() {
             let n = q.len() + 1;
             self.place_queue = q;
-            self.tool = Tool::PlaceGate { gate: first, rot: 0 };
-            self.log(format!("I - Place One-by-One: {n} symbols follow the cursor in turn"));
+            self.tool = Tool::PlaceGate {
+                gate: first,
+                rot: 0,
+            };
+            self.log(format!(
+                "I - Place One-by-One: {n} symbols follow the cursor in turn"
+            ));
         }
     }
 
     /// Device menu in the Devices tree (observed in the original).
-    fn device_menu(&self, r: &egui::Response, id: Id, gates: &[GateInst], cmd: &mut Option<DevCmd>) {
+    fn device_menu(
+        &self,
+        r: &egui::Response,
+        id: Id,
+        gates: &[GateInst],
+        cmd: &mut Option<DevCmd>,
+    ) {
         if r.long_touched() {
             return;
         }
         r.context_menu(|ui| {
             // a device with unplaced symbols offers to place them (G12)
-            let unplaced: Vec<Id> = gates.iter().filter(|g| g.sheet.is_none()).map(|g| g.id).collect();
+            let unplaced: Vec<Id> = gates
+                .iter()
+                .filter(|g| g.sheet.is_none())
+                .map(|g| g.id)
+                .collect();
             if item(ui, "Place", "", !unplaced.is_empty()) {
                 *cmd = Some(DevCmd::Place(unplaced[0]));
             }
@@ -1540,7 +2252,12 @@ impl App {
             ui.separator();
             item(ui, "Cut", "Shift+Delete", false);
             item(ui, "Cut External", "", false);
-            if item(ui, "Copy", "Ctrl+C", gates.iter().any(|g| g.sheet.is_some())) {
+            if item(
+                ui,
+                "Copy",
+                "Ctrl+C",
+                gates.iter().any(|g| g.sheet.is_some()),
+            ) {
                 *cmd = Some(DevCmd::Copy(id));
             }
             if item(ui, "Delete Forced", "", true) {
@@ -1563,7 +2280,12 @@ impl App {
             if item(ui, "Highlight all symbols", "", true) {
                 *cmd = Some(DevCmd::Highlight(id));
             }
-            if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", !placed.is_empty()) {
+            if item(
+                ui,
+                "Highlight Conductor Logic Lines of Signal",
+                "F6",
+                !placed.is_empty(),
+            ) {
                 *cmd = placed.first().map(|g| DevCmd::Signal(g.id));
             }
             item(ui, "Save to Database...", "", false);
@@ -1590,15 +2312,32 @@ impl App {
     /// A terminal strip and its terminals. Each terminal is its own row (its number), opening
     /// into its symbol; dragging the strip places new terminals with the next number.
     #[allow(clippy::too_many_arguments)]
-    fn strip_node(&self, ui: &mut egui::Ui, strip: &str, hla: &str, loc: &str, terms: &[(String, Id)], ind: f32, cmd: &mut Option<DevCmd>) {
+    fn strip_node(
+        &self,
+        ui: &mut egui::Ui,
+        strip: &str,
+        hla: &str,
+        loc: &str,
+        terms: &[(String, Id)],
+        ind: f32,
+        cmd: &mut Option<DevCmd>,
+    ) {
         let sep = &self.project.settings;
         let (key, open) = open_state(ui, &format!("strip{hla}|{loc}|{strip}"));
-        let part = terms.first().and_then(|t| self.project.devices.get(&t.1)).and_then(|d| self.project.device_comp(d)).map(|c| c.part_number.clone()).unwrap_or_default();
+        let part = terms
+            .first()
+            .and_then(|t| self.project.devices.get(&t.1))
+            .and_then(|d| self.project.device_comp(d))
+            .map(|c| c.part_number.clone())
+            .unwrap_or_default();
         let first = terms.first().map(|t| t.1);
         let picked = first.is_some() && self.tree_pick == first.map(TreePick::Device);
         let r = row(ui, ind, Some(open), Icon::Strip, &format!("{}{}", sep.sep_dev, strip), "", "", picked)
             .on_hover_text(format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number", terms.len()));
-        let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        let exp_hit = r
+            .interact_pointer_pos()
+            .map(|p| p.x < r.rect.min.x + ind + 14.0)
+            .unwrap_or(false);
         if r.double_clicked() || (r.clicked() && exp_hit) {
             ui.data_mut(|d| d.insert_temp(key, !open));
         } else if r.clicked() {
@@ -1612,57 +2351,89 @@ impl App {
         let next = self.project.next_terminal_no_at(strip, hla, loc);
         let (s, h, l) = (strip.to_string(), hla.to_string(), loc.to_string());
         if !r.long_touched() {
-        r.context_menu(|ui| {
-            if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", first.is_some()) {
-                *cmd = first.map(DevCmd::NewTerminal);
-            }
-            if item(ui, "Insert Terminal Plan...", "", true) {
-                *cmd = Some(DevCmd::TermReport);
-            }
-            if item(ui, "Purge Terminal Strip", "", true) {
-                *cmd = Some(DevCmd::PurgeStrip(s.clone(), h.clone(), l.clone()));
-            }
-            if item(ui, "Sort Terminals...", "", true) {
-                *cmd = Some(DevCmd::SortStrip(s.clone(), h.clone(), l.clone()));
-            }
-            ui.separator();
-            item(ui, "Cut", "Shift+Delete", false);
-            item(ui, "Cut External", "", false);
-            if item(ui, "Delete Forced", "", true) {
-                *cmd = Some(DevCmd::DeleteStrip(s.clone(), h.clone(), l.clone()));
-            }
-            item(ui, "Lock Objects", "Ctrl+L", false);
-            ui.separator();
-            if item(ui, "Device Properties...", "", first.is_some()) {
-                *cmd = first.map(DevCmd::Props);
-            }
-            if item(ui, "Device Table...", "", true) {
-                *cmd = Some(DevCmd::Table);
-            }
-            if item(ui, "Terminal Table...", "", true) {
-                *cmd = Some(DevCmd::TermReport);
-            }
-            ui.separator();
-            if item(ui, "Tree Control Properties...", "", true) {
-                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
-                ui.close();
-            }
-            item(ui, "Search Configuration...", "", false);
-            item(ui, "Load Search Configuration...", "", false);
-        });
+            r.context_menu(|ui| {
+                if item(
+                    ui,
+                    &format!(
+                        "Insert Terminal {}{}{}{}",
+                        sep.sep_dev, strip, sep.sep_pin, next
+                    ),
+                    "",
+                    first.is_some(),
+                ) {
+                    *cmd = first.map(DevCmd::NewTerminal);
+                }
+                if item(ui, "Insert Terminal Plan...", "", true) {
+                    *cmd = Some(DevCmd::TermReport);
+                }
+                if item(ui, "Purge Terminal Strip", "", true) {
+                    *cmd = Some(DevCmd::PurgeStrip(s.clone(), h.clone(), l.clone()));
+                }
+                if item(ui, "Sort Terminals...", "", true) {
+                    *cmd = Some(DevCmd::SortStrip(s.clone(), h.clone(), l.clone()));
+                }
+                ui.separator();
+                item(ui, "Cut", "Shift+Delete", false);
+                item(ui, "Cut External", "", false);
+                if item(ui, "Delete Forced", "", true) {
+                    *cmd = Some(DevCmd::DeleteStrip(s.clone(), h.clone(), l.clone()));
+                }
+                item(ui, "Lock Objects", "Ctrl+L", false);
+                ui.separator();
+                if item(ui, "Device Properties...", "", first.is_some()) {
+                    *cmd = first.map(DevCmd::Props);
+                }
+                if item(ui, "Device Table...", "", true) {
+                    *cmd = Some(DevCmd::Table);
+                }
+                if item(ui, "Terminal Table...", "", true) {
+                    *cmd = Some(DevCmd::TermReport);
+                }
+                ui.separator();
+                if item(ui, "Tree Control Properties...", "", true) {
+                    ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                    ui.close();
+                }
+                item(ui, "Search Configuration...", "", false);
+                item(ui, "Load Search Configuration...", "", false);
+            });
         }
         if !open {
             return;
         }
         for (no, id) in terms {
-            let Some(dev) = self.project.devices.get(id) else { continue };
-            let Some(comp) = self.project.device_comp(dev) else { continue };
-            let gates: Vec<GateInst> = self.project.device_gates(*id).into_iter().cloned().collect();
-            let Some(g) = gates.first().cloned() else { continue };
+            let Some(dev) = self.project.devices.get(id) else {
+                continue;
+            };
+            let Some(comp) = self.project.device_comp(dev) else {
+                continue;
+            };
+            let gates: Vec<GateInst> = self
+                .project
+                .device_gates(*id)
+                .into_iter()
+                .cloned()
+                .collect();
+            let Some(g) = gates.first().cloned() else {
+                continue;
+            };
             let (tkey, topen) = open_state(ui, &format!("dev{id}"));
-            let picked = self.tree_pick == Some(TreePick::Device(*id)) || self.sel == Some(Sel::Gate(g.id));
-            let r = row(ui, ind + 16.0, Some(topen), Icon::Terminal, no, "", "", picked);
-            let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 30.0).unwrap_or(false);
+            let picked =
+                self.tree_pick == Some(TreePick::Device(*id)) || self.sel == Some(Sel::Gate(g.id));
+            let r = row(
+                ui,
+                ind + 16.0,
+                Some(topen),
+                Icon::Terminal,
+                no,
+                "",
+                "",
+                picked,
+            );
+            let exp_hit = r
+                .interact_pointer_pos()
+                .map(|p| p.x < r.rect.min.x + ind + 30.0)
+                .unwrap_or(false);
             // like a device: +/- box opens it, click selects, double-click jumps (or places)
             if r.double_clicked() && !exp_hit {
                 *cmd = Some(match g.sheet {
@@ -1684,52 +2455,65 @@ impl App {
             }
             // terminal menu (observed)
             if !r.long_touched() {
-            r.context_menu(|ui| {
-                if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", true) {
-                    *cmd = Some(DevCmd::NewTerminal(*id));
-                }
-                ui.separator();
-                item(ui, "Cut", "Shift+Delete", false);
-                item(ui, "Cut External", "", false);
-                if item(ui, "Delete Forced", "", true) {
-                    *cmd = Some(DevCmd::Delete(*id));
-                }
-                item(ui, "Lock Objects", "Ctrl+L", false);
-                ui.add_enabled_ui(g.sheet.is_some(), |ui| {
-                    ui.menu_button("Jump", |ui| {
-                        if item(ui, &engine::gate_ref(&self.project, &g, None), "", true) {
-                            *cmd = Some(DevCmd::Goto(g.id));
-                        }
+                r.context_menu(|ui| {
+                    if item(
+                        ui,
+                        &format!(
+                            "Insert Terminal {}{}{}{}",
+                            sep.sep_dev, strip, sep.sep_pin, next
+                        ),
+                        "",
+                        true,
+                    ) {
+                        *cmd = Some(DevCmd::NewTerminal(*id));
+                    }
+                    ui.separator();
+                    item(ui, "Cut", "Shift+Delete", false);
+                    item(ui, "Cut External", "", false);
+                    if item(ui, "Delete Forced", "", true) {
+                        *cmd = Some(DevCmd::Delete(*id));
+                    }
+                    item(ui, "Lock Objects", "Ctrl+L", false);
+                    ui.add_enabled_ui(g.sheet.is_some(), |ui| {
+                        ui.menu_button("Jump", |ui| {
+                            if item(ui, &engine::gate_ref(&self.project, &g, None), "", true) {
+                                *cmd = Some(DevCmd::Goto(g.id));
+                            }
+                        });
                     });
+                    if item(ui, "Highlight all symbols", "", true) {
+                        *cmd = Some(DevCmd::Highlight(*id));
+                    }
+                    if item(
+                        ui,
+                        "Highlight Conductor Logic Lines of Signal",
+                        "F6",
+                        g.sheet.is_some(),
+                    ) {
+                        *cmd = Some(DevCmd::Signal(g.id));
+                    }
+                    item(ui, "Save to Database...", "", false);
+                    ui.separator();
+                    item(ui, "Ignore for Cabling Table", "", false);
+                    item(ui, "Allow for Cabling Table", "", false);
+                    ui.separator();
+                    if item(ui, "Device Properties...", "", true) {
+                        *cmd = Some(DevCmd::Props(*id));
+                    }
+                    if item(ui, "Device Table...", "", true) {
+                        *cmd = Some(DevCmd::Table);
+                    }
+                    if item(ui, "Terminal Table...", "", true) {
+                        *cmd = Some(DevCmd::TermReport);
+                    }
+                    ui.separator();
+                    if item(ui, "Tree Control Properties...", "", true) {
+                        ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+                        ui.close();
+                    }
+                    item(ui, "Search Configuration...", "", false);
+                    item(ui, "Load Search Configuration...", "", false);
                 });
-                if item(ui, "Highlight all symbols", "", true) {
-                    *cmd = Some(DevCmd::Highlight(*id));
-                }
-                if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", g.sheet.is_some()) {
-                    *cmd = Some(DevCmd::Signal(g.id));
-                }
-                item(ui, "Save to Database...", "", false);
-                ui.separator();
-                item(ui, "Ignore for Cabling Table", "", false);
-                item(ui, "Allow for Cabling Table", "", false);
-                ui.separator();
-                if item(ui, "Device Properties...", "", true) {
-                    *cmd = Some(DevCmd::Props(*id));
-                }
-                if item(ui, "Device Table...", "", true) {
-                    *cmd = Some(DevCmd::Table);
-                }
-                if item(ui, "Terminal Table...", "", true) {
-                    *cmd = Some(DevCmd::TermReport);
-                }
-                ui.separator();
-                if item(ui, "Tree Control Properties...", "", true) {
-                ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
-                ui.close();
-            }
-                item(ui, "Search Configuration...", "", false);
-                item(ui, "Load Search Configuration...", "", false);
-            });
             }
             if topen {
                 for gg in &gates {
@@ -1757,7 +2541,11 @@ impl App {
                 }
             }
             DevCmd::DragDevs(id) => {
-                let ids: Vec<Id> = if self.dev_sel.contains(&id) { self.dev_sel.iter().copied().collect() } else { vec![id] };
+                let ids: Vec<Id> = if self.dev_sel.contains(&id) {
+                    self.dev_sel.iter().copied().collect()
+                } else {
+                    vec![id]
+                };
                 self.dev_drag = Some(ids);
             }
             DevCmd::FolderProps(h, l) => {
@@ -1787,7 +2575,8 @@ impl App {
                         match self.gate_bbox(&gi) {
                             Some((lo, hi)) => {
                                 let m = ((hi[0] - lo[0]).max(hi[1] - lo[1]) * 0.6).max(6.0);
-                                self.zoom_req = Some(([lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m]));
+                                self.zoom_req =
+                                    Some(([lo[0] - m, lo[1] - m], [hi[0] + m, hi[1] + m]));
                             }
                             None => self.center_on = Some([gi.x, gi.y]),
                         }
@@ -1808,7 +2597,13 @@ impl App {
                 }
             }
             DevCmd::Place(g) => {
-                if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).map(|s| s.doc_type != DocType::Schematic || s.report.is_some()).unwrap_or(true) {
+                if self.cur_sheet == 0
+                    || self
+                        .project
+                        .sheet(self.cur_sheet)
+                        .map(|s| s.doc_type != DocType::Schematic || s.report.is_some())
+                        .unwrap_or(true)
+                {
                     self.log("W - Open a schematic sheet first before placing symbols");
                     return;
                 }
@@ -1830,17 +2625,35 @@ impl App {
             DevCmd::Delete(d) => {
                 // Delete Forced: the device and all its symbols on every sheet; their wires stay
                 self.checkpoint();
-                let name = self.project.devices.get(&d).map(|x| self.project.designation(x)).unwrap_or_default();
-                let placed = self.project.device_gates(d).iter().filter(|g| g.sheet.is_some()).count();
+                let name = self
+                    .project
+                    .devices
+                    .get(&d)
+                    .map(|x| self.project.designation(x))
+                    .unwrap_or_default();
+                let placed = self
+                    .project
+                    .device_gates(d)
+                    .iter()
+                    .filter(|g| g.sheet.is_some())
+                    .count();
                 let reconnect = self.project.settings.reconnect_after_delete;
                 let closed = self.project.delete_device_forced(d, reconnect);
                 self.sel = None;
                 self.extra_sel.clear();
-                self.log(format!("I - Device {name} deleted with {placed} placed symbol(s)"));
+                self.log(format!(
+                    "I - Device {name} deleted with {placed} placed symbol(s)"
+                ));
                 self.log_reconnect(closed);
             }
             DevCmd::Copy(d) => {
-                let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
+                let gates: Vec<Id> = self
+                    .project
+                    .device_gates(d)
+                    .iter()
+                    .filter(|g| g.sheet == Some(self.cur_sheet))
+                    .map(|g| g.id)
+                    .collect();
                 if let Some(first) = gates.first() {
                     self.sel = Some(Sel::Gate(*first));
                     self.extra_sel = gates[1..].to_vec();
@@ -1850,7 +2663,13 @@ impl App {
                 }
             }
             DevCmd::Highlight(d) => {
-                self.hi_gates = self.project.device_gates(d).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
+                self.hi_gates = self
+                    .project
+                    .device_gates(d)
+                    .iter()
+                    .filter(|g| g.sheet.is_some())
+                    .map(|g| g.id)
+                    .collect();
                 let n = self.hi_gates.len();
                 self.log(format!("I - {n} symbols highlighted (Shift+F3 resets)"));
             }
@@ -1858,7 +2677,16 @@ impl App {
             DevCmd::NewTerminal(t) => self.start_terminal_placement(t),
             DevCmd::PurgeStrip(s, h, l) => {
                 self.checkpoint();
-                let ids: Vec<Id> = self.strip_devices(&s, &h, &l).into_iter().filter(|d| self.project.device_gates(*d).iter().all(|g| g.sheet.is_none())).collect();
+                let ids: Vec<Id> = self
+                    .strip_devices(&s, &h, &l)
+                    .into_iter()
+                    .filter(|d| {
+                        self.project
+                            .device_gates(*d)
+                            .iter()
+                            .all(|g| g.sheet.is_none())
+                    })
+                    .collect();
                 let n = ids.len();
                 for d in ids {
                     self.project.delete_device(d);
@@ -1873,7 +2701,15 @@ impl App {
                     .into_iter()
                     .map(|d| {
                         let g = self.project.device_gates(d).first().map(|g| (*g).clone());
-                        match g.and_then(|g| g.sheet.map(|sh| (self.project.sheet_index(sh), (g.x * 10.0) as i64, (g.y * 10.0) as i64))) {
+                        match g.and_then(|g| {
+                            g.sheet.map(|sh| {
+                                (
+                                    self.project.sheet_index(sh),
+                                    (g.x * 10.0) as i64,
+                                    (g.y * 10.0) as i64,
+                                )
+                            })
+                        }) {
                             Some((a, b, c)) => (a, b, c, d),
                             None => (usize::MAX, 0, 0, d),
                         }
@@ -1889,7 +2725,10 @@ impl App {
                     }
                 }
                 self.project.touch();
-                self.log(format!("I - Terminals of -{s} renumbered 1..{} in drawing order", ids.len()));
+                self.log(format!(
+                    "I - Terminals of -{s} renumbered 1..{} in drawing order",
+                    ids.len()
+                ));
             }
             DevCmd::DeleteStrip(s, h, l) => {
                 self.checkpoint();
@@ -1909,7 +2748,16 @@ impl App {
         self.project
             .devices
             .values()
-            .filter(|d| d.name == strip && d.hla == hla && d.loc == loc && self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false))
+            .filter(|d| {
+                d.name == strip
+                    && d.hla == hla
+                    && d.loc == loc
+                    && self
+                        .project
+                        .device_comp(d)
+                        .map(|c| c.kind == CompKind::Terminal)
+                        .unwrap_or(false)
+            })
             .map(|d| d.id)
             .collect()
     }
@@ -1918,7 +2766,10 @@ impl App {
 impl App {
     /// Tree Control Properties (G17): structure folders or the flat template layout.
     pub(crate) fn tree_props_window(&mut self, ctx: &egui::Context) {
-        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(TREE_PROPS_REQ))).unwrap_or(false) {
+        if ctx
+            .data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(TREE_PROPS_REQ)))
+            .unwrap_or(false)
+        {
             self.tree_props = true;
         }
         if !self.tree_props {
