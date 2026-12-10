@@ -1815,6 +1815,32 @@ mod tests {
     }
 
     #[test]
+    fn builtin_components_are_consistent_and_placeable() {
+        let lib = crate::seed::library();
+        let mut names = std::collections::HashSet::new();
+        for c in &lib.components {
+            assert!(names.insert(c.name.clone()), "duplicate component {}", c.name);
+            assert!(!c.gates.is_empty(), "{} has no symbol", c.name);
+            for g in &c.gates {
+                let s = lib.symbol(&g.symbol).unwrap_or_else(|| panic!("{}: unknown symbol {}", c.name, g.symbol));
+                for (node, pin) in &g.map {
+                    assert!(s.nodes.iter().any(|n| n.no == *node), "{}: {} has no node {node}", c.name, g.symbol);
+                    assert!(c.pins.iter().any(|p| p.no == *pin), "{}: no pin {pin}", c.name);
+                }
+                assert_eq!(g.map.len(), s.nodes.len(), "{}: gate {} maps {} of {} nodes", c.name, g.no, g.map.len(), s.nodes.len());
+            }
+        }
+        for name in ["LV438118", "CAD32FD", "A9N61526", "XB5AA31", "RM17UBE15", "CBD-35", "DPM48/96-DCV-110DC"] {
+            let mut p = crate::seed::demo_project(&lib);
+            assert!(p.import_component(&lib, name, 1), "{name}");
+            assert!(p.create_device(name, 1).is_some(), "{name}");
+        }
+        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![] };
+        assert_eq!(crate::seed::add_missing_components(&mut linked), lib.components.len() - 3);
+        assert_eq!(crate::seed::add_missing_components(&mut linked), 0);
+    }
+
+    #[test]
     fn symbol_only_device_is_placed_and_kept_out_of_the_bom() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
