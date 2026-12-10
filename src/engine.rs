@@ -1735,7 +1735,7 @@ mod tests {
             &p,
             &d,
             &[s1],
-            crate::render::PdfOptions { color_mode: crate::render::PdfColorMode::Monochrome, pdf_a: true },
+            crate::render::PdfOptions { color_mode: crate::render::PdfColorMode::Monochrome, pdf_a: true, compress: false, ..Default::default() },
         );
         let pdf_str = String::from_utf8_lossy(&pdf_bytes);
         assert!(pdf_str.contains("Einspeisung 400V"));

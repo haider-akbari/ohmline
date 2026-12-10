@@ -15,6 +15,7 @@ mod icons;
 mod input;
 mod menus;
 mod model;
+mod pdfpost;
 mod render;
 mod reports;
 mod listpages;

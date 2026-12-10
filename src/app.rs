@@ -939,7 +939,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
         #[cfg(not(target_arch = "wasm32"))]
-        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts.clone());
         #[cfg(not(target_arch = "wasm32"))]
         match write_safely(&path, &bytes) {
             Ok(()) => {
@@ -962,7 +962,7 @@ impl App {
 
     /// The PDF export options and the "Show the exported PDF file?" question (G19).
     pub(crate) fn pdf_windows(&mut self, ctx: &egui::Context) {
-        if let Some((mut range, mut show, mut opts)) = self.pdf_dialog {
+        if let Some((mut range, mut show, mut opts)) = self.pdf_dialog.clone() {
             let mut open = true;
             let mut answer = None;
             let n_sel = self.sheet_sel.len();
@@ -998,6 +998,28 @@ impl App {
                         });
                 });
                 ui.checkbox(&mut opts.pdf_a, "PDF/A-1b archival metadata & OutputIntent");
+                ui.checkbox(&mut opts.compress, "Compress pages and images (smaller file)");
+                ui.add_space(6.0);
+                ui.strong("Security");
+                ui.add_enabled_ui(!opts.pdf_a, |ui| {
+                    egui::Grid::new("pdf_sec").num_columns(2).show(ui, |ui| {
+                        ui.label("Password to open:");
+                        ui.add(egui::TextEdit::singleline(&mut opts.user_password).password(true).desired_width(160.0));
+                        ui.end_row();
+                        ui.label("Permissions password:");
+                        ui.add(egui::TextEdit::singleline(&mut opts.owner_password).password(true).desired_width(160.0));
+                        ui.end_row();
+                    });
+                    ui.add_enabled_ui(opts.encrypted(), |ui| {
+                        ui.checkbox(&mut opts.allow_print, "Allow printing");
+                        ui.checkbox(&mut opts.allow_copy, "Allow copying text");
+                    });
+                });
+                if opts.pdf_a {
+                    ui.label(egui::RichText::new("PDF/A files cannot be password-protected.").small());
+                } else if opts.encrypted() {
+                    ui.label(egui::RichText::new("Encrypted with 128-bit RC4 (standard security handler).").small());
+                }
                 ui.add_space(6.0);
                 ui.checkbox(&mut show, "Open the PDF file after exporting");
                 ui.label(egui::RichText::new("The file has a bookmark per sheet; cross-references are clickable links.").small());
@@ -1794,10 +1816,12 @@ impl App {
             self.pan = rect.size() / 2.0 - vec2(at[0] * self.zoom, at[1] * self.zoom);
         }
         if let Some(hp) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            // G9: plain wheel scrolls arrive as scroll delta; Ctrl+wheel (and pinch) arrive as
+            // egui's zoom gesture instead, so both zoom about the pointer.
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll != 0.0 || pinch != 1.0 {
                 let before = self.to_mm(rect, hp);
-                self.zoom = (self.zoom * (scroll * 0.0018).exp()).clamp(0.4, 60.0);
+                self.zoom = (self.zoom * (scroll * 0.0018).exp() * pinch).clamp(0.4, 60.0);
                 self.pan = hp - rect.min - vec2(before[0] * self.zoom, before[1] * self.zoom);
             }
         }

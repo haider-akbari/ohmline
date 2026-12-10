@@ -62,7 +62,7 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
             &chain,
             &engine::compute(&chain),
             &[sheet],
-            render::PdfOptions { color_mode: render::PdfColorMode::Monochrome, pdf_a: true },
+            render::PdfOptions { color_mode: render::PdfColorMode::Monochrome, pdf_a: true, compress: false, ..Default::default() },
         );
         fs::write(dir.join("closure-pdfa.pdf"), pdf_a)?;
     }

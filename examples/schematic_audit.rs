@@ -7,6 +7,7 @@
 #[path = "../src/geom.rs"] mod geom;
 #[path = "../src/listpages.rs"] mod listpages;
 #[path = "../src/model.rs"] mod model;
+#[path = "../src/pdfpost.rs"] mod pdfpost;
 #[path = "../src/render.rs"] mod render;
 #[path = "../src/reports.rs"] mod reports;
 #[path = "../src/revision.rs"] mod revision;

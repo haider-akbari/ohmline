@@ -1089,10 +1089,30 @@ pub enum PdfColorMode {
     Monochrome,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PdfOptions {
     pub color_mode: PdfColorMode,
     pub pdf_a: bool,
+    /// Flate-compress page contents and images (G19).
+    pub compress: bool,
+    /// Password protection (G19): opening password (empty = none) and permissions password.
+    pub user_password: String,
+    pub owner_password: String,
+    pub allow_print: bool,
+    pub allow_copy: bool,
+}
+
+impl Default for PdfOptions {
+    fn default() -> Self {
+        PdfOptions { color_mode: PdfColorMode::Color, pdf_a: false, compress: true, user_password: String::new(), owner_password: String::new(), allow_print: true, allow_copy: true }
+    }
+}
+
+impl PdfOptions {
+    /// Encryption is used when a password is given; PDF/A does not allow it.
+    pub fn encrypted(&self) -> bool {
+        !self.pdf_a && (!self.user_password.is_empty() || !self.owner_password.is_empty())
+    }
 }
 
 pub struct PdfPen {
@@ -1477,7 +1497,7 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
 /// Only the given sheets, in project order (G19 range). Links to sheets not in the file are left
 /// as plain text.
 pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
-    export_pdf_sheets_with_options(p, d, which, PdfOptions::default())
+    export_pdf_sheets_with_options(p, d, which, PdfOptions { compress: false, ..PdfOptions::default() })
 }
 
 /// Export selected sheets with explicit colour/grayscale/monochrome and PDF/A options (G19, G35, G47).
@@ -1679,6 +1699,21 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
             format!("<< /Title ({}) /Producer (Ohmline) /Creator (Ohmline) >>", outline_text(&p.tr(&p.name))).into_bytes(),
         );
     }
+    if opts.compress {
+        crate::pdfpost::compress_streams(&mut objs);
+    }
+    let file_id: [u8; 16] = {
+        let mut seed = p.name.clone().into_bytes();
+        seed.extend_from_slice(format!("{}{}", objs.len(), p.order_no).as_bytes());
+        crate::pdfpost::md5(&seed)
+    };
+    let mut encrypt_id = None;
+    if opts.encrypted() {
+        let perms = crate::pdfpost::Permissions { print: opts.allow_print, copy: opts.allow_copy, modify: false };
+        let dict = crate::pdfpost::encrypt(&mut objs, &opts.user_password, &opts.owner_password, perms, &file_id);
+        objs.push(dict.into_bytes());
+        encrypt_id = Some(objs.len());
+    }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = vec![];
     for (i, o) in objs.iter().enumerate() {
@@ -1693,9 +1728,10 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     let info_entry = info_id.map(|id| format!(" /Info {id} 0 R")).unwrap_or_default();
-    let id_entry = if opts.pdf_a {
-        let h: u64 = p.name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |acc, b| (acc ^ b as u64).wrapping_mul(0x0100_0000_01B3));
-        format!(" /ID [<{h:016X}{h:016X}> <{h:016X}{h:016X}>]")
+    let id_entry = if opts.pdf_a || encrypt_id.is_some() {
+        let h = crate::pdfpost::hex(&file_id);
+        let enc = encrypt_id.map(|e| format!(" /Encrypt {e} 0 R")).unwrap_or_default();
+        format!(" /ID [<{h}> <{h}>]{enc}")
     } else {
         String::new()
     };
