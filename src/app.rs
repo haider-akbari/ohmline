@@ -3272,6 +3272,36 @@ mod tests {
         assert_eq!(app.project.sheet_frame(sheet).name, "DACI A3");
     }
     #[test]
+    fn component_change_offers_only_the_same_device_structure() {
+        let ctx = eframe::egui::Context::default();
+        let app = super::App::new(&ctx, None, None);
+        let lib = &app.lib;
+        let syms = |c: &crate::model::ComponentDef| c.gates.iter().map(|g| g.symbol.clone()).collect::<Vec<_>>();
+        // a 2-pole MCB: only 2-pole MCBs, never the power supply with the same pin count
+        let mcb = lib.current_components().find(|c| syms(c) == vec!["MCB_2P_TM".to_string()]).expect("2P MCB");
+        let psu = lib.current_components().find(|c| c.name == "PSU-24DC-5A").expect("PSU");
+        assert_eq!(mcb.pins.len(), psu.pins.len());
+        assert!(!mcb.same_structure(psu));
+        let mcbs: Vec<_> = lib.current_components().filter(|c| mcb.same_structure(c)).collect();
+        assert!(mcbs.len() > 1, "several 2P MCBs share the structure");
+        assert!(mcbs.iter().all(|c| syms(c) == vec!["MCB_2P_TM".to_string()]));
+        // a contactor: only contactors with the same main contacts, NO, NC and coil
+        let k = lib.current_components().find(|c| c.class_path.iter().any(|p| p == "Contactors") && c.gates.len() >= 3).expect("contactor");
+        for c in lib.current_components().filter(|c| k.same_structure(c)) {
+            assert_eq!(c.structure(), k.structure(), "{}", c.name);
+        }
+        // the demo's power supply G1: its list holds no MCB and only its own structure
+        let g1 = app.project.devices.values().find(|d| d.name == "G1").unwrap();
+        let cur = app.project.device_comp(g1).unwrap().clone();
+        let list = app.compatible_components(g1);
+        assert!(list.iter().any(|x| x.0 == cur.name));
+        for (n, v, _) in &list {
+            let c = lib.component(n, *v).unwrap();
+            assert!(cur.same_structure(c), "{n}");
+            assert!(!syms(c).iter().any(|s| s.starts_with("MCB")));
+        }
+    }
+    #[test]
     fn daci_frames_are_built_in_with_bold_cover_texts_and_page_edge() {
         use crate::model::{DocType, FrameGraphic, FrameScope, Paper};
         let ctx = eframe::egui::Context::default();

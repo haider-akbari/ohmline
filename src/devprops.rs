@@ -7,34 +7,20 @@ use eframe::egui;
 use std::collections::BTreeSet;
 
 impl App {
-    /// Components the device may be switched to: same kind, and every *placed* symbol slot the
-    /// device currently has on a sheet exists with a compatible symbol (or same connection-node count).
-    fn compatible_components(&self, dev: &Device) -> Vec<(String, u32, String)> {
+    /// Components the device may be switched to: the same kind and device structure (the same
+    /// symbol in every slot), see `ComponentDef::same_structure`.
+    pub(crate) fn compatible_components(&self, dev: &Device) -> Vec<(String, u32, String)> {
         let Some(cur) = self.project.device_comp(dev) else { return vec![] };
-        let placed: Vec<(u32, String)> = self
-            .project
-            .device_gates(dev.id)
-            .iter()
-            .filter(|g| g.sheet.is_some())
-            .filter_map(|g| cur.gate(g.gate_no).map(|gd| (g.gate_no, gd.symbol.clone())))
-            .collect();
         let mut v: Vec<(String, u32, String)> = self
             .lib
             .current_components()
-            .filter(|c| c.kind == cur.kind)
-            .filter(|c| {
-                placed.iter().all(|(no, sym)| {
-                    let Some(ng) = c.gate(*no) else { return false };
-                    if &ng.symbol == sym {
-                        return true;
-                    }
-                    let old_cnt = self.project.library.symbol(sym).or_else(|| self.lib.symbol(sym)).map(|s| s.nodes.len());
-                    let new_cnt = self.lib.symbol(&ng.symbol).or_else(|| self.project.library.symbol(&ng.symbol)).map(|s| s.nodes.len());
-                    matches!((old_cnt, new_cnt), (Some(a), Some(b)) if a == b)
-                })
-            })
+            .filter(|c| cur.same_structure(c))
             .map(|c| (c.name.clone(), c.version, c.part_number.clone()))
             .collect();
+        // the component in use always stays in the list
+        if !v.iter().any(|x| x.0 == cur.name && x.1 == cur.version) {
+            v.push((cur.name.clone(), cur.version, cur.part_number.clone()));
+        }
         v.sort();
         v
     }

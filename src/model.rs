@@ -265,6 +265,21 @@ pub struct SheetImage {
 }
 
 impl ComponentDef {
+    /// The device structure: every symbol slot (gate number, symbol, slave slots) in order.
+    pub fn structure(&self) -> Vec<(u32, &str, &[u32])> {
+        let mut v: Vec<(u32, &str, &[u32])> = self.gates.iter().map(|g| (g.no, g.symbol.as_str(), g.slaves.as_slice())).collect();
+        v.sort();
+        v
+    }
+
+    /// Can a device of this component be switched to `other`? Same kind and the same device
+    /// structure: the same symbols in the same slots (a 2-pole MCB only to 2-pole MCBs with the
+    /// same symbol, a contactor only to contactors with the same main, NO, NC and coil symbols).
+    /// Pin numbers may differ.
+    pub fn same_structure(&self, other: &ComponentDef) -> bool {
+        self.kind == other.kind && self.structure() == other.structure()
+    }
+
     pub fn pin(&self, no: u32) -> Option<&PinDef> {
         self.pins.iter().find(|p| p.no == no)
     }
