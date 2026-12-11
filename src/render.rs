@@ -23,6 +23,23 @@ pub trait Pen {
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
         self.text(p, h, s, align, vertical, c, false);
     }
+    /// Text in a free-text style (font, bold, italic, underline); `c` is the resolved colour.
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+        if st.bold {
+            self.text_bold(p, h, s, align, false, c);
+        } else {
+            self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
+        }
+        if st.underline && !s.is_empty() {
+            let w = text_width(s, h, st.font == TextFont::Mono);
+            let x0 = match align {
+                Align::Left => p[0],
+                Align::Center => p[0] - w / 2.0,
+                Align::Right => p[0] - w,
+            };
+            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
+        }
+    }
     /// Bitmap image inside `[a, b]` in sheet millimetres (G47).
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let _ = img;
@@ -913,7 +930,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_gate(p, d, g, pen);
     }
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
-        pen.text([t.x, t.y], t.h, &p.tr(&t.text), Align::Left, false, INK, false);
+        pen.text_styled([t.x, t.y], t.h, &p.tr(&t.text), Align::Left, t.style.color.unwrap_or(INK), &t.style);
     }
     // change marks of the last modification release: a triangle with the index
     for m in p.change_marks.iter().filter(|m| m.sheet == sheet_id) {
@@ -1189,9 +1206,16 @@ pub struct PdfPen {
     pub unicode_list: Vec<char>,
     /// embedded raster images drawn on this page: `(name_idx, width, height, rgb_bytes)` (G47)
     pub ximages: Vec<(usize, u32, u32, Vec<u8>)>,
+    /// slant the next texts (italic free texts)
+    pub italic: bool,
 }
 
 const K: f32 = 72.0 / 25.4;
+
+/// Width of a text in sheet mm as the PDF lays it out (Helvetica / Courier average widths).
+pub fn text_width(s: &str, h: f32, mono: bool) -> f32 {
+    s.chars().count() as f32 * h * 1.25 * if mono { 0.6 } else { 0.52 }
+}
 
 impl PdfPen {
     fn pt(&self, p: [f32; 2]) -> (f32, f32) {
@@ -1476,7 +1500,35 @@ impl Pen for PdfPen {
                 y + shift,
             );
         } else {
-            self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
+            if self.italic {
+                self.ops += &format!("BT /{font} {size:.2} Tf 1 0 0.21 1 {:.2} {:.2} Tm {show}ET\n", x + shift, y - size * 0.35);
+            } else {
+                self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
+            }
+        }
+    }
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+        self.italic = st.italic;
+        if st.bold {
+            if !s.is_empty() {
+                self.ops += "q\n";
+                self.stroke_cfg(h * 0.05, c);
+                self.ops += "2 Tr\n";
+                self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
+                self.ops += "Q\n";
+            }
+        } else {
+            self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
+        }
+        self.italic = false;
+        if st.underline && !s.is_empty() {
+            let w = text_width(s, h, st.font == TextFont::Mono);
+            let x0 = match align {
+                Align::Left => p[0],
+                Align::Center => p[0] - w / 2.0,
+                Align::Right => p[0] - w,
+            };
+            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
         }
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
@@ -1596,6 +1648,7 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
             unicode_map,
             unicode_list,
             ximages: vec![],
+            italic: false,
         };
         draw_sheet(p, d, s.id, &mut pen);
         pages.push(pen.ops);

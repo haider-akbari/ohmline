@@ -1705,6 +1705,48 @@ pub struct FreeText {
     pub y: f32,
     pub h: f32,
     pub text: String,
+    /// Font, emphasis and colour (bottom format bar)
+    #[serde(default, skip_serializing_if = "TextStyle::is_plain")]
+    pub style: TextStyle,
+}
+
+/// Typeface of a free text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextFont {
+    #[default]
+    Sans,
+    Mono,
+}
+
+impl TextFont {
+    pub const ALL: [TextFont; 2] = [TextFont::Sans, TextFont::Mono];
+    pub fn name(self) -> &'static str {
+        match self {
+            TextFont::Sans => "Sans (Helvetica)",
+            TextFont::Mono => "Mono (Courier)",
+        }
+    }
+}
+
+/// Look of a free text: typeface, bold, italic, underline and colour (`None` = drawing ink).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextStyle {
+    #[serde(default)]
+    pub font: TextFont,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+}
+
+impl TextStyle {
+    pub fn is_plain(&self) -> bool {
+        *self == TextStyle::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

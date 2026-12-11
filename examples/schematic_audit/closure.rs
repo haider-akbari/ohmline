@@ -45,7 +45,7 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
 
     if let Some(dir) = dir {
         let (id, sheet) = (chain.alloc(), chain.sheets[0].id);
-        chain.texts.insert(id, FreeText { id, sheet, x: 40.0, y: 100.0, h: 3.0, text: "2.5 mm² / 10 Ω / 25 °C / 水".into() });
+        chain.texts.insert(id, FreeText { id, sheet, x: 40.0, y: 100.0, h: 3.0, text: "2.5 mm² / 10 Ω / 25 °C / 水".into(), style: Default::default() });
         fs::write(dir.join("closure-chain.csv"), rows.to_csv())?;
         fs::write(dir.join("closure-chain.pdf"), render::export_pdf(&chain, &engine::compute(&chain)))?;
 
@@ -53,7 +53,7 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
         chain.translations.insert("400".into(), std::collections::BTreeMap::from([("de".into(), "Einspeisung 400V".into())]));
         chain.settings.language = "de".into();
         let tid2 = chain.alloc();
-        chain.texts.insert(tid2, FreeText { id: tid2, sheet, x: 40.0, y: 110.0, h: 3.0, text: "{tid:400}".into() });
+        chain.texts.insert(tid2, FreeText { id: tid2, sheet, x: 40.0, y: 110.0, h: 3.0, text: "{tid:400}".into(), style: Default::default() });
         if let Some(img) = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]) {
             let iid = chain.alloc();
             chain.images.insert(iid, SheetImage { id: iid, sheet, x: 150.0, y: 80.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None });

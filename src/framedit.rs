@@ -763,6 +763,29 @@ impl App {
         out
     }
 
+    /// Make `f` the project's default plot frame: every sheet without its own frame takes it.
+    pub(crate) fn apply_project_frame(&mut self, f: FrameDef) {
+        self.checkpoint();
+        let prev_paper = self.project.frame.paper;
+        let prev_th = self.project.frame.title_h;
+        let prev_tpl = self.project.frame.template;
+        let name = f.name.clone();
+        if f.template == FrameTemplate::Utility {
+            for (k, v) in utility_attributes() {
+                self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+            }
+        }
+        self.project.library.save_frame(f.clone());
+        self.project.frame = f.clone();
+        self.project.touch();
+        if f.paper != prev_paper || f.title_h != prev_th || f.template != prev_tpl {
+            self.sync_report_sheets_after_frame_change();
+        }
+        self.need_fit = true;
+        let own = self.project.sheets.iter().filter(|s| s.frame_name.is_some()).count();
+        self.log(format!("I - Plot frame '{name}' applied to the project{}", if own > 0 { format!(" ({own} sheet(s) keep their own frame: Sheet Properties)") } else { String::new() }));
+    }
+
     pub(crate) fn resolve_frame_by_name(&self, name: &str) -> Option<FrameDef> {
         if let Some(f) = self.project.library.frame(name) {
             return Some(f.clone());
@@ -1270,25 +1293,10 @@ impl App {
             self.log(format!("I - Plot frame '{name}' saved to library"));
         }
         if act_apply_project {
-            self.checkpoint();
-            let prev_paper = self.project.frame.paper;
-            let prev_th = self.project.frame.title_h;
-            let prev_tpl = self.project.frame.template;
             let f = self.frame_ed.draft.clone();
             let name = f.name.clone();
-            if f.template == FrameTemplate::Utility {
-                for (k, v) in utility_attributes() {
-                    self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
-                }
-            }
-            self.project.library.save_frame(f.clone());
-            self.project.frame = f.clone();
-            self.project.touch();
-            if f.paper != prev_paper || f.title_h != prev_th || f.template != prev_tpl {
-                self.sync_report_sheets_after_frame_change();
-            }
+            self.apply_project_frame(f);
             self.frame_ed.status = format!("Applied '{name}' as project default plot frame");
-            self.log(format!("I - Applied plot frame '{name}' to project"));
         }
         if act_assign_sheet {
             if self.frame_ed.draft.name.trim().is_empty() {

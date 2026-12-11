@@ -396,6 +396,20 @@ impl App {
                 if item(ui, "Plot Frame (Sheet Format)...", "", true) {
                     self.show_frame_editor = true;
                 }
+                ui.menu_button("Project Plot Frame", |ui| {
+                    let cur = self.project.frame.name.clone();
+                    for name in self.available_frame_names() {
+                        let on = name.eq_ignore_ascii_case(&cur);
+                        if ui.add(egui::Button::selectable(on, &name)).clicked() {
+                            if let Some(f) = self.resolve_frame_by_name(&name) {
+                                self.apply_project_frame(f);
+                            }
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("One sheet only: Sheet Properties ▸ Plot frame").weak());
+                });
                 ui.separator();
                 if item(ui, "Device Table...", "", true) {
                     self.show_device_table = true;
