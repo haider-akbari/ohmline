@@ -311,7 +311,17 @@ impl App {
                     changed |= ui.text_edit_multiline(&mut t.text).changed();
                     ui.horizontal(|ui| {
                         ui.label("Height (mm)");
-                        changed |= ui.add(egui::DragValue::new(&mut t.h).speed(0.1).range(1.0..=20.0)).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut t.h).speed(0.1).range(0.5..=100.0)).changed();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Box (mm)");
+                        changed |= ui.add(egui::DragValue::new(&mut t.w).speed(0.5).range(0.0..=1000.0).prefix("W ")).on_hover_text("Width the text wraps in (0 = no wrapping)").changed();
+                        changed |= ui.add(egui::DragValue::new(&mut t.bh).speed(0.5).range(0.0..=1000.0).prefix("H ")).on_hover_text("Box height (0 = fits the lines)").changed();
+                        if (t.w > 0.0 || t.bh > 0.0) && ui.small_button("Fit text").on_hover_text("No box: one line per paragraph").clicked() {
+                            t.w = 0.0;
+                            t.bh = 0.0;
+                            changed = true;
+                        }
                     });
                 }
             }

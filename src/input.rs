@@ -902,11 +902,11 @@ impl App {
 
         match self.tool.clone() {
             Tool::Select => {
-                // a selection handle: resize the field / image, scale the text
+                // a selection handle: resize the field, image or text box
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
                     if let Some(w) = origin.and_then(|o| self.hit_handle(o)) {
-                        self.resize = Some(Resize { what: w, start: origin.unwrap(), before: self.project.clone() });
+                        self.resize = Some(Resize { what: w, before: self.project.clone() });
                     }
                 }
                 if self.resize.is_some() {
@@ -1371,7 +1371,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style });
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0 });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));
@@ -1552,8 +1552,7 @@ impl App {
         let Some(mm) = self.mouse_mm else { return };
         if let Some(w) = self.resize.as_ref().map(|r| r.what).or_else(|| self.hit_handle(mm)) {
             ctx.set_cursor_icon(match w {
-                ResizeWhat::Text(..) => egui::CursorIcon::ResizeNwSe,
-                ResizeWhat::Field(_, i) | ResizeWhat::Image(_, i) => match i {
+                ResizeWhat::Field(_, i) | ResizeWhat::Image(_, i) | ResizeWhat::Text(_, i) => match i {
                     0 | 4 => egui::CursorIcon::ResizeNwSe,
                     2 | 6 => egui::CursorIcon::ResizeNeSw,
                     1 | 5 => egui::CursorIcon::ResizeVertical,
@@ -2089,13 +2088,12 @@ impl App {
 pub(crate) enum ResizeWhat {
     Field(Id, u8),
     Image(Id, u8),
-    Text(Id),
+    Text(Id, u8),
 }
 
 #[derive(Clone)]
 pub(crate) struct Resize {
     pub what: ResizeWhat,
-    pub start: [f32; 2],
     pub before: Project,
 }
 
@@ -2125,9 +2123,8 @@ pub(crate) fn drag_rect(lo: [f32; 2], hi: [f32; 2], i: u8, p: [f32; 2], min: f32
 
 /// The box of a free text on the sheet (as drawn and picked).
 pub(crate) fn text_box(t: &FreeText) -> ([f32; 2], [f32; 2]) {
-    let slant = if t.style.italic { t.h * 0.25 } else { 0.0 };
-    let w = render::text_width(&t.text, t.h, t.style.font == TextFont::Mono).max(t.h) + slant;
-    ([t.x - 0.5, t.y - t.h * 0.7], [t.x + w, t.y + t.h * 0.7])
+    let l = render::free_text_layout(t, &t.text);
+    (l.lo, l.hi)
 }
 
 fn norm(lo: [f32; 2], hi: [f32; 2]) -> ([f32; 2], [f32; 2]) {
@@ -2153,7 +2150,10 @@ impl App {
                 None => vec![],
             },
             Some(Sel::Text(id)) => match self.project.texts.get(&id) {
-                Some(t) => vec![(ResizeWhat::Text(id), text_box(t).1)],
+                Some(t) => {
+                    let (lo, hi) = text_box(t);
+                    rect_handles(lo, hi).iter().enumerate().map(|(i, p)| (ResizeWhat::Text(id, i as u8), *p)).collect()
+                }
                 None => vec![],
             },
             _ => vec![],
@@ -2191,13 +2191,22 @@ impl App {
                     im.h = hi[1] - lo[1];
                 }
             }
-            ResizeWhat::Text(id) => {
+            ResizeWhat::Text(id, i) => {
+                // the box changes, the text wraps in it; its size stays (format bar)
                 let Some(t0) = r.before.texts.get(&id) else { return };
-                let d0 = (r.start[0] - t0.x).max(0.5);
-                let k = ((cur[0] - t0.x) / d0).max(0.05);
-                let h = ((t0.h * k) * 10.0).round() / 10.0;
+                let (lo0, hi0) = text_box(t0);
+                let fine = [snap(cur[0], 0.5), snap(cur[1], 0.5)];
+                let (lo, hi) = drag_rect(lo0, hi0, i, fine, (t0.h * 1.4).max(1.0));
                 if let Some(t) = self.project.texts.get_mut(&id) {
-                    t.h = h.clamp(0.5, 100.0);
+                    t.x = t0.x + (lo[0] - lo0[0]);
+                    t.y = t0.y + (lo[1] - lo0[1]);
+                    // a side handle sets the width only, a top/bottom one the height only
+                    if i != 1 && i != 5 {
+                        t.w = hi[0] - lo[0];
+                    }
+                    if i != 3 && i != 7 {
+                        t.bh = hi[1] - lo[1];
+                    }
                 }
             }
         }

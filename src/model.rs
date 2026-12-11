@@ -1720,9 +1720,28 @@ pub struct FreeText {
     pub y: f32,
     pub h: f32,
     pub text: String,
-    /// Font (Arial, Times New Roman, Calibri, Courier New), emphasis and colour (bottom format bar)
+    /// Font (Arial, Times New Roman, Calibri, Courier New), emphasis, colour and alignment (bottom format bar)
     #[serde(default, skip_serializing_if = "TextStyle::is_plain")]
     pub style: TextStyle,
+    /// Text box width in mm: the text wraps inside it (0 = one line per paragraph, box fits the text)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub w: f32,
+    /// Text box height in mm (0 = fits the lines)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bh: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Vertical placement of a free text's lines in its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
 }
 
 /// Typeface of a free text.
@@ -1764,6 +1783,16 @@ pub struct TextStyle {
     pub underline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
+    /// Horizontal alignment of the lines in the text box
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub align: Align,
+    /// Vertical alignment of the lines in the text box
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub valign: VAlign,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 impl TextStyle {

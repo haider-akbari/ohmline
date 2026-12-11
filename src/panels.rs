@@ -1086,6 +1086,19 @@ impl App {
         toggle(ui, &mut st.bold, egui::RichText::new("B").strong(), format!("Bold {tip}"));
         toggle(ui, &mut st.italic, egui::RichText::new("I").italics(), format!("Italic {tip}"));
         toggle(ui, &mut st.underline, egui::RichText::new("U").underline(), format!("Underline {tip}"));
+        ui.separator();
+        use crate::model::{Align, VAlign};
+        for (a, name) in [(Align::Left, "Align left"), (Align::Center, "Centre"), (Align::Right, "Align right")] {
+            if align_button(ui, st.align == a, Some(a), None).on_hover_text(format!("{name} {tip}")).clicked() {
+                st.align = a;
+            }
+        }
+        for (v, name) in [(VAlign::Top, "Top of the box"), (VAlign::Middle, "Middle of the box"), (VAlign::Bottom, "Bottom of the box")] {
+            if align_button(ui, st.valign == v, None, Some(v)).on_hover_text(format!("{name} {tip}")).clicked() {
+                st.valign = v;
+            }
+        }
+        ui.separator();
         let mut rgb = st.color.unwrap_or(crate::render::INK);
         if ui.color_edit_button_srgb(&mut rgb).on_hover_text(format!("Colour {tip}")).changed() {
             st.color = Some(rgb);
@@ -1122,6 +1135,12 @@ impl App {
                 if st.color != st0.color {
                     t.style.color = st.color;
                 }
+                if st.align != st0.align {
+                    t.style.align = st.align;
+                }
+                if st.valign != st0.valign {
+                    t.style.valign = st.valign;
+                }
                 if h != h0 {
                     t.h = h;
                 }
@@ -1129,4 +1148,41 @@ impl App {
         }
         self.project.touch();
     }
+}
+
+/// A format-bar toggle drawn as lines: horizontal alignment (`h`) or vertical placement in a box (`v`).
+fn align_button(ui: &mut egui::Ui, on: bool, h: Option<crate::model::Align>, v: Option<crate::model::VAlign>) -> egui::Response {
+    use crate::model::{Align, VAlign};
+    let resp = ui.add(egui::Button::selectable(on, "").min_size(vec2(22.0, 20.0)));
+    let r = resp.rect.shrink2(vec2(5.0, 4.0));
+    let c = ui.visuals().widgets.style(&resp).fg_stroke.color;
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.3, c);
+    if let Some(a) = h {
+        for (i, w) in [1.0f32, 0.6, 1.0, 0.6].iter().enumerate() {
+            let y = r.top() + 1.0 + i as f32 * (r.height() - 2.0) / 3.0;
+            let len = r.width() * w;
+            let x0 = match a {
+                Align::Left => r.left(),
+                Align::Center => r.center().x - len / 2.0,
+                Align::Right => r.right() - len,
+            };
+            p.line_segment([egui::pos2(x0, y), egui::pos2(x0 + len, y)], stroke);
+        }
+    }
+    if let Some(v) = v {
+        // the box edges and two lines of text at its top, middle or bottom
+        p.line_segment([r.left_top(), r.right_top()], egui::Stroke::new(1.0, c.gamma_multiply(0.6)));
+        p.line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, c.gamma_multiply(0.6)));
+        let y0 = match v {
+            VAlign::Top => r.top() + 3.0,
+            VAlign::Middle => r.center().y - 1.5,
+            VAlign::Bottom => r.bottom() - 6.0,
+        };
+        for (i, w) in [0.8f32, 0.5].iter().enumerate() {
+            let y = y0 + i as f32 * 3.0;
+            p.line_segment([egui::pos2(r.left() + 2.0, y), egui::pos2(r.left() + 2.0 + (r.width() - 4.0) * w, y)], stroke);
+        }
+    }
+    resp
 }

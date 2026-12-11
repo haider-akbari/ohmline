@@ -2175,7 +2175,7 @@ impl Pen for EguiPen {
         }
         self.text_face(p, h, s, align, false, c, st.font, st.bold, st.italic);
         if st.underline && !s.is_empty() {
-            let w = crate::render::text_width(s, h, st.font == TextFont::Mono);
+            let w = crate::render::styled_text_width(s, h, st);
             let x0 = match align {
                 Align::Left => p[0],
                 Align::Center => p[0] - w / 2.0,
@@ -3232,28 +3232,50 @@ mod tests {
         assert_eq!(hs.len(), 8);
         let br = hs[4].1;
         assert_eq!(app.hit_handle([br[0] + 0.1, br[1] - 0.1]), Some(ResizeWhat::Field(fid, 4)));
-        app.resize = Some(Resize { what: ResizeWhat::Field(fid, 4), start: br, before: app.project.clone() });
+        app.resize = Some(Resize { what: ResizeWhat::Field(fid, 4), before: app.project.clone() });
         app.resize_to([br[0] + 20.0, br[1] + 12.0]);
         let f1 = app.project.fields[&fid].clone();
         assert_eq!(f1.hi[0].max(f1.lo[0]), f0.hi[0].max(f0.lo[0]) + 20.0);
         assert_eq!(f1.hi[1].max(f1.lo[1]), f0.hi[1].max(f0.lo[1]) + 12.0);
         // an edge never crosses the opposite one
-        app.resize = Some(Resize { what: ResizeWhat::Field(fid, 7), start: hs[7].1, before: app.project.clone() });
+        app.resize = Some(Resize { what: ResizeWhat::Field(fid, 7), before: app.project.clone() });
         app.resize_to([1000.0, 0.0]);
         let f2 = &app.project.fields[&fid];
         assert!(f2.lo[0] < f2.hi[0]);
-        // a text: the corner handle scales its height
+        // a text: eight handles; dragging the right edge sets a box the text wraps in
         let id = app.project.alloc();
-        let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]) };
-        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style });
+        let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]), ..Default::default() };
+        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0 });
         app.clear_selection();
         app.sel = Some(Sel::Text(id));
         let hs = app.selection_handles();
-        assert_eq!(hs.len(), 1);
-        let p = hs[0].1;
-        app.resize = Some(Resize { what: ResizeWhat::Text(id), start: p, before: app.project.clone() });
-        app.resize_to([50.0 + (p[0] - 50.0) * 2.0, p[1]]);
-        assert!((app.project.texts[&id].h - 5.0).abs() < 0.05, "{}", app.project.texts[&id].h);
+        assert_eq!(hs.len(), 8);
+        let one_line = crate::render::free_text_layout(&app.project.texts[&id], "Pump room");
+        assert_eq!(one_line.lines.len(), 1);
+        app.resize = Some(Resize { what: ResizeWhat::Text(id, 3), before: app.project.clone() });
+        app.resize_to([62.0, hs[3].1[1]]);
+        let t = &app.project.texts[&id];
+        assert!((t.x - 50.0).abs() < 1e-4 && (t.w - 12.5).abs() < 0.01 && t.h == 2.5, "{} {}", t.w, t.h);
+        let wrapped = crate::render::free_text_layout(t, &t.text);
+        assert_eq!(wrapped.lines.iter().map(|l| l.1.as_str()).collect::<Vec<_>>(), ["Pump", "room"]);
+        assert_eq!(t.bh, 0.0, "a side handle leaves the height automatic");
+        assert!(wrapped.hi[1] - wrapped.lo[1] >= 2.0 * 2.5 * 1.4 - 1e-3, "the box grows with the lines");
+        // centred in the box: the lines' anchor is the box middle; bottom: the last line sits low
+        let mut t2 = t.clone();
+        t2.style.align = crate::model::Align::Center;
+        t2.style.valign = crate::model::VAlign::Bottom;
+        t2.bh = 20.0;
+        let c = crate::render::free_text_layout(&t2, &t2.text);
+        assert!((c.lines[0].0[0] - (c.lo[0] + c.hi[0] - 2.5 * 0.25) / 2.0).abs() < 1e-4);
+        assert!(c.lines[1].0[1] > c.hi[1] - 2.5 * 1.4 && c.lines[1].0[1] < c.hi[1]);
+        // a long word is split, a new line starts a paragraph
+        let mut t3 = t.clone();
+        t3.style = TextStyle::default();
+        t3.text = "Motorschutzschalter\nX".into();
+        t3.w = 10.0;
+        let l3 = crate::render::free_text_layout(&t3, &t3.text);
+        assert!(l3.lines.len() >= 3 && l3.lines.last().unwrap().1 == "X");
+        assert!(l3.lines.iter().all(|l| crate::render::styled_text_width(&l.1, t3.h, &t3.style) <= 10.0 - 1.0));
         // the style survives saving and reaches the PDF (Courier, slanted, stroked, red, underlined)
         let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
         assert_eq!(back.texts[&id].style, style);
