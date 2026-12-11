@@ -129,7 +129,7 @@ impl App {
                 self.close_sheet(self.cur_sheet);
             }
         } else if ctrl(Key::P) {
-            self.export_pdf();
+            self.print_dialog();
         } else if k(Key::F12) {
             self.save(true);
         } else if ctrl(Key::Z) || (m.alt && p(Key::Backspace)) {
@@ -691,6 +691,7 @@ impl App {
         }
         self.tool = Tool::Paste { items: self.clipboard.clone() };
         self.paste_wires = self.clip_wires.clone();
+        self.paste_macro = None;
     }
 
     pub(crate) fn paste_at(&mut self, at: [f32; 2], items: &[ClipItem]) {
@@ -750,7 +751,8 @@ impl App {
             }
         }
         // the copied connections, re-drawn between the pasted symbols (G30)
-        let wires = if self.paste_wires.is_empty() { self.clip_wires.clone() } else { std::mem::take(&mut self.paste_wires) };
+        let from_macro = self.paste_macro.take();
+        let wires = if self.paste_wires.is_empty() && from_macro.is_none() { self.clip_wires.clone() } else { std::mem::take(&mut self.paste_wires) };
         let nwires = wires.len();
         for cw in wires {
             let ids = self.project.add_wire_path(self.cur_sheet, &[[at[0] + cw.a[0], at[1] + cw.a[1]], [at[0] + cw.b[0], at[1] + cw.b[1]]]);
@@ -767,7 +769,10 @@ impl App {
         }
         self.sel = first.map(Sel::Gate);
         self.extra_sel = placed.iter().copied().filter(|g| Some(*g) != first).collect();
-        self.log(format!("I - Pasted {} with {nwires} connection segment(s)", names.join(", ")));
+        match from_macro {
+            Some(m) => self.log(format!("I - Macro {m} inserted: {} with {nwires} connection segment(s)", names.join(", "))),
+            None => self.log(format!("I - Pasted {} with {nwires} connection segment(s)", names.join(", "))),
+        }
     }
 
     // ───────────── moving ─────────────

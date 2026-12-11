@@ -2,15 +2,18 @@
 //! The application is a binary crate: use its actual model and exporters, without starting egui.
 #![allow(dead_code)]
 
+#[path = "../src/frames_daci.rs"] mod frames_daci;
 #[path = "../src/dxf.rs"] mod dxf;
 #[path = "../src/engine.rs"] mod engine;
 #[path = "../src/geom.rs"] mod geom;
 #[path = "../src/listpages.rs"] mod listpages;
 #[path = "../src/model.rs"] mod model;
+#[path = "../src/pdfpost.rs"] mod pdfpost;
 #[path = "../src/render.rs"] mod render;
 #[path = "../src/reports.rs"] mod reports;
 #[path = "../src/revision.rs"] mod revision;
 #[path = "../src/seed.rs"] mod seed;
+#[path = "../src/wiring.rs"] mod wiring;
 #[path = "schematic_audit/quicktour.rs"] mod quicktour;
 #[path = "schematic_audit/closure.rs"] mod closure;
 

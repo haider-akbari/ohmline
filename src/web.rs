@@ -30,8 +30,11 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn ohm_pick_dxf() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
+    async fn ohm_pick_frames() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
     async fn ohm_write_folder(files: String) -> Result<JsValue, JsValue>;
     fn ohm_download(name: &str, mime: &str, bytes: &[u8], show: bool);
+    fn ohm_print_pdf(bytes: &[u8]);
     fn ohm_set_state(title: &str, dirty: bool);
     fn ohm_today_ms() -> f64;
 }
@@ -48,6 +51,8 @@ pub enum PngTarget {
 
 /// Results of finished requests, applied by `App::poll_web`.
 pub enum Incoming {
+    /// A frames file picked for Import Frames.
+    Frames { name: String, text: String },
     /// The linked library file was read.
     LibLoaded { name: String, text: String },
     /// A library is remembered but the browser wants a click to allow access again.
@@ -62,6 +67,8 @@ pub enum Incoming {
     ProjectSaveAborted,
     Png { target: PngTarget, name: String, bytes: Vec<u8> },
     FrameDxf { name: String, text: String },
+    /// A DXF drawing to place on the current sheet (G47).
+    SheetDxf { name: String, text: String },
     Info(String),
     Error(String),
 }
@@ -191,6 +198,25 @@ pub fn pick_dxf() {
     run("Loading the DXF drawing", ohm_pick_dxf(), move |v| {
         let Some(v) = v else { return };
         push(Incoming::FrameDxf { name: get_str(&v, "name"), text: get_str(&v, "text") });
+    });
+}
+
+/// Print PDF bytes through the browser print dialog (G47).
+pub fn print_pdf(bytes: &[u8]) {
+    ohm_print_pdf(bytes);
+}
+
+pub fn pick_frames() {
+    run("Loading the frames", ohm_pick_frames(), move |v| {
+        let Some(v) = v else { return };
+        push(Incoming::Frames { name: get_str(&v, "name"), text: get_str(&v, "text") });
+    });
+}
+
+pub fn pick_sheet_dxf() {
+    run("Loading the DXF drawing", ohm_pick_dxf(), move |v| {
+        let Some(v) = v else { return };
+        push(Incoming::SheetDxf { name: get_str(&v, "name"), text: get_str(&v, "text") });
     });
 }
 

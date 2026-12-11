@@ -1082,6 +1082,7 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
             vertical,
             color,
             scope: FrameScope::All,
+            bold: false,
         });
     }
 

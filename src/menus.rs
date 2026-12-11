@@ -95,7 +95,7 @@ impl App {
                 });
                 ui.separator();
                 if item(ui, "Print...", "Ctrl+P", true) {
-                    self.export_pdf();
+                    self.print_dialog();
                 }
                 item(ui, "Print Setup...", "", false);
                 ui.separator();
@@ -239,8 +239,10 @@ impl App {
                         self.bottom_tab = BottomTab::Results;
                     }
                 });
+                if item(ui, "Options...", "", true) {
+                    self.options_dialog = Some(Default::default());
+                }
                 ui.add_enabled_ui(false, |ui| {
-                    ui.menu_button("Variant/Option Windows", |_ui| {});
                     ui.menu_button("Sheet Overview Windows", |_ui| {});
                 });
                 if item(ui, "Signal Tree", "", true) {
@@ -298,11 +300,17 @@ impl App {
                     }
                 }
                 item(ui, "Block...", "", false);
+                if item(ui, "Macro...", "", true) {
+                    self.macro_dialog = Some(Default::default());
+                }
                 item(ui, "Dynamic Symbol", "", false);
                 ui.add_enabled_ui(has_sheet, |ui| {
                     ui.menu_button("Graphic", |ui| {
                         if item(ui, "Image (PNG)...", "", true) {
                             self.insert_image_from_file();
+                        }
+                        if item(ui, "DXF Drawing...", "", true) {
+                            self.insert_dxf_from_file();
                         }
                     });
                 });
@@ -479,7 +487,30 @@ impl App {
                 });
                 ui.add_enabled_ui(false, |ui| {
                     ui.menu_button("Labeling systems", |_ui| {});
-                    ui.menu_button("PLC Interface", |_ui| {});
+                });
+                ui.menu_button("PLC Interface", |ui| {
+                    if item(ui, "I/O Table...", "", true) {
+                        self.plc_dialog = Some(Default::default());
+                    }
+                });
+                ui.menu_button("Cabling", |ui| {
+                    if item(ui, "Cables...", "", true) {
+                        self.cables_dialog = Some(Default::default());
+                    }
+                    if item(ui, "Connector View...", "", true) {
+                        self.cables_dialog = Some(crate::cables_ui::CablesDialog { tab: 1, ..Default::default() });
+                    }
+                    if item(ui, "Create Cable List", "", true) {
+                        self.insert_report_sheets(ReportKind::Cables);
+                    }
+                });
+                ui.menu_button("Panel", |ui| {
+                    if item(ui, "Panel Layout...", "", true) {
+                        self.panel_dialog = Some(Default::default());
+                    }
+                    if item(ui, "Create Panel Wire List", "", true) {
+                        self.insert_report_sheets(ReportKind::WireList);
+                    }
                 });
                 ui.menu_button("EXCEL Documents", |ui| {
                     if item(ui, "Export All Lists as CSV...", "", true) {

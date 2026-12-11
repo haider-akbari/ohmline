@@ -866,6 +866,8 @@ fn run_checks(p: &Project, d: &mut Derived) {
             }
         }
     }
+    // cables and panel wiring (G41, G42)
+    out.extend(crate::wiring::checks(p, d));
     out.sort_by(|a, b| a.severity.cmp(&b.severity));
     d.checks = out;
 }
@@ -1724,7 +1726,7 @@ mod tests {
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
         let iid = p.alloc();
-        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img });
+        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None });
 
         let d = compute(&p);
         let bom_table = crate::reports::bom(&p);
@@ -1735,7 +1737,7 @@ mod tests {
             &p,
             &d,
             &[s1],
-            crate::render::PdfOptions { color_mode: crate::render::PdfColorMode::Monochrome, pdf_a: true },
+            crate::render::PdfOptions { color_mode: crate::render::PdfColorMode::Monochrome, pdf_a: true, compress: false, ..Default::default() },
         );
         let pdf_str = String::from_utf8_lossy(&pdf_bytes);
         assert!(pdf_str.contains("Einspeisung 400V"));
@@ -1815,6 +1817,47 @@ mod tests {
     }
 
     #[test]
+    fn g13_g17_g18_templates_tree_layout_and_bom_1() {
+        use crate::seed::new_project;
+        let r = new_project(ProjectTemplate::ReferenceA3);
+        assert_eq!(r.sheets.len(), 2);
+        assert_eq!(r.settings.tree_layout, TreeLayout::Structure);
+        let iec = new_project(ProjectTemplate::IecA3);
+        assert_eq!(iec.sheets.len(), 1);
+        assert_eq!((iec.sheets[0].hla.as_str(), iec.sheets[0].loc.as_str()), ("A1", "CAB"));
+        assert_eq!(iec.settings.tree_layout, TreeLayout::Flat);
+        assert_eq!(iec.settings.bom_layout, BomLayout::Template);
+        let u = new_project(ProjectTemplate::UtilitySet);
+        assert_eq!(u.frame.template, FrameTemplate::Utility);
+        assert_eq!(u.frame.paper, Paper::A3);
+        for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
+            assert!(u.sheets.iter().any(|s| s.report == Some(k)), "{k:?}");
+        }
+        assert_eq!(u.sheets[1].report, Some(ReportKind::Contents));
+        // old project files without the new settings read with the defaults
+        let mut v = serde_json::to_value(&r).unwrap();
+        v["settings"].as_object_mut().unwrap().remove("tree_layout");
+        v["settings"].as_object_mut().unwrap().remove("bom_layout");
+        let back: Project = serde_json::from_value(v).unwrap();
+        assert_eq!(back.settings.bom_layout, BomLayout::PerLocation);
+        // BOM_1: group headers per =/+, a 4-symbol contactor counts once
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.settings.bom_layout = BomLayout::Template;
+        let rows = crate::listpages::bom_template_rows(&p);
+        assert!(rows.iter().any(|r| r.len() == 2 && r[0] == "#"));
+        let ctr = rows.iter().find(|r| r.len() == 6 && r[2] == "OL-CT09-24D").expect("contactor row");
+        let n_ctr = p.devices.values().filter(|d| d.component == "CTR-09-24DC").count();
+        assert_eq!(ctr[1], n_ctr.to_string());
+        assert_eq!(crate::listpages::bom_sheet_rows(&p), rows);
+        let d = compute(&p);
+        crate::reports::update_report_sheets(&mut p, &d, ReportKind::Bom);
+        let d = compute(&p);
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
+        assert!(pdf.contains("(Device designation)"), "BOM_1 header on the sheet");
+    }
+
+    #[test]
     fn builtin_components_are_consistent_and_placeable() {
         let lib = crate::seed::library();
         let mut names = std::collections::HashSet::new();
@@ -1835,7 +1878,7 @@ mod tests {
             assert!(p.import_component(&lib, name, 1), "{name}");
             assert!(p.create_device(name, 1).is_some(), "{name}");
         }
-        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![] };
+        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![] };
         assert_eq!(crate::seed::add_missing_components(&mut linked), lib.components.len() - 3);
         assert_eq!(crate::seed::add_missing_components(&mut linked), 0);
     }

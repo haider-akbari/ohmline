@@ -11,6 +11,7 @@ const LIB_KEY = "library";
 const OHMLIB = [{ description: "Ohmline component library", accept: { "application/json": [".ohmlib"] } }];
 const OHM = [{ description: "Ohmline project", accept: { "application/json": [".ohm"] } }];
 const PNG = [{ description: "Image (PNG / JPEG)", accept: { "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"] } }];
+const FRAMES = [{ description: "Ohmline frames or library", accept: { "application/json": [".ohmframes", ".ohmlib", ".json"] } }];
 const DXF = [{ description: "AutoCAD DXF drawing", accept: { "application/dxf": [".dxf"], "text/plain": [".dxf"] } }];
 
 let libHandle = null;
@@ -180,6 +181,15 @@ export async function ohm_pick_png() {
   });
 }
 
+/// {name, text} or null: a frames file (or a whole library) for Import Frames.
+export async function ohm_pick_frames() {
+  return guard(async () => {
+    const [h] = await window.showOpenFilePicker({ id: "frames", types: FRAMES });
+    const f = await h.getFile();
+    return { name: f.name, text: await f.text() };
+  });
+}
+
 /// {name, text} or null.
 export async function ohm_pick_dxf() {
   return guard(async () => {
@@ -218,6 +228,26 @@ export function ohm_download(name, mime, bytes, show) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/// Print a PDF (G47): load it into a hidden frame and open the browser's print dialog.
+export function ohm_print_pdf(bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0";
+  f.src = url;
+  f.onload = () => {
+    setTimeout(() => {
+      try {
+        f.contentWindow.focus();
+        f.contentWindow.print();
+      } catch (e) {
+        window.open(url, "_blank");
+      }
+    }, 300);
+  };
+  document.body.appendChild(f);
+  setTimeout(() => { f.remove(); URL.revokeObjectURL(url); }, 600000);
 }
 
 /// Tab title and the "leave page with unsaved changes?" guard.

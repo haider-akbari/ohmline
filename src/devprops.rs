@@ -92,6 +92,7 @@ impl App {
                 let hlas: BTreeSet<String> = self.project.devices.values().map(|d| d.hla.clone()).chain(self.project.sheets.iter().map(|s| s.hla.clone())).filter(|s| !s.is_empty()).collect();
                 let locs: BTreeSet<String> = self.project.devices.values().map(|d| d.loc.clone()).chain(self.project.sheets.iter().map(|s| s.loc.clone())).filter(|s| !s.is_empty()).collect();
                 let compat = self.compatible_components(&dev);
+                let opt_names: Vec<String> = self.project.options.iter().map(|o| o.name.clone()).collect();
                 let signals: BTreeSet<String> = self
                     .project
                     .devices
@@ -196,6 +197,24 @@ impl App {
                     ui.end_row();
                     ui.label("Function:");
                     changed |= ui.add(egui::TextEdit::singleline(&mut d.function).desired_width(260.0)).changed();
+                    ui.end_row();
+                    // G39: option membership (options are set up in View ▸ Options...)
+                    ui.label("Option:");
+                    let shown = if d.option.is_empty() { "<always fitted>".to_string() } else { d.option.clone() };
+                    ui.add_enabled_ui(!opt_names.is_empty(), |ui| {
+                        egui::ComboBox::from_id_salt("devp_opt").width(232.0).selected_text(shown).show_ui(ui, |ui| {
+                            if ui.selectable_label(d.option.is_empty(), "<always fitted>").clicked() && !d.option.is_empty() {
+                                d.option.clear();
+                                changed = true;
+                            }
+                            for n in &opt_names {
+                                if ui.selectable_label(d.option == *n, n).clicked() && d.option != *n {
+                                    d.option = n.clone();
+                                    changed = true;
+                                }
+                            }
+                        });
+                    });
                     ui.end_row();
                 });
                 ui.add_space(6.0);
@@ -409,6 +428,8 @@ impl App {
                         }
                     });
                 }
+                changed |= self.plc_channels_ui(ui, id);
+                self.cable_pins_ui(ui, id);
             }
             _ => {
                 egui::Grid::new("devp_comp").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {

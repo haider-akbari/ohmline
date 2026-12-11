@@ -210,6 +210,12 @@ pub struct App {
     pub(crate) pending_file: Option<FileAct>,
     /// PDF export options while the dialog is open (G19): `(range, show_after, opts)`.
     pub(crate) pdf_dialog: Option<(u8, bool, render::PdfOptions)>,
+    /// File ▸ New template choice (G13): index into `ProjectTemplate::ALL`.
+    pub(crate) new_dialog: Option<usize>,
+    /// The PDF dialog is in Print mode (G47): OK sends the sheets to the printer.
+    pub(crate) print_mode: bool,
+    /// Tree Control Properties dialog open (G17).
+    pub(crate) tree_props: bool,
     /// a PDF just written, waiting for "Show the exported PDF file?"
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) pdf_written: Option<std::path::PathBuf>,
@@ -273,6 +279,13 @@ pub struct App {
     pub(crate) clip_wires: Vec<ClipWire>,
     /// the wires of the paste in progress (turned with R / X / Y like its symbols, G30)
     pub(crate) paste_wires: Vec<ClipWire>,
+    /// Name of the macro on the cursor (G37); its wires never fall back to the clipboard's.
+    pub(crate) paste_macro: Option<String>,
+    pub(crate) macro_dialog: Option<crate::macros::MacroDialog>,
+    pub(crate) options_dialog: Option<crate::options_ui::OptionsDialog>,
+    pub(crate) plc_dialog: Option<crate::plc_ui::PlcDialog>,
+    pub(crate) cables_dialog: Option<crate::cables_ui::CablesDialog>,
+    pub(crate) panel_dialog: Option<crate::panel_ui::PanelDialog>,
     /// the frame of the last area selection and the symbols it selected (G30)
     pub(crate) sel_frame: Option<([f32; 2], [f32; 2], Vec<Id>)>,
     /// The source wires of the last copy (a cut removes them).
@@ -401,6 +414,8 @@ impl App {
         if added > 0 {
             messages.push(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
         }
+        seed::add_missing_macros(&mut lib);
+        seed::add_missing_frames(&mut lib);
         let added = seed::add_missing_components(&mut lib);
         if added > 0 {
             messages.push(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
@@ -449,6 +464,9 @@ impl App {
             saved_rev: 1,
             pending_file: None,
             pdf_dialog: None,
+            new_dialog: None,
+            print_mode: false,
+            tree_props: false,
             pdf_written: None,
             close_ok: false,
             cur_sheet,
@@ -499,6 +517,12 @@ impl App {
             clipboard: vec![],
             clip_wires: vec![],
             paste_wires: vec![],
+            paste_macro: None,
+            macro_dialog: None,
+            options_dialog: None,
+            plc_dialog: None,
+            cables_dialog: None,
+            panel_dialog: None,
             sel_frame: None,
             clip_wire_ids: vec![],
             label_drag: None,
@@ -652,6 +676,9 @@ impl App {
 
     pub(crate) fn refresh(&mut self) {
         if self.derived.rev != self.project.rev {
+            if self.project.park_inactive_members() > 0 {
+                self.clear_selection();
+            }
             self.derived = engine::compute(&self.project);
             // report sheets follow the data: a page set that no longer matches is redone
             // before anything draws or exports it (G26)
@@ -804,10 +831,13 @@ impl App {
         }
     }
 
+    /// File ▸ New: choose the starting template first (G13).
     pub(crate) fn new_project(&mut self) {
-        let mut p = Project::new("Untitled");
-        p.add_sheet("0", "Cover sheet", DocType::Cover);
-        p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+        self.new_dialog = Some(0);
+    }
+
+    pub(crate) fn new_project_from(&mut self, t: ProjectTemplate) {
+        let p = seed::new_project(t);
         self.project = p;
         self.bump_rev();
         self.saved_rev = self.project.rev;
@@ -816,15 +846,80 @@ impl App {
         self.path = None;
         #[cfg(target_arch = "wasm32")]
         crate::web::project_forget();
-        self.cur_sheet = self.project.sheets[1].id;
+        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or(self.project.sheets[0].id);
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
         self.clear_selection();
-        self.log("I - New project created from the IEC A3 template");
+        self.log(format!("I - New project created from the template: {}", t.label()));
+    }
+
+    /// The File ▸ New template choice (G13).
+    pub(crate) fn new_project_window(&mut self, ctx: &egui::Context) {
+        let Some(mut pick) = self.new_dialog else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("New Project").open(&mut open).show(ctx, |ui| {
+            ui.strong("Template");
+            for (i, t) in ProjectTemplate::ALL.iter().enumerate() {
+                ui.radio_value(&mut pick, i, t.label());
+            }
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Tree layout and BOM layout can be changed later (Tree Control Properties, Project Settings).").small());
+            ui.add_space(8.0);
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
+        match (answer, open) {
+            (Some(0), _) => {
+                self.new_dialog = None;
+                self.new_project_from(ProjectTemplate::ALL[pick]);
+            }
+            (Some(_), _) | (None, false) => self.new_dialog = None,
+            _ => self.new_dialog = Some(pick),
+        }
+    }
+
+    /// File ▸ Print… (G47): range and colour, then the browser / system print dialog.
+    pub(crate) fn print_dialog(&mut self) {
+        let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
+        self.print_mode = true;
+        self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
+    }
+
+    /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
+    /// system's print command for PDF files (G47).
+    pub(crate) fn print_now(&mut self, range: u8, opts: render::PdfOptions) {
+        self.refresh();
+        let which: Vec<Id> = match range {
+            1 if self.cur_sheet != 0 => vec![self.cur_sheet],
+            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
+            _ => self.project.sheets.iter().map(|s| s.id).collect(),
+        };
+        let opts = render::PdfOptions { user_password: String::new(), owner_password: String::new(), pdf_a: false, ..opts };
+        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::print_pdf(&bytes);
+            self.log(format!("I - {} sheet(s) sent to the print dialog", which.len()));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = std::env::temp_dir().join(format!("ohmline-print-{}.pdf", std::process::id()));
+            match std::fs::write(&path, &bytes) {
+                Ok(()) => match print_with_system(&path) {
+                    Ok(()) => self.log(format!("I - {} sheet(s) sent to the default printer", which.len())),
+                    Err(e) => {
+                        self.log(format!("W - Printing failed ({e}); the PDF opens instead, print it from the viewer"));
+                        open_with_system(&path);
+                    }
+                },
+                Err(e) => self.log(format!("E - Could not write the print file: {e}")),
+            }
+        }
     }
 
     /// File ▸ Export ▸ PDF: first the options (G19), then the file.
     pub(crate) fn export_pdf(&mut self) {
+        self.print_mode = false;
         let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
         self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
     }
@@ -911,13 +1006,67 @@ impl App {
         let id = self.project.alloc();
         self.project.images.insert(
             id,
-            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb },
+            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None },
         );
         self.project.touch();
         self.clear_selection();
         self.sel = Some(Sel::Image(id));
         self.props = Some(Props::Image(id));
         self.log(format!("I - Image '{name}' ({pw}×{ph} px) placed on sheet"));
+    }
+
+    /// Insert ▸ Graphic ▸ DXF drawing… (G47): pick an ASCII DXF and place it on the current sheet.
+    pub(crate) fn insert_dxf_from_file(&mut self) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.log("W - Open a sheet first before inserting a DXF drawing");
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::pick_sheet_dxf();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("AutoCAD DXF", &["dxf", "DXF"]).pick_file() else { return };
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("drawing.dxf").to_string();
+            match std::fs::read(&path) {
+                Ok(bytes) => self.place_dxf(&name, &String::from_utf8_lossy(&bytes)),
+                Err(e) => self.log(format!("E - Could not read DXF {}: {e}", path.display())),
+            }
+        }
+    }
+
+    /// Place DXF `text` as one vector item on the current sheet, fitted into the drawing area
+    /// when it is larger (G47). It is moved and resized like an image.
+    pub(crate) fn place_dxf(&mut self, name: &str, text: &str) {
+        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
+            self.log("W - Open a sheet first before inserting a DXF drawing");
+            return;
+        }
+        let dg = match crate::dxf::import_dxf(name, text, 1.0) {
+            Ok(dg) => dg,
+            Err(e) => {
+                self.log(format!("E - Could not import DXF {name}: {e}"));
+                return;
+            }
+        };
+        let sf = self.project.sheet_frame(self.cur_sheet);
+        let (lo, hi) = (sf.area_lo(), sf.frame_hi());
+        let (aw, ah) = ((hi[0] - lo[0] - 20.0).max(20.0), (sf.title_y() - lo[1] - 20.0).max(20.0));
+        let (mut w, mut h) = (dg.w.max(1.0), dg.h.max(1.0));
+        let k = (aw / w).min(ah / h).min(1.0);
+        w *= k;
+        h *= k;
+        let at = self.mouse_mm.unwrap_or([lo[0] + 10.0, lo[1] + 10.0]);
+        let g = self.project.settings.grid_mm;
+        let (x, y) = (snap(at[0], g).clamp(lo[0], (hi[0] - w).max(lo[0])), snap(at[1], g).clamp(lo[1], (sf.title_y() - h).max(lo[1])));
+        let n = (dg.graphics.len(), dg.texts.len());
+        self.checkpoint();
+        let id = self.project.alloc();
+        let empty = EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() };
+        self.project.images.insert(id, SheetImage { id, sheet: self.cur_sheet, x, y, w, h, name: name.to_string(), image: empty, dxf: Some(dg) });
+        self.project.touch();
+        self.clear_selection();
+        self.sel = Some(Sel::Image(id));
+        self.log(format!("I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}", n.0, n.1, if k < 1.0 { format!(", scaled to {:.0} %", k * 100.0) } else { String::new() }));
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
@@ -939,7 +1088,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let Some(path) = rfd::FileDialog::new().add_filter("PDF", &["pdf"]).set_file_name(format!("{}.pdf", self.project.name)).save_file() else { return };
         #[cfg(not(target_arch = "wasm32"))]
-        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
+        let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts.clone());
         #[cfg(not(target_arch = "wasm32"))]
         match write_safely(&path, &bytes) {
             Ok(()) => {
@@ -962,7 +1111,7 @@ impl App {
 
     /// The PDF export options and the "Show the exported PDF file?" question (G19).
     pub(crate) fn pdf_windows(&mut self, ctx: &egui::Context) {
-        if let Some((mut range, mut show, mut opts)) = self.pdf_dialog {
+        if let Some((mut range, mut show, mut opts)) = self.pdf_dialog.clone() {
             let mut open = true;
             let mut answer = None;
             let n_sel = self.sheet_sel.len();
@@ -972,7 +1121,8 @@ impl App {
             }
             let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
-            crate::dialog::Dialog::new("Export PDF").open(&mut open).show(ctx, |ui| {
+            let printing = self.print_mode;
+            crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
                 ui.strong("Range");
                 ui.radio_value(&mut range, 0, format!("All sheets ({total})"));
                 ui.add_enabled_ui(has_cur, |ui| {
@@ -982,7 +1132,7 @@ impl App {
                     ui.radio_value(&mut range, 2, format!("Selected sheets ({n_sel})"));
                 });
                 ui.add_space(6.0);
-                ui.strong("Colour & archival options");
+                ui.strong(if printing { "Colour" } else { "Colour & archival options" });
                 ui.horizontal(|ui| {
                     ui.label("Colour mode:");
                     egui::ComboBox::from_id_salt("pdf_color_mode")
@@ -997,7 +1147,36 @@ impl App {
                             ui.selectable_value(&mut opts.color_mode, render::PdfColorMode::Monochrome, "Black & White (Monochrome)");
                         });
                 });
+                if printing {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(if cfg!(target_arch = "wasm32") { "The browser's print dialog opens (choose the printer and paper there)." } else { "The sheets go to the default printer." }).small());
+                    ui.add_space(8.0);
+                    answer = crate::dialog::buttons(ui, &[("Print", true), ("Cancel", true)]);
+                    return;
+                }
                 ui.checkbox(&mut opts.pdf_a, "PDF/A-1b archival metadata & OutputIntent");
+                ui.checkbox(&mut opts.compress, "Compress pages and images (smaller file)");
+                ui.add_space(6.0);
+                ui.strong("Security");
+                ui.add_enabled_ui(!opts.pdf_a, |ui| {
+                    egui::Grid::new("pdf_sec").num_columns(2).show(ui, |ui| {
+                        ui.label("Password to open:");
+                        ui.add(egui::TextEdit::singleline(&mut opts.user_password).password(true).desired_width(160.0));
+                        ui.end_row();
+                        ui.label("Permissions password:");
+                        ui.add(egui::TextEdit::singleline(&mut opts.owner_password).password(true).desired_width(160.0));
+                        ui.end_row();
+                    });
+                    ui.add_enabled_ui(opts.encrypted(), |ui| {
+                        ui.checkbox(&mut opts.allow_print, "Allow printing");
+                        ui.checkbox(&mut opts.allow_copy, "Allow copying text");
+                    });
+                });
+                if opts.pdf_a {
+                    ui.label(egui::RichText::new("PDF/A files cannot be password-protected.").small());
+                } else if opts.encrypted() {
+                    ui.label(egui::RichText::new("Encrypted with 128-bit RC4 (standard security handler).").small());
+                }
                 ui.add_space(6.0);
                 ui.checkbox(&mut show, "Open the PDF file after exporting");
                 ui.label(egui::RichText::new("The file has a bookmark per sheet; cross-references are clickable links.").small());
@@ -1007,7 +1186,11 @@ impl App {
             match (answer, open) {
                 (Some(0), _) => {
                     self.pdf_dialog = None;
-                    self.export_pdf_now(range, show, opts);
+                    if printing {
+                        self.print_now(range, opts);
+                    } else {
+                        self.export_pdf_now(range, show, opts);
+                    }
                 }
                 (Some(_), _) | (None, false) => self.pdf_dialog = None,
                 _ => self.pdf_dialog = Some((range, show, opts)),
@@ -1794,10 +1977,12 @@ impl App {
             self.pan = rect.size() / 2.0 - vec2(at[0] * self.zoom, at[1] * self.zoom);
         }
         if let Some(hp) = resp.hover_pos() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
+            // G9: plain wheel scrolls arrive as scroll delta; Ctrl+wheel (and pinch) arrive as
+            // egui's zoom gesture instead, so both zoom about the pointer.
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            if scroll != 0.0 || pinch != 1.0 {
                 let before = self.to_mm(rect, hp);
-                self.zoom = (self.zoom * (scroll * 0.0018).exp()).clamp(0.4, 60.0);
+                self.zoom = (self.zoom * (scroll * 0.0018).exp() * pinch).clamp(0.4, 60.0);
                 self.pan = hp - rect.min - vec2(before[0] * self.zoom, before[1] * self.zoom);
             }
         }
@@ -1836,6 +2021,8 @@ impl App {
         let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, sf.size()));
         painter.rect_filled(paper.translate(vec2(3.0, 3.0)), 0.0, Color32::from_rgb(190, 190, 190));
         painter.rect_filled(paper, 0.0, Color32::WHITE);
+        // the paper edge, also where a frame's own border runs on it (A3 / cover)
+        painter.rect_stroke(paper, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 70, 70)), StrokeKind::Inside);
         if self.show_grid && self.zoom > 3.0 {
             let g = self.project.settings.grid_mm;
             let step = if self.zoom * g < 8.0 { g * 4.0 } else { g };
@@ -1994,6 +2181,13 @@ impl Pen for EguiPen {
             self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
         }
     }
+    fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
+        // egui ships no bold face: the text twice, a stroke's width apart
+        let d = (h * 0.06).max(0.7 / self.z.max(1e-3));
+        self.text(p, h, s, align, vertical, c, false);
+        let q = if vertical { [p[0], p[1] - d] } else { [p[0] + d, p[1]] };
+        self.text(q, h, s, align, vertical, c, false);
+    }
     fn screen(&self) -> bool {
         self.open_ends
     }
@@ -2109,6 +2303,8 @@ impl App {
                         if added > 0 {
                             self.log(format!("I - {added} built-in symbol(s) added to the symbol list (saved with the library)"));
                         }
+                        seed::add_missing_macros(&mut l);
+                        seed::add_missing_frames(&mut l);
                         let added = seed::add_missing_components(&mut l);
                         if added > 0 {
                             self.log(format!("I - {added} built-in component(s) added to the database (saved with the library)"));
@@ -2165,6 +2361,8 @@ impl App {
                         }
                     }
                 },
+                Incoming::SheetDxf { name, text } => self.place_dxf(&name, &text),
+                Incoming::Frames { name, text } => self.import_frames_text(&name, &text),
                 Incoming::FrameDxf { name, text } => {
                     if let Err(e) = self.frame_ed.add_dxf_str(&name, &text) {
                         self.frame_ed.status = e.clone();
@@ -2428,6 +2626,30 @@ mod tests {
     }
 
     #[test]
+    fn g47_dxf_drawing_placed_on_a_sheet_moves_like_an_image_and_exports() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.cur_sheet = sheet;
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n500\n21\n0\n0\nCIRCLE\n8\n0\n10\n250\n20\n100\n40\n50\n0\nTEXT\n8\n0\n10\n10\n20\n150\n40\n20\n1\nSIDE_VIEW_DXF\n0\nENDSEC\n0\nEOF\n";
+        let before = app.project.images.len();
+        app.place_dxf("side.dxf", dxf);
+        assert_eq!(app.project.images.len(), before + 1);
+        let im = app.project.images.values().find(|i| i.dxf.is_some()).unwrap().clone();
+        assert!(im.w > 0.0 && im.h > 0.0);
+        // stays within the drawing area (a 500 mm line is scaled down)
+        let sf = app.project.sheet_frame(sheet);
+        assert!(im.x + im.w <= sf.frame_hi()[0] + 0.01);
+        // round-trips through the project file
+        let json = serde_json::to_string(&app.project).unwrap();
+        let back: crate::model::Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.images.get(&im.id).and_then(|i| i.dxf.as_ref()).map(|d| d.graphics.len()), im.dxf.as_ref().map(|d| d.graphics.len()));
+        app.refresh();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
+        assert!(pdf.contains("SIDE_VIEW_DXF"));
+    }
+
+    #[test]
     fn plot_frame_editor_copy_dxf_image_attributes_and_pdf_export() {
         use crate::framedit::{FrameInspectorTab, FrameItemSel, FrameTool};
         use crate::model::{Align, DocType, FrameGraphic, FrameScope, FrameText, LineStyle, Paper};
@@ -2472,6 +2694,7 @@ mod tests {
             vertical: false,
             color: Some([10, 40, 120]),
             scope: FrameScope::SchematicOnly,
+            bold: false,
         });
         app.frame_ed.draft.texts.push(FrameText {
             x: 60.0,
@@ -2482,6 +2705,7 @@ mod tests {
             vertical: false,
             color: None,
             scope: FrameScope::CoverOnly,
+            bold: false,
         });
         app.frame_ed.draft.graphics.push(FrameGraphic::Rect {
             a: [38.0, 12.0],
@@ -2628,6 +2852,355 @@ mod tests {
             std::fs::write(pdir.join("frame_s1.pdf"), &pdf_s1).unwrap();
             std::fs::write(pdir.join("frame_cover.pdf"), &pdf_cover).unwrap();
         }
+    }
+
+    #[test]
+    fn g37_macro_dropped_under_supply_lines_taps_them_and_takes_new_tags() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app
+            .project
+            .add_sheet("M1", "Macro test", crate::model::DocType::Schematic);
+        app.cur_sheet = sheet;
+        for y in [40.0, 48.0, 56.0] {
+            app.project.add_wire_path(sheet, &[[40.0, y], [240.0, y]]);
+        }
+        let devs0 = app.project.devices.len();
+        for (k, x) in [(0, 80.0), (1, 160.0)] {
+            app.start_macro("DOL-Motor_01");
+            let crate::app::Tool::Paste { items } = app.tool.clone() else {
+                panic!("macro not on the cursor")
+            };
+            assert_eq!(items.len(), 3);
+            app.paste_at([x, 64.0], &items);
+            assert_eq!(app.project.devices.len(), devs0 + 3 * (k + 1));
+        }
+        app.refresh();
+        let d = &app.derived;
+        // each supply line is one potential that now reaches a breaker pin of both feeders
+        for y in [40.0, 48.0, 56.0] {
+            let n = app.project.node_at(sheet, [40.0, y]).unwrap();
+            let pot = d.pot_of_node[&n];
+            let pins = d
+                .pins
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| d.pot_of_pin[*i] == pot)
+                .count();
+            assert_eq!(pins, 2, "line at y={y}");
+        }
+        // the two feeders got different designations
+        let names: std::collections::BTreeSet<String> = app
+            .project
+            .devices
+            .values()
+            .filter(|dv| dv.component == "MPCB-6.3A")
+            .map(|dv| app.project.designation(dv))
+            .collect();
+        assert!(names.len() >= 2);
+        // a selection saved as a macro round-trips through the library
+        let gid = app
+            .project
+            .gates
+            .values()
+            .find(|g| g.sheet == Some(sheet))
+            .unwrap()
+            .id;
+        app.sel = Some(crate::app::Sel::Gate(gid));
+        app.extra_sel.clear();
+        let m = app.macro_from_selection("Mine", "").unwrap();
+        assert_eq!(m.items.len(), 1);
+        app.lib.save_macro(m);
+        assert!(app.lib.macro_def("Mine").is_some());
+    }
+
+    #[test]
+    fn g39_option_off_removes_devices_and_their_branch_and_on_restores_them() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app
+            .project
+            .add_sheet("O1", "Option test", crate::model::DocType::Schematic);
+        app.cur_sheet = sheet;
+        for y in [40.0, 48.0, 56.0] {
+            app.project.add_wire_path(sheet, &[[40.0, y], [240.0, y]]);
+        }
+        let mut pump2 = vec![];
+        for x in [80.0, 160.0] {
+            let before: Vec<u64> = app.project.devices.keys().copied().collect();
+            app.start_macro("DOL-Motor_01");
+            let crate::app::Tool::Paste { items } = app.tool.clone() else {
+                panic!()
+            };
+            app.paste_at([x, 64.0], &items);
+            pump2 = app
+                .project
+                .devices
+                .keys()
+                .copied()
+                .filter(|k| !before.contains(k))
+                .collect();
+        }
+        app.project.options.push(crate::model::ProjectOption {
+            name: "Additional pump 1".into(),
+            active: true,
+            ..Default::default()
+        });
+        for d in &pump2 {
+            app.project.devices.get_mut(d).unwrap().option = "Additional pump 1".into();
+        }
+        app.refresh();
+        let full = app.project.clone();
+        let line_pins = |app: &super::App| -> Vec<usize> {
+            let d = &app.derived;
+            [40.0, 48.0, 56.0]
+                .iter()
+                .map(|y| {
+                    let n = app.project.node_at(sheet, [40.0, *y]).unwrap();
+                    d.pot_of_pin
+                        .iter()
+                        .filter(|p| **p == d.pot_of_node[&n])
+                        .count()
+                })
+                .collect()
+        };
+        assert_eq!(line_pins(&app), vec![2, 2, 2]);
+        app.toggle_option("Additional pump 1", false);
+        app.refresh();
+        assert!(pump2.iter().all(|d| !app.project.devices.contains_key(d)));
+        assert_eq!(
+            full.wires.len() - app.project.wires.len(),
+            9,
+            "3 legs + 6 links of the feeder"
+        );
+        assert_eq!(line_pins(&app), vec![1, 1, 1]);
+        // the supply lines still run end to end
+        for y in [40.0, 48.0, 56.0] {
+            let (a, b) = (
+                app.project.node_at(sheet, [40.0, y]).unwrap(),
+                app.project.node_at(sheet, [240.0, y]).unwrap(),
+            );
+            assert_eq!(app.derived.pot_of_node[&a], app.derived.pot_of_node[&b]);
+        }
+        // the BOM no longer lists the second motor
+        let mot = |p: &crate::model::Project| {
+            crate::reports::bom(p)
+                .rows
+                .iter()
+                .filter(|r| r.iter().any(|c| c == "OL-M15-4P"))
+                .map(|r| r.join("|"))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(mot(&full), mot(&app.project));
+        // survives save/load while off
+        let back: crate::model::Project =
+            serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.options[0].parked.devices.len(), 3);
+        app.toggle_option("Additional pump 1", true);
+        app.refresh();
+        assert_eq!(app.project.devices, full.devices);
+        assert_eq!(app.project.gates, full.gates);
+        assert_eq!(app.project.wires.len(), full.wires.len());
+        assert_eq!(line_pins(&app), vec![2, 2, 2]);
+    }
+
+    #[test]
+    fn g38_plc_channel_address_and_comment_are_one_record_for_table_and_drawing() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app
+            .project
+            .add_sheet("P1", "PLC", crate::model::DocType::Schematic);
+        let lib = app.lib.clone();
+        app.project.import_component(&lib, "PLC-16DI-16DO-24DC", 1);
+        let d = app.project.create_device("PLC-16DI-16DO-24DC", 1).unwrap();
+        for (k, g) in app
+            .project
+            .gates
+            .values_mut()
+            .filter(|g| g.device == d)
+            .enumerate()
+        {
+            g.sheet = Some(sheet);
+            g.x = 60.0 + 40.0 * (k % 4) as f32;
+            g.y = if k < 4 { 60.0 } else { 120.0 };
+        }
+        let rows = app.project.plc_rows();
+        assert_eq!(rows.len(), 32);
+        assert_eq!((rows[0].kind, rows[0].address.as_str()), ("DI", "%I0.0"));
+        let q5 = rows.iter().find(|r| r.pin == "Q0.5").unwrap().clone();
+        assert_eq!((q5.kind, q5.address.as_str()), ("DO", "%Q0.5"));
+        app.project
+            .set_plc_channel(d, q5.pin_no, "%Q0.5", "Pump 3 on");
+        let q6 = rows.iter().find(|r| r.pin == "Q0.6").unwrap().clone();
+        app.project
+            .set_plc_channel(d, q6.pin_no, "%Q4.6", "Pump 3 fault lamp");
+        // the default address is not stored; a changed one is
+        assert_eq!(app.project.devices[&d].channels[&q5.pin_no].address, "");
+        assert_eq!(
+            app.project.plc_address(&app.project.devices[&d], q6.pin_no),
+            "%Q4.6"
+        );
+        let rows = app.project.plc_rows();
+        assert_eq!(
+            rows.iter().find(|r| r.pin == "Q0.5").unwrap().comment,
+            "Pump 3 on"
+        );
+        let back: crate::model::Project =
+            serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.plc_rows(), rows);
+        app.refresh();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(
+            &app.project,
+            &app.derived,
+            &[sheet],
+        ))
+        .to_string();
+        assert!(pdf.contains("%Q0.5  Pump 3 on"));
+        assert!(pdf.contains("%Q4.6  Pump 3 fault lamp"));
+        assert!(pdf.contains("%I0.0"));
+        if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join("plc.pdf"),
+                crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet]),
+            );
+        }
+    }
+    #[test]
+    fn company_frame_with_own_border_and_zones_imports_and_resolves_zones() {
+        use crate::model::{FrameDef, Paper};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let f = FrameDef { name: "Company A3".into(), paper: Paper::A3, columns: 10, rows: 6, title_h: 0.0, strip_w: 0.0, cells: vec![], border: Some([5.0, 5.0, 415.0, 281.0]), zone_x: (0..=10).map(|i| 42.0 * i as f32).collect(), zone_y: (0..=6).map(|i| 5.0 + 46.0 * i as f32).collect(), ..FrameDef::default() };
+        assert_eq!(f.frame_lo(), [5.0, 5.0]);
+        assert_eq!(f.frame_hi(), [415.0, 281.0]);
+        assert_eq!((f.column_of(41.0), f.column_of(43.0)), (1, 2));
+        assert_eq!(f.col_bounds().len(), 11);
+        // a list of frames, a single frame and a library all import
+        let text = serde_json::to_string(&vec![f.clone()]).unwrap();
+        app.import_frames_text("company.ohmframes", &text);
+        assert_eq!(app.lib.frame("Company A3"), Some(&f));
+        assert_eq!(crate::framedit::frames_from_text(&serde_json::to_string(&f).unwrap()).unwrap().len(), 1);
+        assert!(crate::framedit::frames_from_text("{}").is_err());
+        // a project on it still exports
+        app.project.library.frames.push(f.clone());
+        app.project.frame = f;
+        app.project.touch();
+        app.refresh();
+        let s = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        assert!(!crate::render::export_pdf_sheets(&app.project, &app.derived, &[s]).is_empty());
+    }
+    #[test]
+    fn g41_g42_cable_and_panel_dialogs_edit_the_project() {
+        use crate::model::{PinRef, ReportKind};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let run = |ctx: &eframe::egui::Context, app: &mut super::App| {
+            let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+                let c = ui.ctx().clone();
+                app.cables_window(&c);
+                app.panel_window(&c);
+                app.panel_tree(ui, true);
+                app.panel_tree(ui, false);
+            });
+            out.textures_delta.clear();
+        };
+        // cables: a new cable, two cores landed on device pins
+        let pins = crate::cables_ui::pin_choices(&app.project);
+        assert!(pins.len() > 4);
+        let id = crate::wiring::add_cable(&mut app.project, "4G1.5", "", "");
+        {
+            let c = app.project.cables.get_mut(&id).unwrap();
+            c.cores[0].from = Some(pins[0].0);
+            c.cores[0].to = Some(pins[1].0);
+        }
+        app.cables_dialog = Some(crate::cables_ui::CablesDialog { sel: Some(id), ..Default::default() });
+        run(&ctx, &mut app);
+        app.cables_dialog = Some(crate::cables_ui::CablesDialog { tab: 1, device: Some(pins[0].0.device), ..Default::default() });
+        run(&ctx, &mut app);
+        assert!(app.cables_dialog.is_some());
+        assert_eq!(crate::wiring::cores_at(&app.project, pins[0].0), vec![(id, 0)]);
+        assert!(crate::wiring::cable_table(&app.project).rows.iter().any(|r| r[5] == pins[0].1 && r[6] == pins[1].1));
+        let _ = PinRef { device: 0, pin: 0 };
+        // panel: rail devices of +CAB on a plate, auto-placed, routed
+        let rail_devs: Vec<u64> = app.project.devices.values().filter(|d| crate::wiring::mounting(&app.project, d) == "TS35").map(|d| d.id).collect();
+        for d in &rail_devs {
+            app.project.devices.get_mut(d).unwrap().loc = "CAB".into();
+        }
+        let k = crate::wiring::new_plate(&mut app.project, "CAB");
+        let (n, _) = crate::wiring::auto_place(&mut app.project, k);
+        assert!(n >= 2);
+        app.refresh();
+        app.panel_dialog = Some(crate::panel_ui::PanelDialog { plate: k, ..Default::default() });
+        run(&ctx, &mut app);
+        app.panel_dialog = Some(crate::panel_ui::PanelDialog { plate: k, tab: 1, ..Default::default() });
+        run(&ctx, &mut app);
+        assert!(app.panel_dialog.is_some());
+        assert!(crate::panel_ui::unplaced(&app.project, &app.project.plates[k]).iter().all(|d| crate::wiring::mounting(&app.project, &app.project.devices[d]) != "TS35"));
+        // both lists can go on sheets
+        app.insert_report_sheets(ReportKind::Cables);
+        app.insert_report_sheets(ReportKind::WireList);
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.cables, app.project.cables);
+        assert_eq!(back.plates, app.project.plates);
+    }
+    #[test]
+    fn daci_frames_are_built_in_with_bold_cover_texts_and_page_edge() {
+        use crate::model::{DocType, FrameGraphic, FrameScope, Paper};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let a3 = app.lib.frames.iter().find(|f| f.name == "DACI A3").cloned().expect("DACI A3 built in");
+        let a1 = app.lib.frames.iter().find(|f| f.name == "DACI A1").cloned().expect("DACI A1 built in");
+        app.project.library.frames.push(a1);
+        // a library linked before the frames existed gets them on load
+        let mut old = crate::seed::library();
+        old.frames.retain(|f| !f.name.starts_with("DACI"));
+        assert_eq!(crate::seed::add_missing_frames(&mut old), 2);
+        let bold: Vec<&str> = a3.texts.iter().filter(|t| t.bold).map(|t| t.text.as_str()).collect();
+        for t in ["{project}", "{attr:Drawing set}", "{revision}", "PROJECT", "REVISION HISTORY", "GENERAL NOTES"] {
+            assert!(bold.contains(&t), "{t} should be bold");
+        }
+        assert!(!a3.texts.iter().any(|t| t.bold && t.text == "DRAWING NO."));
+        // the page edge on the frame and on the cover
+        for scope in [FrameScope::SchematicOnly, FrameScope::CoverOnly] {
+            assert!(a3.graphics.iter().any(|g| matches!(g, FrameGraphic::Rect { a, b, scope: sc, .. } if *sc == scope && a[0] < 0.5 && a[1] < 0.5 && b[0] > 419.5 && b[1] > 296.5)));
+        }
+        app.project.frame = a3;
+        let s1 = app.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).unwrap().id;
+        let s2 = app.project.add_sheet("A1", "Key line diagram", DocType::Schematic);
+        if let Some(sh) = app.project.sheets.iter_mut().find(|s| s.id == s2) {
+            sh.frame_name = Some("DACI A1".into());
+            sh.paper = Some(Paper::A1);
+        }
+        let cover = app.project.sheets.iter().find(|s| s.doc_type == DocType::Cover).map(|s| s.id);
+        app.refresh();
+        let which: Vec<u64> = cover.into_iter().chain([s1, s2]).collect();
+        let pdf = crate::render::export_pdf_sheets(&app.project, &app.derived, &which);
+        assert!(cover.is_some());
+        let mut opts = crate::render::PdfOptions::default();
+        opts.compress = false;
+        let plain = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &which, opts)).to_string();
+        assert!(plain.contains("2 Tr"), "bold cover texts");
+        if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
+            let _ = std::fs::write(std::path::Path::new(&dir).join("daci.pdf"), &pdf);
+        }
+    }
+}
+
+/// Send a PDF to the default printer: Windows shell "Print" verb, `lp` on macOS / Linux.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn print_with_system(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let r = {
+        let quoted = path.display().to_string().replace('\'', "''");
+        std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &format!("Start-Process -FilePath '{quoted}' -Verb Print")]).status()
+    };
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("lp").arg(path).status();
+    match r {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("print command exited with {s}")),
+        Err(e) => Err(e.to_string()),
     }
 }
 

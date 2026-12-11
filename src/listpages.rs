@@ -24,6 +24,9 @@ pub fn bom_rows_per_page(p: &Project) -> usize {
 /// Bill of material rows: one row per article and location,
 /// "(quantity) -A,-B", location, article number, manufacturer, description, HLA.
 pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
+    if p.settings.bom_layout == BomLayout::Template {
+        return bom_template_rows(p);
+    }
     let mut groups: BTreeMap<(String, String, String, u32), Vec<&Device>> = BTreeMap::new();
     for d in p.devices.values() {
         if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
@@ -52,6 +55,62 @@ pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
     }
     rows.sort_by(|a, b| (a.0.clone(), a.1.clone()).cmp(&(b.0.clone(), b.1.clone())));
     rows.into_iter().map(|r| r.2).collect()
+}
+
+/// G18 template "BOM_1": per =HLA +Location a two-cell header row `["#", "=A1 +CAB"]`, then
+/// rows Pos, No., Article Number, Description, Manufacturer, Device designation (a device with
+/// several symbols counts once).
+pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
+    let mut groups: BTreeMap<((String, u64, String), (String, u64, String)), (String, String, BTreeMap<(String, u32), Vec<&Device>>)> = BTreeMap::new();
+    for d in p.devices.values() {
+        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
+            groups
+                .entry((natural_key(&d.hla), natural_key(&d.loc)))
+                .or_insert_with(|| (d.hla.clone(), d.loc.clone(), BTreeMap::new()))
+                .2
+                .entry((d.component.clone(), d.comp_version))
+                .or_default()
+                .push(d);
+        }
+    }
+    let mut rows = vec![];
+    let mut pos = 0;
+    for (_, (hla, loc, arts)) in groups {
+        let mut head = String::new();
+        if !hla.is_empty() {
+            head += &format!("{}{}", p.settings.sep_hla, hla);
+        }
+        if !loc.is_empty() {
+            if !head.is_empty() {
+                head.push(' ');
+            }
+            head += &format!("{}{}", p.settings.sep_loc, loc);
+        }
+        rows.push(vec!["#".into(), if head.is_empty() { "(no assignment / location)".into() } else { head }]);
+        let mut list: Vec<(String, Vec<String>, &ComponentDef)> = vec![];
+        for ((name, ver), devs) in arts {
+            let Some(c) = p.library.component(&name, ver) else { continue };
+            let mut names: Vec<String> = devs
+                .iter()
+                .map(|d| {
+                    if c.kind == CompKind::Terminal {
+                        format!("{}{}:{}", p.settings.sep_dev, d.name, d.pin_names.values().next().cloned().unwrap_or_default())
+                    } else {
+                        format!("{}{}", p.settings.sep_dev, d.name)
+                    }
+                })
+                .collect();
+            names.sort_by_key(|n| natural_key(n));
+            let first = names.first().cloned().unwrap_or_default();
+            list.push((first, names, c));
+        }
+        list.sort_by_key(|l| natural_key(&l.0));
+        for (_, names, c) in list {
+            pos += 1;
+            rows.push(vec![pos.to_string(), names.len().to_string(), c.part_number.clone(), p.tr(&c.description), c.supplier.clone(), names.join(", ")]);
+        }
+    }
+    rows
 }
 
 /// One terminal column of a terminal list page.

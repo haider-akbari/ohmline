@@ -250,6 +250,7 @@ pub fn symbols() -> Vec<SymbolDef> {
     ));
     extra_symbols(&mut v);
     legend_symbols(&mut v);
+    mv_panel_symbols(&mut v);
     v
 }
 
@@ -1096,6 +1097,98 @@ fn legend_symbols(v: &mut Vec<SymbolDef>) {
     );
 }
 
+/// Symbols from the MV outgoing-transformer panel drawing set (CT/VT circuits, MiCOM relay,
+/// VCB master symbol, iC60 MCBs …). Original drawings in IEC 60617 style.
+fn mv_panel_symbols(v: &mut Vec<SymbolDef>) {
+    let prot = "Protection";
+    let src = "Sources & meters";
+    let sw = "Switches & contacts";
+    let cross = |x: f32| vec![l(x - 0.8, 3.2, x + 0.8, 4.8), l(x - 0.8, 4.8, x + 0.8, 3.2)];
+    let mcb_tm = |n: usize| {
+        let mut g = vec![];
+        for i in 0..n {
+            let x = 8.0 * i as f32;
+            g.extend(no_contact(x));
+            g.extend(cross(x));
+            g.push(poly(&[[x - 1.3, 9.0], [x - 3.3, 9.0], [x - 3.3, 11.0], [x - 1.3, 11.0]], false, false));
+        }
+        if n > 1 {
+            g.push(dash(-1.3, 6.0, 8.0 * (n - 1) as f32 - 1.3, 6.0));
+        }
+        g
+    };
+    let pts = |n: usize| (0..n).flat_map(|i| [[8.0 * i as f32, 0.0], [8.0 * i as f32, 12.0]]).collect::<Vec<_>>();
+    simple(v, "MCB_1P_TM", prot, "MCB 1-pole, thermal-magnetic release", mcb_tm(1), &pts(1), [-4.0, 5.0]);
+    simple(v, "MCB_3P_TM", prot, "MCB 3-pole, thermal-magnetic release", mcb_tm(3), &pts(3), [-4.0, 5.0]);
+
+    // CT secondary winding (one core): three half-loops between S1 and S2
+    let mut ctw = vec![l(0.0, 0.0, 0.0, 3.0), l(0.0, 9.0, 0.0, 12.0)];
+    for i in 0..3 {
+        ctw.push(arc(0.0, 4.0 + 2.0 * i as f32, 1.0, 90.0, 270.0));
+    }
+    two(v, "CT_WINDING", "Transformers", "CT secondary winding (one core, S1-S2)", ctw, 12.0, -3.0);
+    // current or voltage measuring element of a meter / relay (between two terminals)
+    two(v, "MEASURING_ELEMENT", src, "Measuring element (current / voltage input of a meter or relay)", vec![l(0.0, 0.0, 0.0, 3.5), circ(0.0, 0.0, 0.5), rect(-1.5, 3.5, 1.5, 8.5), l(0.0, 8.5, 0.0, 12.0), circ(0.0, 12.0, 0.5)], 12.0, -3.0);
+    two(
+        v,
+        "PROTECTION_RELAY_2P",
+        prot,
+        "Protection relay, multifunction (aux supply)",
+        vec![poly(&[[-4.0, 4.0], [4.0, 4.0], [7.0, 8.0], [4.0, 12.0], [-4.0, 12.0]], true, false), lbl(0.0, 8.0, 3.0, "F"), l(0.0, 0.0, 0.0, 4.0), l(0.0, 12.0, 0.0, 16.0)],
+        16.0,
+        -5.0,
+    );
+    simple(
+        v,
+        "AMMETER_SELECTOR",
+        sw,
+        "Ammeter selector switch (L1-L2-L3-0)",
+        vec![rect(-4.0, 4.0, 20.0, 16.0), circ(8.0, 10.0, 3.0), l(8.0, 10.0, 10.2, 7.8), lbl(8.0, 14.2, 1.8, "A-sel"), l(0.0, 0.0, 0.0, 4.0), l(8.0, 0.0, 8.0, 4.0), l(16.0, 0.0, 16.0, 4.0), l(0.0, 16.0, 0.0, 20.0), l(8.0, 16.0, 8.0, 20.0), l(16.0, 16.0, 16.0, 20.0)],
+        &[[0.0, 0.0], [8.0, 0.0], [16.0, 0.0], [0.0, 20.0], [8.0, 20.0], [16.0, 20.0]],
+        [-5.0, 9.0],
+    );
+    let mut tnc = nc_contact(0.0);
+    tnc.extend([dash(1.0, 6.0, -5.0, 6.0), rect(-9.0, 4.0, -5.0, 8.0), lbl(-7.0, 6.0, 2.2, "θ")]);
+    two(v, "THERMOSTAT_NC", "Sensors", "Temperature switch NC (thermostat)", tnc, 12.0, -10.0);
+    simple(
+        v,
+        "BUCHHOLZ_RELAY",
+        prot,
+        "Buchholz relay (alarm + trip contacts)",
+        {
+            let mut g = vec![dash(-4.0, 4.0, 20.0, 4.0), dash(20.0, 4.0, 20.0, 16.0), dash(20.0, 16.0, -4.0, 16.0), dash(-4.0, 16.0, -4.0, 4.0), lbl(8.0, 10.0, 2.0, "BUCHHOLZ")];
+            for x in [0.0, 16.0] {
+                g.extend([l(x, 0.0, x, 5.0), l(x, 16.0, x, 20.0), l(x, 15.0, x - 2.2, 6.0), l(x, 15.0, x, 16.0)]);
+            }
+            g
+        },
+        &[[0.0, 0.0], [0.0, 20.0], [16.0, 0.0], [16.0, 20.0]],
+        [-5.0, 9.0],
+    );
+    simple(
+        v,
+        "CONVERTER_AC_DC",
+        src,
+        "Converter / power supply AC to DC",
+        vec![rect(-4.0, 4.0, 12.0, 20.0), l(-4.0, 20.0, 12.0, 4.0), lbl(0.0, 8.0, 2.6, "~"), lbl(8.0, 16.0, 2.6, "="), l(0.0, 0.0, 0.0, 4.0), l(8.0, 0.0, 8.0, 4.0), l(0.0, 20.0, 0.0, 24.0), l(8.0, 20.0, 8.0, 24.0)],
+        &[[0.0, 0.0], [8.0, 0.0], [0.0, 24.0], [8.0, 24.0]],
+        [-5.0, 11.0],
+    );
+    two(v, "PLUG_IN", "Connectors", "Plug-in contact (male-female)", vec![l(0.0, 0.0, 0.0, 4.0), Graphic::Rect { a: [-0.8, 4.0], b: [0.8, 8.0], fill: true }, l(0.0, 8.0, 0.0, 12.0)], 12.0, -2.5);
+    two(
+        v,
+        "FUSE_STI",
+        prot,
+        "Control fuse (STI, fuse carrier)",
+        vec![l(0.0, 0.0, 0.0, 3.0), l(0.0, 9.0, 0.0, 12.0), poly(&[[-1.0, 3.0], [1.4, 3.4], [1.0, 9.0], [-1.4, 8.6]], true, false), l(0.0, 3.2, 0.0, 8.8)],
+        12.0,
+        -3.0,
+    );
+    let mut skl = no_contact(0.0);
+    skl.extend([dash(-1.3, 6.0, -6.0, 6.0), l(-7.0, 4.0, -6.0, 4.0), l(-6.0, 4.0, -6.0, 8.0), l(-6.0, 8.0, -5.0, 8.0), circ(-9.0, 6.0, 1.2), l(-10.2, 6.0, -11.8, 6.0), l(-11.2, 6.0, -11.2, 7.0)]);
+    two(v, "SELECTOR_KEY", sw, "Selector switch with key lock", skl, 12.0, -12.5);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn comp(
     name: &str,
@@ -1319,6 +1412,8 @@ pub fn components() -> Vec<ComponentDef> {
         comp("SIG-IN", SignalRef, "", "", "Signal reference, incoming", &["Signal references"], "", 0.0, &[], &["1"], vec![gate(1, "SIGREF_IN", &[(1, 1)], &[])]),
     ];
     bom_components(&mut v);
+    mv_bom_components(&mut v);
+    plc_components(&mut v);
     v
 }
 
@@ -1492,7 +1587,7 @@ fn bom_components(v: &mut Vec<ComponentDef>) {
     ));
 
     // ── pilot devices ──
-    for (part, colour, no) in [("XB5AA21", "black", false), ("XB5AA31", "green", true), ("XB5AA41", "red", true), ("XB5AA51", "yellow", true)] {
+    for (part, colour, no) in [("XB5AA21", "black", true), ("XB5AA31", "green", true), ("XB5AA41", "red", true), ("XB5AA51", "yellow", true)] {
         let (sym, pins, kind) = if no { ("PB_NO", ["13", "14"], "1 NO") } else { ("PB_NC", ["11", "12"], "1 NC") };
         v.push(comp(part, Device, part, se, &format!("Push button Ø22, {colour}, {kind}"), &pb, "S", 0.0, &[("Colour", colour), ("Contacts", kind)], &pins, vec![gate(1, sym, &[(1, 1), (2, 2)], &[])]));
     }
@@ -1567,6 +1662,249 @@ fn bom_components(v: &mut Vec<ComponentDef>) {
     }
 }
 
+/// Parts from the bill of materials of an MV outgoing-transformer panel (VCB and its
+/// accessories, MiCOM P111, CTs, PM5310, iC60N MCBs, pilot devices, enclosure parts).
+/// Contact roles of the VCB auxiliary switches follow the drawing; check them against the
+/// breaker documentation before use. Prices are not known and left at 0.
+/// G38: a generic compact PLC with 16 digital inputs and 16 digital outputs; pin names are the
+/// channel addresses (I0.0 … I1.7, Q0.0 … Q1.7), drawn as four-channel cards.
+fn plc_components(v: &mut Vec<ComponentDef>) {
+    let mut names: Vec<String> = vec![];
+    for io in ["I", "Q"] {
+        for byte in 0..2 {
+            for bit in 0..8 {
+                names.push(format!("{io}{byte}.{bit}"));
+            }
+        }
+    }
+    let pins: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    let gates = (0..8u32)
+        .map(|k| {
+            let sym = if k < 4 { "PLC_DI4" } else { "PLC_DO4" };
+            let map: Vec<(u32, u32)> = (0..4).map(|i| (i + 1, k * 4 + i + 1)).collect();
+            gate(k + 1, sym, &map, &[])
+        })
+        .collect();
+    v.push(comp(
+        "PLC-16DI-16DO-24DC",
+        CompKind::Device,
+        "OL-PLC-1616",
+        "Generic Automation",
+        "Compact PLC, 16 digital inputs 24 V DC, 16 digital outputs 24 V DC 0.5 A",
+        &["PLC", "Compact PLC"],
+        "A",
+        320.0,
+        &[("Supply voltage", "24 V DC"), ("Inputs", "16 DI"), ("Outputs", "16 DO")],
+        &pins,
+        gates,
+    ));
+}
+
+fn mv_bom_components(v: &mut Vec<ComponentDef>) {
+    use CompKind::*;
+    let se = "Schneider Electric";
+    let no = |g: u32, a: u32| gate(g, "CONTACT_NO", &[(1, a), (2, a + 1)], &[]);
+    let nc = |g: u32, a: u32| gate(g, "CONTACT_NC", &[(1, a), (2, a + 1)], &[]);
+    let co = |g: u32, a: u32| gate(g, "CONTACT_CO", &[(1, a), (2, a + 1), (3, a + 2)], &[]);
+    let vcb = ["Circuit-breakers", "MV vacuum breakers"];
+    let vcba = ["Circuit-breakers", "MV breaker accessories"];
+
+    // ── MV vacuum circuit-breaker and accessories ──
+    v.push(comp(
+        "HVX 12-25-08-E-210",
+        Device,
+        "HVX 12-25-08-E-210",
+        se,
+        "Vacuum circuit-breaker HVX12, 3P, 12 kV, 630 A, 25 kA 3 s, BIL 75 kV, PCS 185 mm, withdrawable",
+        &vcb,
+        "Q",
+        0.0,
+        &[("Rated voltage", "12 kV"), ("Rated current", "630 A"), ("Short-time current", "25 kA 3 s"), ("BIL", "75 kV")],
+        &["1", "2", "3", "4", "5", "6"],
+        vec![gate(1, "BREAKER_3P_WD", &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)], &[])],
+    ));
+    v.push(comp("HV-ES-12KV", Device, "", se, "Earthing switch 12 kV", &vcb, "Q", 0.0, &[("Rated voltage", "12 kV")], &["1"], vec![gate(1, "HV_EARTH_SWITCH", &[(1, 1)], &[])]));
+    v.push(comp("HVX-MX-220VAC", Device, "", se, "HVX shunt trip coil (F11), 220 V AC", &vcba, "Q", 0.0, &[("Voltage", "220 V AC")], &["C1", "C2"], vec![gate(1, "RELEASE_MX", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp("HVX-XF-220VAC", Device, "", se, "HVX closing coil (F2), 220 V AC", &vcba, "Q", 0.0, &[("Voltage", "220 V AC")], &["C1", "C2"], vec![gate(1, "RELEASE_XF", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp("HVX-M1-230VAC", Device, "", se, "HVX motor drive (M1, spring charging), 230 V AC", &vcba, "Q", 0.0, &[("Voltage", "230 V AC")], &["U1", "U2"], vec![gate(1, "SPRING_MOTOR", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp("HVX-Y1-220VAC", Device, "", se, "HVX blocking coil (Y1), 220 V AC", &vcba, "Q", 0.0, &[("Voltage", "220 V AC")], &["E1", "E2"], vec![gate(1, "COIL", &[(1, 1), (2, 2)], &[])]));
+    // 8-pole auxiliary switches: (pin a, pin b, is NO)
+    for (name, desc, cts) in [
+        (
+            "HVX-S11",
+            "HVX auxiliary switch S11, 8-pole (1 wiping / 3 NC / 4 NO)",
+            [("1", "2", false), ("3", "4", false), ("9", "10", false), ("5", "6", true), ("7", "8", true), ("11", "12", true), ("13", "14", true), ("15", "16", true)],
+        ),
+        (
+            "HVX-S12",
+            "HVX auxiliary switch S12, 8-pole (4 NC / 4 NO)",
+            [("1", "2", false), ("3", "4", false), ("9", "10", false), ("11", "12", false), ("5", "6", true), ("7", "8", true), ("13", "14", true), ("15", "16", true)],
+        ),
+    ] {
+        let pins: Vec<&str> = cts.iter().flat_map(|c| [c.0, c.1]).collect();
+        let gates = cts.iter().enumerate().map(|(i, c)| if c.2 { no(i as u32 + 1, 2 * i as u32 + 1) } else { nc(i as u32 + 1, 2 * i as u32 + 1) }).collect();
+        v.push(comp(name, Device, "", se, desc, &vcba, "Q", 0.0, &[("Wiping contact", if name == "HVX-S11" { "15-16" } else { "none" })], &pins, gates));
+    }
+    v.push(comp(
+        "HVX-S2",
+        Device,
+        "",
+        se,
+        "HVX push switch actuated by the energy-storing device (spring charged)",
+        &vcba,
+        "Q",
+        0.0,
+        &[],
+        &["1", "2", "3", "4", "5", "6", "11", "12", "13", "14"],
+        vec![nc(1, 1), no(2, 3), no(3, 5), nc(4, 7), no(5, 9)],
+    ));
+    v.push(comp("HVX-S41-S42", Device, "", se, "HVX push switches actuated by ON/OFF push button (make / break) + spring-charged limit switch", &vcba, "Q", 0.0, &[], &["1", "2", "3", "4"], vec![nc(1, 1), no(2, 3)]));
+    v.push(comp("HVX_POSITIONINDICATOR_SERVICE", Device, "HVX_POSITIONINDICATOR_SERVICE", se, "Limit switch VCB service position (S50S)", &vcba, "S", 0.0, &[], &["13", "14"], vec![gate(1, "LIMIT_SWITCH_NO", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp("HVX_POSITIONINDICATOR_TEST", Device, "HVX_POSITIONINDICATOR_TEST", se, "Limit switch VCB test position (S50T)", &vcba, "S", 0.0, &[], &["21", "22"], vec![gate(1, "LIMIT_SWITCH_NC", &[(1, 1), (2, 2)], &[])]));
+
+    // ── CT, protection relay, meters ──
+    v.push(comp(
+        "CFEDCMBBHCX",
+        Device,
+        "CFEDCMBBHCX",
+        "Fico",
+        "Current transformer 100/5/5 A, 12/28/75 kV, 25 kA 1 s, 10 VA cl. 0.5 (M) + 15 VA 5P20 (P)",
+        &["Instrument transformers", "Current transformers"],
+        "T",
+        0.0,
+        &[("Ratio", "100/5/5 A"), ("Core 1", "15 VA 5P20 protection"), ("Core 2", "10 VA cl. 0.5 metering")],
+        &["1S1", "1S2", "2S1", "2S2"],
+        vec![gate(1, "CT_WINDING", &[(1, 1), (2, 2)], &[]), gate(2, "CT_WINDING", &[(1, 3), (2, 4)], &[])],
+    ));
+    v.push(comp(
+        "P111A1N3N92N1NN11N",
+        Device,
+        "P111A1N3N92N1NN11N",
+        se,
+        "MiCOM P111 overcurrent / earth-fault relay, 4 BI, 8 BO, USB, RS485, aux 90-250 V DC / 90-240 V AC, flush",
+        &["Protection relays"],
+        "F",
+        0.0,
+        &[("Aux supply", "90-250 V DC / 90-240 V AC"), ("Earth current", "0.5-12 Ion")],
+        &["A1", "A2", "C5", "C6", "C7", "C8", "C9", "C10", "C11", "C12", "A11", "A9", "A10", "A8", "A6", "A7", "A12", "A13", "C1", "C2", "C3", "C4", "B1", "B2", "B3", "B4"],
+        vec![
+            gate(1, "PROTECTION_RELAY_2P", &[(1, 1), (2, 2)], &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]),
+            gate(2, "MEASURING_ELEMENT", &[(1, 3), (2, 4)], &[]),
+            gate(3, "MEASURING_ELEMENT", &[(1, 5), (2, 6)], &[]),
+            gate(4, "MEASURING_ELEMENT", &[(1, 7), (2, 8)], &[]),
+            gate(5, "MEASURING_ELEMENT", &[(1, 9), (2, 10)], &[]),
+            co(6, 11),
+            co(7, 14),
+            no(8, 17),
+            no(9, 19),
+            no(10, 21),
+            no(11, 23),
+            no(12, 25),
+        ],
+    ));
+    v.push(comp(
+        "METSEPM5310",
+        Device,
+        "METSEPM5310",
+        se,
+        "PM5310 power meter, 3-phase 4-wire, aux supply 230 V AC",
+        &["Meters", "Power meters"],
+        "P",
+        0.0,
+        &[("Aux supply", "230 V AC")],
+        &["V1", "V2", "V3", "VN", "L/+", "N/-", "I1+", "I1-", "I2+", "I2-", "I3+", "I3-"],
+        vec![
+            gate(1, "POWER_METER", &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)], &[2, 3, 4]),
+            gate(2, "MEASURING_ELEMENT", &[(1, 7), (2, 8)], &[]),
+            gate(3, "MEASURING_ELEMENT", &[(1, 9), (2, 10)], &[]),
+            gate(4, "MEASURING_ELEMENT", &[(1, 11), (2, 12)], &[]),
+        ],
+    ));
+    v.push(comp(
+        "DPM48/96-ACI-230AC",
+        Device,
+        "DPM48/96-ACI-230AC",
+        "Ziegler",
+        "Digital AC ammeter */1 A, aux 230 V AC (+10 %, -15 %), 48x96 mm",
+        &["Meters", "Digital panel meters"],
+        "P",
+        0.0,
+        &[("Input", "*/1 A"), ("Aux supply", "230 V AC")],
+        &["2", "1", "A", "B"],
+        vec![gate(1, "DIGITAL_METER", &[(1, 1), (2, 2), (3, 3), (4, 4)], &[])],
+    ));
+    v.push(comp(
+        "16017",
+        Device,
+        "16017",
+        se,
+        "Ammeter selector switch, 4 positions, 48 x 48, 20 A",
+        &["Command devices", "Selector switches"],
+        "S",
+        0.0,
+        &[("Positions", "L1-L2-L3-0")],
+        &["2", "10", "3", "4", "1", "5"],
+        vec![gate(1, "AMMETER_SELECTOR", &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)], &[])],
+    ));
+
+    // ── iC60N MCBs ──
+    for (part, poles, a, volt) in [("A9F44102", 1, "2 A", "220-240 V AC"), ("A9F44202", 2, "2 A", "220-240 V AC"), ("A9F44302", 3, "2 A", "380-415 V AC"), ("A9F44304", 3, "4 A", "380-415 V AC")] {
+        let sym = ["MCB_1P_TM", "MCB_2P_TM", "MCB_3P_TM"][poles - 1];
+        let pins = ["1", "2", "3", "4", "5", "6"];
+        let map: Vec<(u32, u32)> = (1..=2 * poles as u32).map(|n| (n, n)).collect();
+        v.push(comp(
+            part,
+            Device,
+            part,
+            se,
+            &format!("MCB iC60N {poles}P {a}, curve C, 50 kA @ {volt}"),
+            &["Circuit-breakers", "Miniature breakers"],
+            "F",
+            0.0,
+            &[("Rated current", a), ("Characteristic", "C"), ("Poles", &poles.to_string()), ("Breaking capacity", &format!("50 kA @ {volt}"))],
+            &pins[..2 * poles],
+            vec![gate(1, sym, &map, &[])],
+        ));
+    }
+
+    // ── pilot devices, contactors ──
+    for (part, colour) in [("XB7EV01MP", "white"), ("XB7EV03MP", "green"), ("XB7EV04MP", "red"), ("XB7EV05MP", "yellow"), ("XB7EV06MP", "blue")] {
+        v.push(comp(part, Device, part, se, &format!("Pilot light, integral LED, {colour}, 230-240 V AC, Ø22"), &["Signalling", "Indicator lamps"], "H", 0.0, &[("Voltage", "230-240 V AC"), ("Colour", colour)], &["X1", "X2"], vec![gate(1, "LAMP", &[(1, 1), (2, 2)], &[])]));
+    }
+    v.push(comp("PK607850", Device, "PK607850", "Local", "Hooter 230 V AC/DC", &["Signalling", "Sounders"], "H", 0.0, &[("Voltage", "230 V AC/DC")], &["L+", "L-"], vec![gate(1, "HORN", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp(
+        "7GN1255U",
+        Device,
+        "7GN1255U",
+        "LOVATO",
+        "Selector switch 2 positions 1-2, 2 poles",
+        &["Command devices", "Selector switches"],
+        "S",
+        0.0,
+        &[("Positions", "1-2"), ("Poles", "2")],
+        &["1", "2", "3", "4"],
+        vec![gate(1, "SELECTOR_SWITCH", &[(1, 1), (2, 2)], &[]), gate(2, "SELECTOR_SWITCH", &[(1, 3), (2, 4)], &[])],
+    ));
+    v.push(comp(
+        "CAD32M7",
+        Device,
+        "CAD32M7",
+        se,
+        "Control relay TeSys CAD, 3 NO + 2 NC, coil 220 V AC",
+        &["Switching devices", "Contactors"],
+        "K",
+        0.0,
+        &[("Coil voltage", "220 V AC 50/60 Hz"), ("Contacts", "3 NO + 2 NC")],
+        &["A1", "A2", "13", "14", "21", "22", "31", "32", "43", "44", "53", "54"],
+        vec![gate(1, "COIL", &[(1, 1), (2, 2)], &[2, 3, 4, 5, 6]), no(2, 3), nc(3, 5), nc(4, 7), no(5, 9), no(6, 11)],
+    ));
+
+    // ── enclosure parts ──
+    v.push(comp("NSYCCOTHC", Device, "NSYCCOTHC", se, "Enclosure thermostat, NC contact, 0-60 °C, 250 V AC", &["Enclosure climate"], "B", 0.0, &[("Range", "0-60 °C"), ("Contact", "NC")], &["1", "2"], vec![gate(1, "THERMOSTAT_NC", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp("NSYCR55WU2", Device, "NSYCR55WU2", se, "Enclosure heater 55 W, 110-250 V AC", &["Enclosure climate"], "E", 0.0, &[("Power", "55 W"), ("Voltage", "110-250 V AC")], &["1", "2"], vec![gate(1, "HEATER", &[(1, 1), (2, 2)], &[])]));
+    v.push(comp("NSYLAM8T5", Device, "NSYLAM8T5", se, "Enclosure lamp 60 W 240 V AC", &["Lighting"], "E", 0.0, &[("Power", "60 W"), ("Voltage", "240 V AC")], &["1", "2"], vec![gate(1, "CUBICLE_LIGHT", &[(1, 1), (2, 2)], &[])]));
+}
+
 /// Add built-in components a linked database lacks (by name); returns how many were added.
 pub fn add_missing_components(lib: &mut Library) -> usize {
     let mut n = 0;
@@ -1579,12 +1917,88 @@ pub fn add_missing_components(lib: &mut Library) -> usize {
     n
 }
 
+// ───────────────────────────── macros (G37) ─────────────────────────────
+
+/// A vertical chain of symbols (each a gate of its own device). The first part's top pins get
+/// open legs: the rightmost `lead` mm long, each one to its left 8 mm longer, so dropped `lead`
+/// mm under supply lines at the 8 mm pitch, pin 1 taps L1, pin 3 taps L2, pin 5 taps L3.
+fn macro_chain(name: &str, desc: &str, parts: &[(&str, u32)], lead: f32) -> MacroDef {
+    let syms = symbols();
+    let comps = components();
+    let mut m = MacroDef { name: name.into(), description: desc.into(), items: vec![], wires: vec![] };
+    let mut prev_bottom: Vec<[f32; 2]> = vec![];
+    let mut y = 0.0;
+    for (i, (cn, gno)) in parts.iter().enumerate() {
+        let c = comps.iter().find(|c| c.name == *cn).expect("macro component");
+        let g = c.gates.iter().find(|g| g.no == *gno).expect("macro gate");
+        let sd = syms.iter().find(|s| s.name == g.symbol).expect("macro symbol");
+        let ymin = sd.nodes.iter().map(|n| n.y).fold(f32::MAX, f32::min);
+        let ymax = sd.nodes.iter().map(|n| n.y).fold(f32::MIN, f32::max);
+        let mut top: Vec<[f32; 2]> = sd.nodes.iter().filter(|n| n.y == ymin).map(|n| [n.x, n.y]).collect();
+        let mut bot: Vec<[f32; 2]> = sd.nodes.iter().filter(|n| n.y == ymax && ymax > ymin).map(|n| [n.x, n.y]).collect();
+        top.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        bot.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let (dx, dy) = (-top[0][0], if i == 0 { -ymin } else { y + 8.0 - ymin });
+        m.items.push(MacroItem { dev: i as u32 + 1, comp: c.name.clone(), version: c.version, gate_no: *gno, dx, dy, rot: 0, function: String::new() });
+        let top: Vec<[f32; 2]> = top.iter().map(|p| [p[0] + dx, p[1] + dy]).collect();
+        if i == 0 {
+            // staggered legs: the leftmost pin reaches the top line, the rightmost the lowest
+            let n = top.len();
+            for (j, t) in top.iter().enumerate() {
+                let len = lead + 8.0 * (n - 1 - j) as f32;
+                m.wires.push(MacroWire { a: [t[0], t[1] - len], b: *t, color: String::new(), section: String::new() });
+            }
+        } else {
+            for (a, b) in prev_bottom.iter().zip(top.iter()) {
+                m.wires.push(MacroWire { a: *a, b: *b, color: String::new(), section: String::new() });
+            }
+        }
+        prev_bottom = bot.iter().map(|p| [p[0] + dx, p[1] + dy]).collect();
+        y = ymax + dy;
+    }
+    m
+}
+
+pub fn macros() -> Vec<MacroDef> {
+    vec![
+        macro_chain("Supply_00", "Three-phase tap: motor protection breaker led up to L1/L2/L3", &[("MPCB-6.3A", 1)], 8.0),
+        macro_chain("DOL-Motor_01", "Direct-on-line motor feeder: breaker, contactor main contacts, motor", &[("MPCB-6.3A", 1), ("CTR-09-24DC", 2), ("MOT-1.5KW-400V", 1)], 8.0),
+        macro_chain("FU-1P_01", "Single-phase protected tap: MCB led up to a supply line", &[("MCB-1P-C6", 1)], 8.0),
+    ]
+}
+
+/// Add built-in macros a linked library lacks (by name).
+pub fn add_missing_macros(lib: &mut Library) -> usize {
+    let mut n = 0;
+    for m in macros() {
+        if lib.macro_def(&m.name).is_none() {
+            lib.macros.push(m);
+            n += 1;
+        }
+    }
+    n
+}
+
 pub fn frames() -> Vec<FrameDef> {
-    vec![FrameDef::default(), FrameDef::utility()]
+    let mut v = vec![FrameDef::default(), FrameDef::utility()];
+    v.extend(crate::frames_daci::frames());
+    v
+}
+
+/// Add built-in plot frames a linked library lacks (by name).
+pub fn add_missing_frames(lib: &mut Library) -> usize {
+    let mut n = 0;
+    for f in frames() {
+        if !lib.frames.iter().any(|x| x.name == f.name) {
+            lib.frames.push(f);
+            n += 1;
+        }
+    }
+    n
 }
 
 pub fn library() -> Library {
-    Library { symbols: symbols(), components: components(), frames: frames() }
+    Library { symbols: symbols(), components: components(), frames: frames(), macros: macros() }
 }
 
 // ───────────────────────────── demo project ─────────────────────────────
@@ -1768,5 +2182,40 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     // first project release (revision management): the title blocks show index 1.0
     p.release(crate::revision::ReleaseKind::Project, "For Manuf.", "Engineer");
     p.touch();
+    p
+}
+
+/// A new project from one of the File ▸ New templates (G13). The template also sets the tree
+/// layout (G17) and the bill-of-material layout (G18).
+pub fn new_project(t: ProjectTemplate) -> Project {
+    let mut p = Project::new("Untitled");
+    match t {
+        ProjectTemplate::ReferenceA3 => {
+            p.add_sheet("0", "Cover sheet", DocType::Cover);
+            p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+        }
+        ProjectTemplate::IecA3 => {
+            let s = p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+            if let Some(sh) = p.sheets.iter_mut().find(|x| x.id == s) {
+                sh.hla = "A1".into();
+                sh.loc = "CAB".into();
+            }
+            p.settings.tree_layout = TreeLayout::Flat;
+            p.settings.bom_layout = BomLayout::Template;
+        }
+        ProjectTemplate::UtilitySet => {
+            p.apply_frame_template(FrameTemplate::Utility);
+            let (cols, rows) = FrameDef::utility_grid(Paper::A3);
+            p.frame.paper = Paper::A3;
+            p.frame.columns = cols;
+            p.frame.rows = rows;
+            p.add_sheet("0", "Cover sheet", DocType::Cover);
+            p.add_sheet("1", "Circuit diagram", DocType::Schematic);
+            let d = engine::compute(&p);
+            for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
+                crate::reports::update_report_sheets(&mut p, &d, k);
+            }
+        }
+    }
     p
 }

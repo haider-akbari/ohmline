@@ -19,6 +19,10 @@ pub trait Pen {
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>);
     /// Text anchored vertically at its middle. `vertical` = rotated 90° (reads bottom→top).
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool);
+    /// Bold text (frame and cover texts); plain text where the pen has no bold.
+    fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
+        self.text(p, h, s, align, vertical, c, false);
+    }
     /// Bitmap image inside `[a, b]` in sheet millimetres (G47).
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let _ = img;
@@ -62,6 +66,9 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     let (lo, hi) = (f.frame_lo(), f.frame_hi());
     let size = f.size();
     let (nc, nr) = (cb.len() - 1, rb.len() - 1);
+    // a company frame brings its own border, zone marks and notes (imported graphics)
+    let own = f.border.is_none();
+    if own {
     // the frame runs on the grid; column numbers and row letters sit in the margin outside
     pen.rect(lo, hi, 0.35, FRAME_INK, None);
     for i in 0..nc {
@@ -85,11 +92,12 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
         pen.text([lo[0] / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
         pen.text([(hi[0] + size[0]) / 2.0, cy], 2.0, &n, Align::Center, false, FRAME_INK, false);
     }
+    }
     // note strip on the left: the legal note written upwards
     let sx = f.area_lo()[0];
     // the Utility cover sheet has its own left panel instead of the note strip (U14)
     let strip = !(f.template == FrameTemplate::Utility && sheet.doc_type == DocType::Cover);
-    if strip && sx > lo[0] + 0.5 {
+    if own && strip && sx > lo[0] + 0.5 {
         let ty = if sheet.doc_type == DocType::Cover { hi[1] } else { f.title_y() };
         let note_bottom = ty - 12.5;
         pen.line([sx, lo[1]], [sx, ty], 0.3, FRAME_INK);
@@ -349,7 +357,11 @@ fn draw_frame_text_item(
         } else {
             [pos[0], pos[1] + step * idx as f32]
         };
-        pen.text(lp, size, line, t.align, t.vertical, ink, false);
+        if t.bold {
+            pen.text_bold(lp, size, line, t.align, t.vertical, ink);
+        } else {
+            pen.text(lp, size, line, t.align, t.vertical, ink, false);
+        }
     }
 }
 
@@ -652,8 +664,13 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let per = crate::listpages::bom_rows_per_page(p);
     let rows = crate::listpages::bom_sheet_rows(p);
     let page = sheet.report_page as usize;
-    let xs = [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]];
-    let heads = ["(Quantity) Designation", "Location", "Article Number", "Manufacturer", "Description", "HLA"];
+    let template = p.settings.bom_layout == BomLayout::Template;
+    let xs = if template { [a[0], a[0] + 14.0, a[0] + 28.0, a[0] + 78.0, a[0] + 218.0, a[0] + 268.0, hi[0]] } else { [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]] };
+    let heads = if template {
+        ["Pos", "No.", "Article Number", "Description", "Manufacturer", "Device designation"]
+    } else {
+        ["(Quantity) Designation", "Location", "Article Number", "Manufacturer", "Description", "HLA"]
+    };
     pen.line([a[0], top], [hi[0], top], 0.3, INK);
     let bottom = top + rh * (per as f32 + 1.0);
     for (i, x) in xs.iter().enumerate().skip(1).take(5) {
@@ -670,6 +687,11 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     }
     for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
         let yc = top + rh * (r as f32 + 1.5);
+        if row.len() == 2 && row[0] == "#" {
+            // =HLA +Location group header (BOM_1)
+            pen.text([xs[2] + 1.5, yc], 3.6, &row[1], Align::Left, false, INK, false);
+            continue;
+        }
         for (i, cell) in row.iter().enumerate().take(6) {
             pen.text([xs[i] + 1.5, yc], th, &fit(cell, xs[i + 1] - xs[i] - 1.5, th), Align::Left, false, INK, false);
         }
@@ -811,7 +833,19 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     draw_fields(p, sheet_id, pen);
     // sheet bitmap images (G47)
     for im in p.images.values().filter(|im| im.sheet == sheet_id) {
-        pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image);
+        match &im.dxf {
+            Some(dg) => {
+                let nat = dg.natural_size();
+                let (sx, sy) = (im.w / nat[0].max(0.1), im.h / nat[1].max(0.1));
+                for g in &dg.graphics {
+                    draw_frame_graphic(g, im.x, im.y, sx, sy, pen);
+                }
+                for t in &dg.texts {
+                    draw_frame_text_item(p, sheet, t, im.x, im.y, sx, sy, false, pen);
+                }
+            }
+            None => pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image),
+        }
     }
     // wires
     let mut marked_nets = std::collections::HashSet::new();
@@ -1039,12 +1073,41 @@ fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
             draw_mirror(p, g, pos, t.h, pen);
         }
     }
+    draw_plc_channels(p, g, pen);
     for t in gate_texts(p, d, g) {
         let col = match t.ttype {
             TextType::RefToMaster | TextType::RefToSlave | TextType::SheetRef => REF_INK,
             _ => INK,
         };
         pen.text(t.pos, t.h, &t.text, t.align, false, col, false);
+    }
+}
+
+/// G38: address and comment of each PLC channel, written along its connection line outside
+/// the card (above inputs, below outputs).
+fn draw_plc_channels(p: &Project, g: &GateInst, pen: &mut dyn Pen) {
+    let Some((_, gd, sym)) = p.gate_def(g) else { return };
+    if plc_kind(&gd.symbol).is_none() {
+        return;
+    }
+    let Some(dev) = p.devices.get(&g.device) else { return };
+    let (lo, hi) = sym.bbox();
+    let (ymin, ymax) = (lo[1], hi[1]);
+    let ymid = (ymin + ymax) / 2.0;
+    for (node, pin) in &gd.map {
+        let Some(n) = sym.node(*node) else { continue };
+        let addr = p.plc_address(dev, *pin);
+        let comment = dev.channels.get(pin).map(|c| p.tr(&c.comment)).unwrap_or_default();
+        let s = [addr, comment].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ");
+        if s.is_empty() {
+            continue;
+        }
+        // pins on top of the card: text upwards from above the pin; below: downwards, past the pin numbers
+        let top = n.y <= ymid;
+        let local = if top { [n.x + 1.6, n.y.min(ymin) - 1.0] } else { [n.x + 1.6, n.y.max(ymax) + 5.0] };
+        let pos = xform(local, g.rot, [g.x, g.y]);
+        let vertical = g.rot % 2 == 0;
+        pen.text(pos, 1.8, &s, if top { Align::Left } else { Align::Right }, vertical, REF_INK, false);
     }
 }
 
@@ -1089,10 +1152,30 @@ pub enum PdfColorMode {
     Monochrome,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PdfOptions {
     pub color_mode: PdfColorMode,
     pub pdf_a: bool,
+    /// Flate-compress page contents and images (G19).
+    pub compress: bool,
+    /// Password protection (G19): opening password (empty = none) and permissions password.
+    pub user_password: String,
+    pub owner_password: String,
+    pub allow_print: bool,
+    pub allow_copy: bool,
+}
+
+impl Default for PdfOptions {
+    fn default() -> Self {
+        PdfOptions { color_mode: PdfColorMode::Color, pdf_a: false, compress: true, user_password: String::new(), owner_password: String::new(), allow_print: true, allow_copy: true }
+    }
+}
+
+impl PdfOptions {
+    /// Encryption is used when a password is given; PDF/A does not allow it.
+    pub fn encrypted(&self) -> bool {
+        !self.pdf_a && (!self.user_password.is_empty() || !self.owner_password.is_empty())
+    }
 }
 
 pub struct PdfPen {
@@ -1396,6 +1479,17 @@ impl Pen for PdfPen {
             self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
         }
     }
+    fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
+        if s.is_empty() {
+            return;
+        }
+        // Helvetica filled and stroked with a hairline of the same colour (text render mode 2)
+        self.ops += "q\n";
+        self.stroke_cfg(h * 0.05, c);
+        self.ops += "2 Tr\n";
+        self.text(p, h, s, align, vertical, c, false);
+        self.ops += "Q\n";
+    }
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let Some(rgba) = img.to_rgba() else {
             self.rect(a, b, 0.15, FRAME_INK, None);
@@ -1477,7 +1571,7 @@ pub fn export_pdf(p: &Project, d: &Derived) -> Vec<u8> {
 /// Only the given sheets, in project order (G19 range). Links to sheets not in the file are left
 /// as plain text.
 pub fn export_pdf_sheets(p: &Project, d: &Derived, which: &[Id]) -> Vec<u8> {
-    export_pdf_sheets_with_options(p, d, which, PdfOptions::default())
+    export_pdf_sheets_with_options(p, d, which, PdfOptions { compress: false, ..PdfOptions::default() })
 }
 
 /// Export selected sheets with explicit colour/grayscale/monochrome and PDF/A options (G19, G35, G47).
@@ -1679,6 +1773,21 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
             format!("<< /Title ({}) /Producer (Ohmline) /Creator (Ohmline) >>", outline_text(&p.tr(&p.name))).into_bytes(),
         );
     }
+    if opts.compress {
+        crate::pdfpost::compress_streams(&mut objs);
+    }
+    let file_id: [u8; 16] = {
+        let mut seed = p.name.clone().into_bytes();
+        seed.extend_from_slice(format!("{}{}", objs.len(), p.order_no).as_bytes());
+        crate::pdfpost::md5(&seed)
+    };
+    let mut encrypt_id = None;
+    if opts.encrypted() {
+        let perms = crate::pdfpost::Permissions { print: opts.allow_print, copy: opts.allow_copy, modify: false };
+        let dict = crate::pdfpost::encrypt(&mut objs, &opts.user_password, &opts.owner_password, perms, &file_id);
+        objs.push(dict.into_bytes());
+        encrypt_id = Some(objs.len());
+    }
     let mut out: Vec<u8> = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = vec![];
     for (i, o) in objs.iter().enumerate() {
@@ -1693,9 +1802,10 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     let info_entry = info_id.map(|id| format!(" /Info {id} 0 R")).unwrap_or_default();
-    let id_entry = if opts.pdf_a {
-        let h: u64 = p.name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |acc, b| (acc ^ b as u64).wrapping_mul(0x0100_0000_01B3));
-        format!(" /ID [<{h:016X}{h:016X}> <{h:016X}{h:016X}>]")
+    let id_entry = if opts.pdf_a || encrypt_id.is_some() {
+        let h = crate::pdfpost::hex(&file_id);
+        let enc = encrypt_id.map(|e| format!(" /Encrypt {e} 0 R")).unwrap_or_default();
+        format!(" /ID [<{h}> <{h}>]{enc}")
     } else {
         String::new()
     };

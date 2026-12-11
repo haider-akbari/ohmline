@@ -258,6 +258,10 @@ pub struct SheetImage {
     pub h: f32,
     pub name: String,
     pub image: EmbeddedImage,
+    /// G47: an imported DXF drawing (side view, detail …) placed as vectors, scaled into the
+    /// item's box; `image` is then empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dxf: Option<DxfGroup>,
 }
 
 impl ComponentDef {
@@ -290,6 +294,47 @@ pub struct Library {
     /// Named plot-frame templates stored in the library (`Format ▸ Plot Frame...`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<FrameDef>,
+    /// Reusable wired subcircuits (G37): symbols with their connections, inserted as a group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macros: Vec<MacroDef>,
+}
+
+/// One symbol of a macro: a gate of a macro-local device `dev` (symbols with the same `dev`
+/// become one device), placed at an offset from the macro origin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MacroItem {
+    pub dev: u32,
+    pub comp: String,
+    pub version: u32,
+    pub gate_no: u32,
+    pub dx: f32,
+    pub dy: f32,
+    #[serde(default)]
+    pub rot: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub function: String,
+}
+
+/// One wire segment of a macro, relative to the macro origin. Ends that land on an existing
+/// line when inserted join it (open points resolve).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MacroWire {
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub section: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroDef {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub items: Vec<MacroItem>,
+    #[serde(default)]
+    pub wires: Vec<MacroWire>,
 }
 
 impl Library {
@@ -337,6 +382,17 @@ impl Library {
             let v = s.version;
             self.symbols.push(s);
             v
+        }
+    }
+    pub fn macro_def(&self, name: &str) -> Option<&MacroDef> {
+        self.macros.iter().find(|m| m.name == name)
+    }
+    /// Store or replace a macro by name (G37).
+    pub fn save_macro(&mut self, m: MacroDef) {
+        if let Some(x) = self.macros.iter_mut().find(|x| x.name == m.name) {
+            *x = m;
+        } else {
+            self.macros.push(m);
         }
     }
     /// Find a named plot frame in the library (case-insensitive fallback).
@@ -458,6 +514,55 @@ pub struct Settings {
     pub terminal_plan_start: u32,
     #[serde(default = "default_true")]
     pub terminal_plan_jumpers: bool,
+    /// G17: how the Sheets and Devices trees are laid out (Tree Control Properties).
+    #[serde(default)]
+    pub tree_layout: TreeLayout,
+    /// G18: layout of the generated bill-of-material sheets.
+    #[serde(default)]
+    pub bom_layout: BomLayout,
+}
+
+/// Tree layout (G17): by structure folders (=/+) like the reference project, or flat like the
+/// IEC new-project template (sheets listed with their =/+, devices in letter-code folders).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeLayout {
+    #[default]
+    Structure,
+    Flat,
+}
+
+/// Bill-of-material sheet layout (G18).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BomLayout {
+    /// One row per article and location: (Quantity) Designation, Location, Article, Manufacturer,
+    /// Description, HLA (reference drawing).
+    #[default]
+    PerLocation,
+    /// Template "BOM_1": =HLA +Location header, then Pos, No., Article Number, Description,
+    /// Manufacturer, Device designation.
+    Template,
+}
+
+/// Starting templates offered by File ▸ New (G13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectTemplate {
+    /// Cover sheet + circuit diagram, structure tree, reference BOM layout.
+    ReferenceA3,
+    /// One circuit sheet "1" (=A1 +CAB), flat tree, BOM_1 layout (IEC new-project template).
+    IecA3,
+    /// Cover, table of contents, circuit diagram, BOM and terminal list on the utility frame.
+    UtilitySet,
+}
+
+impl ProjectTemplate {
+    pub const ALL: [ProjectTemplate; 3] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet];
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
+            ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
+            ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -508,6 +613,8 @@ impl Default for Settings {
             terminal_plan_prefix: default_tp_prefix(),
             terminal_plan_start: 1,
             terminal_plan_jumpers: true,
+            tree_layout: TreeLayout::Structure,
+            bom_layout: BomLayout::PerLocation,
         }
     }
 }
@@ -530,10 +637,14 @@ pub enum ReportKind {
     Connections,
     /// Modification list (revision management)
     Changes,
+    /// G41: cables with their cores and where each core lands
+    Cables,
+    /// G42: panel wire list with duct route and cut length
+    WireList,
 }
 
 impl ReportKind {
-    pub const ALL: [ReportKind; 6] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes];
+    pub const ALL: [ReportKind; 8] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes, ReportKind::Cables, ReportKind::WireList];
     pub fn title(self) -> &'static str {
         match self {
             ReportKind::Contents => "Table Of Contents",
@@ -542,6 +653,8 @@ impl ReportKind {
             ReportKind::Terminals => "Terminal List",
             ReportKind::Connections => "Connection List",
             ReportKind::Changes => "Modification List",
+            ReportKind::Cables => "Cable List",
+            ReportKind::WireList => "Panel Wire List",
         }
     }
     /// Sheet-name prefix used for generated pages.
@@ -553,6 +666,8 @@ impl ReportKind {
             ReportKind::Terminals => "TP",
             ReportKind::Connections => "CL",
             ReportKind::Changes => "ML",
+            ReportKind::Cables => "CBL",
+            ReportKind::WireList => "WL",
         }
     }
 }
@@ -901,6 +1016,8 @@ pub struct FrameText {
     pub color: Option<[u8; 3]>,
     #[serde(default)]
     pub scope: FrameScope,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
 }
 
 /// Embedded raster image (PNG/JPEG logo, stamp, diagram) placed directly on a plot frame (in sheet millimetres).
@@ -993,6 +1110,16 @@ pub struct FrameDef {
     /// U14: Classic or Utility layout.
     #[serde(default)]
     pub template: FrameTemplate,
+    /// Company frame drawn by its own graphics (imported DXF): the drawing area
+    /// `[x0, y0, x1, y1]`. Set, the built-in border, zone marks and note strip are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<[f32; 4]>,
+    /// Zone column / row boundaries of a company frame (mm, left to right / top to bottom);
+    /// empty = the drawing area divided evenly.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zone_x: Vec<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zone_y: Vec<f32>,
 }
 
 pub const FRAME_VERSION: u32 = 2;
@@ -1015,6 +1142,9 @@ impl Default for FrameDef {
             dxf_groups: Vec::new(),
             version: FRAME_VERSION,
             template: FrameTemplate::Classic,
+            border: None,
+            zone_x: vec![],
+            zone_y: vec![],
         }
     }
 }
@@ -1134,6 +1264,9 @@ impl FrameDef {
             dxf_groups: Vec::new(),
             version: FRAME_VERSION,
             template: FrameTemplate::Utility,
+            border: None,
+            zone_x: vec![],
+            zone_y: vec![],
         }
     }
 
@@ -1250,9 +1383,15 @@ impl FrameDef {
     }
     /// The frame (it runs on the reference grid; grid labels sit in the margin outside).
     pub fn frame_lo(&self) -> [f32; 2] {
-        [4.8, 4.8]
+        match self.border {
+            Some(b) => [b[0], b[1]],
+            None => [4.8, 4.8],
+        }
     }
     pub fn frame_hi(&self) -> [f32; 2] {
+        if let Some(b) = self.border {
+            return [b[2], b[3]];
+        }
         let s = self.size();
         [s[0] - 4.8, s[1] - 4.8]
     }
@@ -1276,6 +1415,12 @@ impl FrameDef {
     }
     pub fn col_bounds(&self) -> Vec<f32> {
         let n = self.columns.clamp(1, 40) as usize;
+        if self.zone_x.len() >= 2 {
+            return self.zone_x.clone();
+        }
+        if let Some(z) = self.border {
+            return (0..=n).map(|i| z[0] + (z[2] - z[0]) * i as f32 / n as f32).collect();
+        }
         if self.paper == Paper::A3 && n == 8 {
             return crate::geom::COL_BOUNDS.to_vec();
         }
@@ -1284,6 +1429,12 @@ impl FrameDef {
     }
     pub fn row_bounds(&self) -> Vec<f32> {
         let n = self.rows.clamp(1, 26) as usize;
+        if self.zone_y.len() >= 2 {
+            return self.zone_y.clone();
+        }
+        if let Some(z) = self.border {
+            return (0..=n).map(|i| z[1] + (z[3] - z[1]) * i as f32 / n as f32).collect();
+        }
         if self.paper == Paper::A3 && n == 6 {
             return crate::geom::ROW_BOUNDS.to_vec();
         }
@@ -1341,6 +1492,168 @@ pub struct Device {
     /// U4: attributes whose value is drawn next to the device's symbols on the schematic.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub shown_attrs: BTreeSet<String>,
+    /// G39: project option this device belongs to (empty = always fitted).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub option: String,
+    /// G38: PLC channel data per component pin: address (e.g. `%Q0.5`) and comment.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<u32, PlcChannel>,
+}
+
+/// A device pin (G41 core ends).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PinRef {
+    pub device: Id,
+    pub pin: u32,
+}
+
+/// One conductor of a cable. `shield` marks the screen (its ends go to earth / shield clamps).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Core {
+    pub label: String,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub section: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<PinRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<PinRef>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shield: bool,
+}
+
+/// G41: a cable (`-W1`) with its cores. The same record feeds the cable table, the connector
+/// (per device) view, the pin view in Device Properties and the cable list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cable {
+    pub id: Id,
+    pub name: String,
+    #[serde(default)]
+    pub hla: String,
+    #[serde(default)]
+    pub loc: String,
+    /// Cable type, e.g. `4G1.5`, `7G1.5`, `2x0.75 C` (C = screened).
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub length_m: f32,
+    pub cores: Vec<Core>,
+}
+
+/// A DIN rail on a mounting plate (coordinates in mm from the plate's top-left corner).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Rail {
+    pub id: Id,
+    pub x: f32,
+    pub y: f32,
+    pub len: f32,
+    /// Rail profile, e.g. `TS35`; devices fit when their "Mounting" attribute matches.
+    pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DuctUse {
+    #[default]
+    Any,
+    /// Only main-circuit wires (section ≥ 2.5 mm²)
+    Power,
+    /// Only control wires (section < 2.5 mm²)
+    Control,
+}
+
+/// A wiring duct (straight, horizontal or vertical), `w` × `depth` mm cross-section.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Duct {
+    pub id: Id,
+    pub name: String,
+    pub a: [f32; 2],
+    pub b: [f32; 2],
+    pub w: f32,
+    pub depth: f32,
+    /// Fill limit as a share of the cross-section (0.5 = 50 %).
+    pub fill: f32,
+    #[serde(default)]
+    pub usage: DuctUse,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Placement {
+    pub device: Id,
+    pub rail: Id,
+    /// Left edge along the rail (mm from the rail start).
+    pub pos: f32,
+}
+
+/// G42: the mounting plate of one location (`+CAB`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Plate {
+    pub loc: String,
+    pub w: f32,
+    pub h: f32,
+    pub rails: Vec<Rail>,
+    pub ducts: Vec<Duct>,
+    pub placed: Vec<Placement>,
+    /// Extra length added at each wire end for stripping and dressing (mm).
+    #[serde(default = "default_end_allowance")]
+    pub end_allowance: f32,
+}
+
+fn default_end_allowance() -> f32 {
+    100.0
+}
+
+/// Input/output kind of a PLC symbol (`PLC_DI4` → `DI`).
+pub fn plc_kind(symbol: &str) -> Option<&'static str> {
+    let r = symbol.strip_prefix("PLC_")?;
+    ["DI", "DO", "AI", "AO"].into_iter().find(|k| r.starts_with(k))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlcRow {
+    pub device: Id,
+    pub gate: Option<Id>,
+    pub node: u32,
+    pub pin_no: u32,
+    pub pin: String,
+    pub kind: &'static str,
+    pub address: String,
+    pub comment: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlcChannel {
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub comment: String,
+}
+
+/// G39: a project option ("Additional pump 1"). While inactive, its devices, their symbols and
+/// the wiring that only leads to them are taken out of the project and kept here, so drawing,
+/// trees, reports, checks and exports all leave them out; activating it puts them back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectOption {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Parked::is_empty")]
+    pub parked: Parked,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Parked {
+    pub devices: Vec<Device>,
+    pub gates: Vec<GateInst>,
+    pub wires: Vec<Wire>,
+    pub nodes: Vec<Node>,
+}
+
+impl Parked {
+    pub fn is_empty(&self) -> bool {
+        self.devices.is_empty() && self.gates.is_empty() && self.wires.is_empty()
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -1433,6 +1746,15 @@ pub struct Project {
     /// `lang_code -> translated_string` (QT pp. 24–27, 51–52; G45).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub translations: BTreeMap<String, BTreeMap<String, String>>,
+    /// Cables with numbered cores assigned to device pins (G41).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cables: BTreeMap<Id, Cable>,
+    /// Mounting plates with rails, ducts and device placements, one per location (G42).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plates: Vec<Plate>,
+    /// Project options (G39), with the parked contents of inactive ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ProjectOption>,
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
@@ -1461,6 +1783,9 @@ impl Project {
             change_marks: vec![],
             images: BTreeMap::new(),
             translations: BTreeMap::new(),
+            options: vec![],
+            cables: BTreeMap::new(),
+            plates: vec![],
             next_id: 1,
             rev: 1,
         }
@@ -1973,6 +2298,57 @@ impl Project {
         self.library.component(&dev.component, dev.comp_version)
     }
 
+    /// G38: every PLC channel of the project (pins of gates drawn with a `PLC_*` symbol), in
+    /// device then pin order. Address and comment are the device's own data, so the I/O table,
+    /// Device Properties and the schematic always show the same values.
+    pub fn plc_rows(&self) -> Vec<PlcRow> {
+        let mut out = vec![];
+        for d in self.devices.values() {
+            let Some(c) = self.device_comp(d) else { continue };
+            for gd in &c.gates {
+                let Some(kind) = plc_kind(&gd.symbol) else { continue };
+                let gate = self.gates.values().find(|g| g.device == d.id && g.gate_no == gd.no).map(|g| g.id);
+                for (node, pin) in &gd.map {
+                    let ch = d.channels.get(pin).cloned().unwrap_or_default();
+                    out.push(PlcRow { device: d.id, gate, node: *node, pin_no: *pin, pin: self.pin_name(d, *pin), kind, address: self.plc_address(d, *pin), comment: ch.comment });
+                }
+            }
+        }
+        out.sort_by(|a, b| (self.devices.get(&a.device).map(|d| self.designation(d)), a.pin_no).cmp(&(self.devices.get(&b.device).map(|d| self.designation(d)), b.pin_no)));
+        out
+    }
+
+    /// The channel's address: the one entered, else `%` + the pin name when that reads like
+    /// an address (`I0.3` → `%I0.3`).
+    pub fn plc_address(&self, d: &Device, pin: u32) -> String {
+        if let Some(a) = d.channels.get(&pin).map(|c| c.address.trim()).filter(|a| !a.is_empty()) {
+            return a.to_string();
+        }
+        let n = self.pin_name(d, pin);
+        let mut ch = n.chars();
+        match (ch.next(), ch.next()) {
+            (Some(a), Some(b)) if "IQEA".contains(a) && (b.is_ascii_digit() || b == 'W') => format!("%{n}"),
+            _ => String::new(),
+        }
+    }
+
+    pub fn set_plc_channel(&mut self, dev: Id, pin: u32, address: &str, comment: &str) {
+        let Some(d) = self.devices.get(&dev) else { return };
+        let default = {
+            let mut tmp = d.clone();
+            tmp.channels.remove(&pin);
+            self.plc_address(&tmp, pin)
+        };
+        let addr = if address.trim() == default { String::new() } else { address.trim().to_string() };
+        let d = self.devices.get_mut(&dev).unwrap();
+        if addr.is_empty() && comment.is_empty() {
+            d.channels.remove(&pin);
+        } else {
+            d.channels.insert(pin, PlcChannel { address: addr, comment: comment.to_string() });
+        }
+        self.touch();
+    }
+
     pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, &SymbolDef)> {
         let dev = self.devices.get(&g.device)?;
         let comp = self.device_comp(dev)?;
@@ -2167,6 +2543,8 @@ impl Project {
             hide_hla: false,
             hide_loc: false,
             shown_attrs: BTreeSet::new(),
+            option: String::new(),
+            channels: BTreeMap::new(),
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -2260,6 +2638,162 @@ impl Project {
     }
 
     // ── wires and nodes ──
+
+    /// G39: switch a project option on or off. Off takes its devices, their symbols and the
+    /// wires leading only to them (up to the first junction or foreign pin) out of the project;
+    /// on puts them back. Returns (devices, wire segments) moved.
+    pub fn set_option_active(&mut self, name: &str, active: bool) -> (usize, usize) {
+        let Some(k) = self.options.iter().position(|o| o.name == name) else { return (0, 0) };
+        if self.options[k].active == active {
+            return (0, 0);
+        }
+        self.options[k].active = active;
+        let moved = if active { self.unpark_option(k) } else { self.park_option(k) };
+        self.touch();
+        moved
+    }
+
+    fn park_option(&mut self, k: usize) -> (usize, usize) {
+        let name = self.options[k].name.clone();
+        let devs: BTreeSet<Id> = self.devices.values().filter(|d| d.option == name).map(|d| d.id).collect();
+        if devs.is_empty() {
+            return (0, 0);
+        }
+        let pins = crate::engine::pin_points(self);
+        let live_pin = |sheet: Id, pos: [f32; 2]| pins.iter().any(|pp| !devs.contains(&pp.device) && pp.sheet == sheet && (pp.pos[0] - pos[0]).abs() < 0.05 && (pp.pos[1] - pos[1]).abs() < 0.05);
+        let mut stack: Vec<Id> = pins.iter().filter(|pp| devs.contains(&pp.device)).filter_map(|pp| self.node_at(pp.sheet, pp.pos)).collect();
+        let mut gone: BTreeSet<Id> = BTreeSet::new();
+        let mut seen: BTreeSet<Id> = BTreeSet::new();
+        while let Some(n) = stack.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            let here: Vec<Id> = self.wires.values().filter(|w| (w.a == n || w.b == n) && !gone.contains(&w.id)).map(|w| w.id).collect();
+            for wid in here {
+                gone.insert(wid);
+                let w = &self.wires[&wid];
+                let m = if w.a == n { w.b } else { w.a };
+                let Some(mn) = self.nodes.get(&m) else { continue };
+                if live_pin(mn.sheet, [mn.x, mn.y]) {
+                    continue;
+                }
+                let left = self.wires.values().filter(|w| (w.a == m || w.b == m) && !gone.contains(&w.id)).count();
+                // a corner leads on; a junction (2+ remaining) is where the branch meets the rest
+                if left == 1 {
+                    stack.push(m);
+                }
+            }
+        }
+        let mut parked = Parked::default();
+        for wid in &gone {
+            if let Some(w) = self.wires.remove(wid) {
+                for nid in [w.a, w.b] {
+                    if let Some(n) = self.nodes.get(&nid) {
+                        if !parked.nodes.iter().any(|x| x.id == nid) {
+                            parked.nodes.push(n.clone());
+                        }
+                    }
+                }
+                parked.wires.push(w);
+            }
+        }
+        let used: BTreeSet<Id> = self.wires.values().flat_map(|w| [w.a, w.b]).collect();
+        for n in &parked.nodes {
+            if !used.contains(&n.id) {
+                self.nodes.remove(&n.id);
+            }
+        }
+        let gids: Vec<Id> = self.gates.values().filter(|g| devs.contains(&g.device)).map(|g| g.id).collect();
+        for g in gids {
+            parked.gates.extend(self.gates.remove(&g));
+        }
+        for d in &devs {
+            parked.devices.extend(self.devices.remove(d));
+        }
+        let r = (parked.devices.len(), parked.wires.len());
+        let into = &mut self.options[k].parked;
+        into.devices.extend(parked.devices);
+        into.gates.extend(parked.gates);
+        into.wires.extend(parked.wires);
+        into.nodes.extend(parked.nodes);
+        r
+    }
+
+    /// Devices given an option that is switched off are taken out at once (G39).
+    pub fn park_inactive_members(&mut self) -> usize {
+        let mut n = 0;
+        for k in 0..self.options.len() {
+            let name = &self.options[k].name;
+            if !self.options[k].active && self.devices.values().any(|d| d.option == *name) {
+                n += self.park_option(k).0;
+            }
+        }
+        if n > 0 {
+            self.touch();
+        }
+        n
+    }
+
+    /// Rename an option, its members (live and parked) follow; delete puts parked contents back
+    /// and makes the members always fitted.
+    pub fn rename_option(&mut self, old: &str, new: &str) {
+        for o in self.options.iter_mut().filter(|o| o.name == old) {
+            o.name = new.to_string();
+            for d in o.parked.devices.iter_mut() {
+                d.option = new.to_string();
+            }
+        }
+        for d in self.devices.values_mut().filter(|d| d.option == old) {
+            d.option = new.to_string();
+        }
+        self.touch();
+    }
+
+    pub fn delete_option(&mut self, name: &str) {
+        self.set_option_active(name, true);
+        self.options.retain(|o| o.name != name);
+        for d in self.devices.values_mut().filter(|d| d.option == name) {
+            d.option.clear();
+        }
+        self.touch();
+    }
+
+    fn unpark_option(&mut self, k: usize) -> (usize, usize) {
+        let parked = std::mem::take(&mut self.options[k].parked);
+        let r = (parked.devices.len(), parked.wires.len());
+        for n in parked.nodes {
+            if self.nodes.contains_key(&n.id) {
+                continue;
+            }
+            // a junction merged away meanwhile: split the line running through it again
+            let through = self.wires.values().find(|w| {
+                w.sheet == n.sheet
+                    && match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                        (Some(a), Some(b)) => point_on_segment([n.x, n.y], [a.x, a.y], [b.x, b.y], 0.05),
+                        _ => false,
+                    }
+            });
+            let split = through.map(|w| w.id);
+            let nid = n.id;
+            self.nodes.insert(n.id, n);
+            if let Some(wid) = split {
+                let w = self.wires[&wid].clone();
+                let id2 = self.alloc();
+                self.wires.get_mut(&wid).unwrap().b = nid;
+                self.wires.insert(id2, Wire { id: id2, a: nid, ..w });
+            }
+        }
+        for w in parked.wires {
+            self.wires.insert(w.id, w);
+        }
+        for g in parked.gates {
+            self.gates.insert(g.id, g);
+        }
+        for d in parked.devices {
+            self.devices.insert(d.id, d);
+        }
+        r
+    }
 
     pub fn node_at(&self, sheet: Id, p: [f32; 2]) -> Option<Id> {
         self.nodes
