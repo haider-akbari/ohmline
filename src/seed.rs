@@ -2014,6 +2014,8 @@ impl<'a> Demo<'a> {
         let id = self.p.create_device(comp, 1).unwrap();
         let d = self.p.devices.get_mut(&id).unwrap();
         d.name = name.into();
+        // a reference named here keeps its name
+        d.sig_auto = false;
         id
     }
     fn term(&mut self, comp: &str, strip: &str, no: &str) -> Id {

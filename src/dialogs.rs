@@ -31,6 +31,7 @@ impl App {
         let mut cancel = false;
         if let Some(pr) = self.props {
             let title = match pr {
+                Props::Device(id) if self.project.devices.get(&id).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) => "Signal Reference",
                 Props::Device(_) => "Device Properties",
                 Props::Wire(_) => "Wire Properties",
                 Props::Text(_) => "Text Properties",

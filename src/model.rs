@@ -1513,6 +1513,14 @@ pub struct Device {
     /// G38: PLC channel data per component pin: address (e.g. `%Q0.5`) and comment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<u32, PlcChannel>,
+    /// Signal reference whose name follows the signal: a TO reference takes the signal of the
+    /// connection it sits on, a FROM reference the name of the TO reference it is linked to.
+    /// Off once the user types a name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sig_auto: bool,
+    /// FROM reference: the TO reference it continues ("Connect to").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_link: Option<Id>,
 }
 
 /// A device pin (G41 core ends).
@@ -2618,7 +2626,8 @@ impl Project {
         let comp = self.library.component(comp_name, version)?.clone();
         let id = self.alloc();
         let name = match comp.kind {
-            CompKind::SignalRef => "SIG".to_string(),
+            // named by its signal (sig_auto) once connected or linked
+            CompKind::SignalRef => String::new(),
             CompKind::Terminal => "X1".to_string(),
             CompKind::Device => self.next_device_name(&comp.letter_code, "", ""),
         };
@@ -2639,6 +2648,8 @@ impl Project {
             shown_attrs: BTreeSet::new(),
             option: String::new(),
             channels: BTreeMap::new(),
+            sig_auto: comp.kind == CompKind::SignalRef,
+            sig_link: None,
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);

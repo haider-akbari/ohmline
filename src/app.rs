@@ -695,6 +695,10 @@ impl App {
                 self.clear_selection();
             }
             self.derived = engine::compute(&self.project);
+            // signal references follow their signal
+            if engine::sync_signal_refs(&mut self.project, &self.derived) {
+                self.derived = engine::compute(&self.project);
+            }
             // report sheets follow the data: a page set that no longer matches is redone
             // before anything draws or exports it (G26)
             if crate::reports::sync_report_sheets(&mut self.project, &self.derived) {
@@ -3350,6 +3354,75 @@ mod tests {
             assert!(app.net_at(*a).is_some() && app.net_at(*a) == app.net_at(*b));
         }
         assert_ne!(app.net_at(outs[0]), app.net_at(outs[1]));
+    }
+    #[test]
+    fn signal_references_take_the_signal_and_connect_to_each_other() {
+        use crate::engine::{self, SigDir};
+        use crate::model::DocType;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let fixed_before: Vec<String> = app.project.devices.values().filter(|d| engine::sig_dir(&app.project, d).is_some()).map(|d| d.name.clone()).collect();
+        let s1 = app.project.add_sheet("98", "Signals out", DocType::Schematic);
+        let s2 = app.project.add_sheet("99", "Signals in", DocType::Schematic);
+        let place = |app: &mut super::App, comp: &str, sheet: crate::model::Id, at: [f32; 2]| {
+            assert!(app.project.import_component(&app.lib, comp, 1), "{comp}");
+            let dev = app.project.create_device(comp, 1).unwrap();
+            let gid = app.project.device_gates(dev)[0].id;
+            let g = app.project.gates.get_mut(&gid).unwrap();
+            g.sheet = Some(sheet);
+            g.x = at[0];
+            g.y = at[1];
+            app.project.touch();
+            app.refresh();
+            (dev, app.gate_pin_positions(&app.project.gates[&gid].clone())[0].1)
+        };
+        // a TO reference has no name until it is connected
+        let (to, to_pin) = place(&mut app, "SIG-OUT", s1, [100.0, 60.0]);
+        assert_eq!(engine::sig_dir(&app.project, &app.project.devices[&to]), Some(SigDir::To));
+        assert!(app.project.devices[&to].name.is_empty());
+        // connected to a numbered wire it takes the wire's signal
+        let ids = app.project.add_wire_path(s1, &[[to_pin[0] - 40.0, to_pin[1]], to_pin]);
+        for w in &ids {
+            app.project.wires.get_mut(w).unwrap().number = "W7".into();
+        }
+        app.project.touch();
+        app.refresh();
+        assert_eq!(app.project.devices[&to].name, "W7");
+        // a FROM reference on the next page lists it under Connect to, with its page
+        let (from, from_pin) = place(&mut app, "SIG-IN", s2, [60.0, 60.0]);
+        let cands = engine::sig_connect_candidates(&app.project, from);
+        assert_eq!(cands.len(), 1, "{cands:?}");
+        assert_eq!(cands[0].0, to);
+        assert!(cands[0].1.starts_with("W7"), "{}", cands[0].1);
+        assert!(engine::connect_sig_refs(&mut app.project, from, to));
+        app.refresh();
+        assert_eq!(app.project.devices[&from].name, "W7");
+        let pot = |app: &super::App, dev: crate::model::Id| {
+            let i = app.derived.pins.iter().position(|p| p.device == dev).unwrap();
+            app.derived.pot_of_pin[i]
+        };
+        assert_eq!(pot(&app, from), pot(&app, to));
+        let _ = from_pin;
+        // paired now: neither is offered any more; a renumbered wire renames both
+        assert!(engine::sig_connect_candidates(&app.project, from).is_empty());
+        for w in &ids {
+            app.project.wires.get_mut(w).unwrap().number = "W12".into();
+        }
+        app.project.touch();
+        app.refresh();
+        assert_eq!((app.project.devices[&to].name.as_str(), app.project.devices[&from].name.as_str()), ("W12", "W12"));
+        // a TO on an unnumbered connection gets a new name of its own
+        let (to2, to2_pin) = place(&mut app, "SIG-OUT", s1, [100.0, 100.0]);
+        app.project.add_wire_path(s1, &[[to2_pin[0] - 40.0, to2_pin[1]], to2_pin]);
+        app.project.touch();
+        app.refresh();
+        let n2 = app.project.devices[&to2].name.clone();
+        assert!(n2.starts_with('S') && n2 != "W12", "{n2}");
+        // references named by hand keep their names
+        let fixed_after: Vec<String> = app.project.devices.values().filter(|d| engine::sig_dir(&app.project, d).is_some() && !d.sig_auto).map(|d| d.name.clone()).collect();
+        assert_eq!(fixed_before, fixed_after);
     }
     #[test]
     fn component_change_offers_only_the_same_device_structure() {

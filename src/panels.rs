@@ -769,7 +769,8 @@ impl App {
         let items: Vec<(String, u32, String)> = self.lib.current_components().filter(|c| c.kind == CompKind::SignalRef).map(|c| (c.name.clone(), c.version, c.description.clone())).collect();
         for (n, v, d) in items {
             let sel = self.lib_sel == Some(LibSel::Comp(n.clone(), v));
-            let r = Self::lib_row(ui, w, 16.0, None, false, &n, &d, sel);
+            let shown = if n.to_uppercase().contains("OUT") { "Signal TO" } else { "Signal FROM" };
+            let r = Self::lib_row(ui, w, 16.0, None, false, shown, &d, sel);
             if r.clicked() {
                 action = Some((n.clone(), v, false));
             }

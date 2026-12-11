@@ -647,6 +647,31 @@ impl App {
             let gate = matches!(self.sel, Some(Sel::Gate(_)));
             let wire = matches!(self.sel, Some(Sel::Wire(_)));
             let any = self.sel.is_some();
+            // a signal reference: no component commands, but Connect to
+            let sig_dev = match self.sel {
+                Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|x| x.device).filter(|d| self.project.devices.get(d).and_then(|x| self.project.device_comp(x)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)),
+                _ => None,
+            };
+            if let Some(sd) = sig_dev {
+                let cands = crate::engine::sig_connect_candidates(&self.project, sd);
+                ui.add_enabled_ui(!cands.is_empty(), |ui| {
+                    ui.menu_button("Connect to", |ui| {
+                        for (o, label) in &cands {
+                            if item(ui, label, "", true) {
+                                self.checkpoint();
+                                crate::engine::connect_sig_refs(&mut self.project, sd, *o);
+                                let n = self.project.devices[&sd].name.clone();
+                                self.log(format!("I - Signal references connected: {n}"));
+                            }
+                        }
+                    });
+                });
+                if item(ui, "Signal Reference Properties...", "", true) {
+                    self.open_props_for_sel();
+                }
+                ui.separator();
+            }
+            let comp_gate = gate && sig_dev.is_none();
             if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gate) {
                 self.cut_selection();
             }
@@ -717,16 +742,18 @@ impl App {
                 }
             });
             // places the device's next symbol that is not on a sheet yet
-            if item(ui, "Place New Device View...", "", gate) {
+            if comp_gate && item(ui, "Place New Device View...", "", true) {
                 self.place_next_unplaced();
             }
-            if item(ui, "Highlight all symbols", "", gate) {
+            if comp_gate && item(ui, "Highlight all symbols", "", true) {
                 if let Some(Sel::Gate(g)) = self.sel {
                     let dev = self.project.gates[&g].device;
                     self.hi_gates = self.project.device_gates(dev).iter().filter(|x| x.sheet.is_some()).map(|x| x.id).collect();
                 }
             }
-            item(ui, "Swap Symbol", "", false);
+            if comp_gate {
+                item(ui, "Swap Symbol", "", false);
+            }
             // Jump: the other placed symbols of the device (master <-> slaves), or the other
             // occurrences of a signal reference
             let targets: Vec<(String, Id)> = match self.sel {
@@ -771,8 +798,10 @@ impl App {
             }
             item(ui, "Signal Format...", "", false);
             ui.separator();
-            item(ui, "Ignore for Cabling Table", "", false);
-            ui.separator();
+            if sig_dev.is_none() {
+                item(ui, "Ignore for Cabling Table", "", false);
+                ui.separator();
+            }
             if item(ui, "Sheet Properties...", "", true) {
                 self.checkpoint();
                 self.props = Some(Props::Sheet(self.cur_sheet));
@@ -781,13 +810,13 @@ impl App {
                 Some(Sel::Gate(g)) => self.project.devices.get(&self.project.gates[&g].device).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false),
                 _ => false,
             };
-            if item(ui, "Cabling Table...", "", is_term) {
+            if is_term && item(ui, "Cabling Table...", "", true) {
                 self.open_report(3);
             }
             if item(ui, "Connection Properties...", "", wire) {
                 self.open_props_for_sel();
             }
-            if item(ui, "Device Properties...", "", gate) {
+            if sig_dev.is_none() && item(ui, "Device Properties...", "", gate) {
                 self.open_props_for_sel();
             }
             if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
