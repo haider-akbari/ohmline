@@ -254,6 +254,10 @@ pub struct App {
     pub(crate) wire_color: String,
     pub(crate) wire_section: String,
     pub(crate) text_h: f32,
+    /// style for new free texts (format bar)
+    pub(crate) text_style: TextStyle,
+    /// a selection handle being dragged (field / image edge or corner, text size)
+    pub(crate) resize: Option<crate::input::Resize>,
     pub(crate) shot: Option<Shot>,
     pub(crate) last_title: String,
     pub(crate) focus_canvas: bool,
@@ -500,6 +504,8 @@ impl App {
             wire_color: "BK".into(),
             wire_section: "1.5".into(),
             text_h: 2.5,
+            text_style: TextStyle::default(),
+            resize: None,
             shot: shot.map(|path| Shot { path, frame: 0, requested: false, done: Arc::new(Mutex::new(None)) }),
             last_title: String::new(),
             focus_canvas: false,
@@ -1434,8 +1440,8 @@ impl App {
             }
         }
         for t in self.project.texts.values().filter(|t| t.sheet == self.cur_sheet) {
-            let w = t.text.chars().count() as f32 * t.h * 0.6;
-            if mm[0] >= t.x && mm[0] <= t.x + w && (mm[1] - t.y).abs() < t.h {
+            let (lo, hi) = crate::input::text_box(t);
+            if mm[0] >= lo[0] && mm[0] <= hi[0] && mm[1] >= lo[1] - 0.3 && mm[1] <= hi[1] + 0.3 {
                 return Some(Sel::Text(t.id));
             }
         }
@@ -2074,8 +2080,8 @@ impl App {
             }
             Some(Sel::Text(t)) => {
                 if let Some(tx) = self.project.texts.get(&t) {
-                    let w = tx.text.chars().count() as f32 * tx.h * 0.6;
-                    pen.rect([tx.x - 0.5, tx.y - tx.h * 0.7], [tx.x + w, tx.y + tx.h * 0.7], 0.2, SEL, None);
+                    let (lo, hi) = crate::input::text_box(tx);
+                    pen.rect(lo, hi, 0.2, SEL, None);
                 }
             }
             Some(Sel::Label(g, slot)) => {
@@ -2097,6 +2103,11 @@ impl App {
                 }
             }
             None => {}
+        }
+        // resize handles of a single selected field, image or text
+        let hs = 3.0 / self.zoom.max(0.01);
+        for (_, q) in self.selection_handles() {
+            pen.rect([q[0] - hs, q[1] - hs], [q[0] + hs, q[1] + hs], 0.1, SEL, Some([255, 255, 255]));
         }
         self.draw_tool_preview(&mut pen, &clip, rect);
         self.draw_overlays(&mut pen, &clip, rect, mid_start);
@@ -2156,33 +2167,28 @@ impl Pen for EguiPen {
         }
     }
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
-        let size = h * self.z * 1.3;
-        if size < 3.2 || s.is_empty() {
-            return;
+        self.text_face(p, h, s, align, vertical, c, if mono { TextFont::Mono } else { TextFont::Sans }, false, false);
+    }
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+        if !crate::fonts::ready() {
+            return self.text_styled_fallback(p, h, s, align, c, st);
         }
-        let fam = if mono { FontFamily::Monospace } else { FontFamily::Proportional };
-        let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
-        let gs = galley.size();
-        let at = self.p(p);
-        if vertical {
-            let dx = match align {
-                Align::Left => 0.0,
-                Align::Center => gs.x / 2.0,
-                Align::Right => gs.x,
+        self.text_face(p, h, s, align, false, c, st.font, st.bold, st.italic);
+        if st.underline && !s.is_empty() {
+            let w = crate::render::text_width(s, h, st.font == TextFont::Mono);
+            let x0 = match align {
+                Align::Left => p[0],
+                Align::Center => p[0] - w / 2.0,
+                Align::Right => p[0] - w,
             };
-            let pos = pos2(at.x - gs.y / 2.0, at.y + dx);
-            self.painter.add(egui::epaint::TextShape::new(pos, galley, c32(c)).with_angle(-std::f32::consts::FRAC_PI_2));
-        } else {
-            let x = match align {
-                Align::Left => at.x,
-                Align::Center => at.x - gs.x / 2.0,
-                Align::Right => at.x - gs.x,
-            };
-            self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
+            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
         }
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
-        // egui ships no bold face: the text twice, a stroke's width apart
+        if crate::fonts::ready() {
+            return self.text_face(p, h, s, align, vertical, c, TextFont::Sans, true, false);
+        }
+        // headless: the text twice, a stroke's width apart
         let d = (h * 0.06).max(0.7 / self.z.max(1e-3));
         self.text(p, h, s, align, vertical, c, false);
         let q = if vertical { [p[0], p[1] - d] } else { [p[0] + d, p[1]] };
@@ -2222,6 +2228,70 @@ impl Pen for EguiPen {
             }
             y += step_y;
         }
+    }
+}
+
+impl EguiPen {
+    /// Text in a drawing font face; the em is 1.25 × the text height, as in the PDF.
+    #[allow(clippy::too_many_arguments)]
+    fn text_face(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, font: TextFont, bold: bool, italic: bool) {
+        let size = h * self.z * if crate::fonts::ready() { 1.25 } else { 1.3 };
+        if size < 3.2 || s.is_empty() {
+            return;
+        }
+        let fam = crate::fonts::family(font, bold, italic);
+        let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
+        let gs = galley.size();
+        let at = self.p(p);
+        if vertical {
+            let dx = match align {
+                Align::Left => 0.0,
+                Align::Center => gs.x / 2.0,
+                Align::Right => gs.x,
+            };
+            let pos = pos2(at.x - gs.y / 2.0, at.y + dx);
+            self.painter.add(egui::epaint::TextShape::new(pos, galley, c32(c)).with_angle(-std::f32::consts::FRAC_PI_2));
+        } else {
+            let x = match align {
+                Align::Left => at.x,
+                Align::Center => at.x - gs.x / 2.0,
+                Align::Right => at.x - gs.x,
+            };
+            self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
+        }
+    }
+    fn text_styled_fallback(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+        let size = h * self.z * 1.3;
+        if size < 3.2 || s.is_empty() {
+            return;
+        }
+        let fam = if st.font == TextFont::Mono { FontFamily::Monospace } else { FontFamily::Proportional };
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            s,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::new(size, fam),
+                color: c32(c),
+                italics: st.italic,
+                underline: if st.underline { Stroke::new((size * 0.07).max(1.0), c32(c)) } else { Stroke::NONE },
+                ..Default::default()
+            },
+        );
+        let galley = self.painter.layout_job(job);
+        let gs = galley.size();
+        let at = self.p(p);
+        let x = match align {
+            Align::Left => at.x,
+            Align::Center => at.x - gs.x / 2.0,
+            Align::Right => at.x - gs.x,
+        };
+        let pos = pos2(x, at.y - gs.y / 2.0);
+        if st.bold {
+            let d = (size * 0.05).max(0.7);
+            self.painter.galley(pos + vec2(d, 0.0), galley.clone(), c32(c));
+        }
+        self.painter.galley(pos, galley, c32(c));
     }
 }
 
@@ -3145,6 +3215,63 @@ mod tests {
         assert_eq!(back.plates, app.project.plates);
     }
     #[test]
+    fn field_and_text_resize_handles_text_styles_and_project_frame() {
+        use crate::input::{Resize, ResizeWhat};
+        use super::Sel;
+        use crate::model::{DocType, FreeText, TextFont, TextStyle};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).unwrap().id;
+        app.cur_sheet = sheet;
+        // a field: drag its bottom-right corner and its left edge
+        let fid = *app.project.fields.keys().next().expect("demo has a field");
+        app.project.fields.get_mut(&fid).unwrap().sheet = sheet;
+        app.sel = Some(Sel::Field(fid));
+        let f0 = app.project.fields[&fid].clone();
+        let hs = app.selection_handles();
+        assert_eq!(hs.len(), 8);
+        let br = hs[4].1;
+        assert_eq!(app.hit_handle([br[0] + 0.1, br[1] - 0.1]), Some(ResizeWhat::Field(fid, 4)));
+        app.resize = Some(Resize { what: ResizeWhat::Field(fid, 4), start: br, before: app.project.clone() });
+        app.resize_to([br[0] + 20.0, br[1] + 12.0]);
+        let f1 = app.project.fields[&fid].clone();
+        assert_eq!(f1.hi[0].max(f1.lo[0]), f0.hi[0].max(f0.lo[0]) + 20.0);
+        assert_eq!(f1.hi[1].max(f1.lo[1]), f0.hi[1].max(f0.lo[1]) + 12.0);
+        // an edge never crosses the opposite one
+        app.resize = Some(Resize { what: ResizeWhat::Field(fid, 7), start: hs[7].1, before: app.project.clone() });
+        app.resize_to([1000.0, 0.0]);
+        let f2 = &app.project.fields[&fid];
+        assert!(f2.lo[0] < f2.hi[0]);
+        // a text: the corner handle scales its height
+        let id = app.project.alloc();
+        let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]) };
+        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style });
+        app.clear_selection();
+        app.sel = Some(Sel::Text(id));
+        let hs = app.selection_handles();
+        assert_eq!(hs.len(), 1);
+        let p = hs[0].1;
+        app.resize = Some(Resize { what: ResizeWhat::Text(id), start: p, before: app.project.clone() });
+        app.resize_to([50.0 + (p[0] - 50.0) * 2.0, p[1]]);
+        assert!((app.project.texts[&id].h - 5.0).abs() < 0.05, "{}", app.project.texts[&id].h);
+        // the style survives saving and reaches the PDF (Courier, slanted, stroked, red, underlined)
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.texts[&id].style, style);
+        app.refresh();
+        let mut opts = crate::render::PdfOptions::default();
+        opts.compress = false;
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &[sheet], opts)).to_string();
+        assert!(pdf.contains("/F14 ") && pdf.contains("/BaseFont /Courier-BoldOblique") && pdf.contains("0.784 0.000 0.000 rg"));
+        // a plain text stores no style
+        app.project.texts.get_mut(&id).unwrap().style = TextStyle::default();
+        assert!(!serde_json::to_string(&app.project.texts[&id]).unwrap().contains("style"));
+        // Format > Project Plot Frame
+        let f = app.resolve_frame_by_name("DACI A3").expect("DACI A3");
+        app.apply_project_frame(f);
+        assert_eq!(app.project.frame.name, "DACI A3");
+        assert_eq!(app.project.sheet_frame(sheet).name, "DACI A3");
+    }
+    #[test]
     fn daci_frames_are_built_in_with_bold_cover_texts_and_page_edge() {
         use crate::model::{DocType, FrameGraphic, FrameScope, Paper};
         let ctx = eframe::egui::Context::default();
@@ -3180,7 +3307,7 @@ mod tests {
         let mut opts = crate::render::PdfOptions::default();
         opts.compress = false;
         let plain = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &which, opts)).to_string();
-        assert!(plain.contains("2 Tr"), "bold cover texts");
+        assert!(plain.contains("/F5 ") && plain.contains("/BaseFont /Helvetica-Bold"), "bold cover texts");
         if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
             let _ = std::fs::write(std::path::Path::new(&dir).join("daci.pdf"), &pdf);
         }

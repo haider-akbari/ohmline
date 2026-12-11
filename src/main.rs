@@ -22,6 +22,7 @@ mod listpages;
 mod macros;
 mod options_ui;
 mod cables_ui;
+mod fonts;
 mod frames_daci;
 mod panel_ui;
 mod plc_ui;
@@ -37,27 +38,8 @@ use eframe::egui;
 
 fn load_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let try_load = |names: &[&str]| -> Option<Vec<u8>> {
-        names.iter().find_map(|n| std::fs::read(format!("{windir}\\Fonts\\{n}")).ok())
-    };
-    if let Some(data) = try_load(&["tahoma.ttf", "segoeui.ttf", "arial.ttf"]) {
-        fonts.font_data.insert("ui_sys".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui_sys".into());
-    }
-    // bold face for tree roots (the project name is bold in the original's trees)
-    if let Some(data) = try_load(&["tahomabd.ttf", "segoeuib.ttf", "arialbd.ttf"]) {
-        fonts.font_data.insert("ui_bold".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-        let mut fam = vec!["ui_bold".to_string()];
-        fam.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
-        fonts.families.insert(egui::FontFamily::Name("bold".into()), fam);
-    }
-    let prop = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    fonts.families.entry(egui::FontFamily::Name("bold".into())).or_insert(prop);
-    if let Some(data) = try_load(&["consola.ttf", "cour.ttf"]) {
-        fonts.font_data.insert("mono_sys".into(), std::sync::Arc::new(egui::FontData::from_owned(data)));
-        fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "mono_sys".into());
-    }
+    // Arial for the whole interface and the drawing (installed Arial on Windows, else the bundled one)
+    fonts::install(&mut fonts);
     ctx.set_fonts(fonts);
 }
 

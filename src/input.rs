@@ -902,6 +902,32 @@ impl App {
 
         match self.tool.clone() {
             Tool::Select => {
+                // a selection handle: resize the field / image, scale the text
+                if resp.drag_started_by(egui::PointerButton::Primary) {
+                    let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
+                    if let Some(w) = origin.and_then(|o| self.hit_handle(o)) {
+                        self.resize = Some(Resize { what: w, start: origin.unwrap(), before: self.project.clone() });
+                    }
+                }
+                if self.resize.is_some() {
+                    if resp.dragged_by(egui::PointerButton::Primary) {
+                        if let Some(cur) = press_mm {
+                            self.resize_to(cur);
+                        }
+                    }
+                    if resp.drag_stopped() {
+                        let r = self.resize.take().unwrap();
+                        if r.before != self.project {
+                            self.undo.push(r.before);
+                            self.redo.clear();
+                            self.log(match r.what {
+                                ResizeWhat::Text(..) => "I - Text resized",
+                                _ => "I - Resized",
+                            });
+                        }
+                    }
+                    return;
+                }
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
                     if let Some(o) = origin {
@@ -1345,7 +1371,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into() });
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));
@@ -1524,6 +1550,18 @@ impl App {
             return;
         }
         let Some(mm) = self.mouse_mm else { return };
+        if let Some(w) = self.resize.as_ref().map(|r| r.what).or_else(|| self.hit_handle(mm)) {
+            ctx.set_cursor_icon(match w {
+                ResizeWhat::Text(..) => egui::CursorIcon::ResizeNwSe,
+                ResizeWhat::Field(_, i) | ResizeWhat::Image(_, i) => match i {
+                    0 | 4 => egui::CursorIcon::ResizeNwSe,
+                    2 | 6 => egui::CursorIcon::ResizeNeSw,
+                    1 | 5 => egui::CursorIcon::ResizeVertical,
+                    _ => egui::CursorIcon::ResizeHorizontal,
+                },
+            });
+            return;
+        }
         if self.hit_node(mm).is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Move);
             return;
@@ -2040,5 +2078,129 @@ impl App {
             }
             self.show_rotdlg = open;
         }
+    }
+}
+
+// ───────────── selection handles (resize) ─────────────
+
+/// What a selection handle changes: a field's or image's edge/corner (0 = top left, clockwise
+/// to 7 = left edge) or a free text's size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ResizeWhat {
+    Field(Id, u8),
+    Image(Id, u8),
+    Text(Id),
+}
+
+#[derive(Clone)]
+pub(crate) struct Resize {
+    pub what: ResizeWhat,
+    pub start: [f32; 2],
+    pub before: Project,
+}
+
+/// The eight handle points of a rectangle, clockwise from the top left.
+pub(crate) fn rect_handles(lo: [f32; 2], hi: [f32; 2]) -> [[f32; 2]; 8] {
+    let (mx, my) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+    [[lo[0], lo[1]], [mx, lo[1]], [hi[0], lo[1]], [hi[0], my], [hi[0], hi[1]], [mx, hi[1]], [lo[0], hi[1]], [lo[0], my]]
+}
+
+/// Move the edges handle `i` holds to `p`; at least `min` mm wide and high.
+pub(crate) fn drag_rect(lo: [f32; 2], hi: [f32; 2], i: u8, p: [f32; 2], min: f32) -> ([f32; 2], [f32; 2]) {
+    let (mut lo, mut hi) = (lo, hi);
+    if matches!(i, 0 | 6 | 7) {
+        lo[0] = p[0].min(hi[0] - min);
+    }
+    if matches!(i, 2 | 3 | 4) {
+        hi[0] = p[0].max(lo[0] + min);
+    }
+    if matches!(i, 0 | 1 | 2) {
+        lo[1] = p[1].min(hi[1] - min);
+    }
+    if matches!(i, 4 | 5 | 6) {
+        hi[1] = p[1].max(lo[1] + min);
+    }
+    (lo, hi)
+}
+
+/// The box of a free text on the sheet (as drawn and picked).
+pub(crate) fn text_box(t: &FreeText) -> ([f32; 2], [f32; 2]) {
+    let slant = if t.style.italic { t.h * 0.25 } else { 0.0 };
+    let w = render::text_width(&t.text, t.h, t.style.font == TextFont::Mono).max(t.h) + slant;
+    ([t.x - 0.5, t.y - t.h * 0.7], [t.x + w, t.y + t.h * 0.7])
+}
+
+fn norm(lo: [f32; 2], hi: [f32; 2]) -> ([f32; 2], [f32; 2]) {
+    ([lo[0].min(hi[0]), lo[1].min(hi[1])], [lo[0].max(hi[0]), lo[1].max(hi[1])])
+}
+
+impl App {
+    /// Handles of the single selected field, image or text: (what, point).
+    pub(crate) fn selection_handles(&self) -> Vec<(ResizeWhat, [f32; 2])> {
+        if self.has_multi_selection() {
+            return vec![];
+        }
+        match self.sel {
+            Some(Sel::Field(id)) => match self.project.fields.get(&id) {
+                Some(f) => {
+                    let (lo, hi) = norm(f.lo, f.hi);
+                    rect_handles(lo, hi).iter().enumerate().map(|(i, p)| (ResizeWhat::Field(id, i as u8), *p)).collect()
+                }
+                None => vec![],
+            },
+            Some(Sel::Image(id)) => match self.project.images.get(&id) {
+                Some(im) => rect_handles([im.x, im.y], [im.x + im.w, im.y + im.h]).iter().enumerate().map(|(i, p)| (ResizeWhat::Image(id, i as u8), *p)).collect(),
+                None => vec![],
+            },
+            Some(Sel::Text(id)) => match self.project.texts.get(&id) {
+                Some(t) => vec![(ResizeWhat::Text(id), text_box(t).1)],
+                None => vec![],
+            },
+            _ => vec![],
+        }
+    }
+
+    /// The handle under a sheet point (5 px around it).
+    pub(crate) fn hit_handle(&self, mm: [f32; 2]) -> Option<ResizeWhat> {
+        let tol = 5.0 / self.zoom.max(0.01);
+        self.selection_handles().into_iter().find(|(_, p)| (p[0] - mm[0]).abs() <= tol && (p[1] - mm[1]).abs() <= tol).map(|h| h.0)
+    }
+
+    /// Follow a handle drag: edges on the half grid, text height in 0.1 mm steps.
+    pub(crate) fn resize_to(&mut self, cur: [f32; 2]) {
+        let Some(r) = self.resize.clone() else { return };
+        let g = (self.project.settings.grid_mm / 2.0).max(0.5);
+        let q = [snap(cur[0], g), snap(cur[1], g)];
+        match r.what {
+            ResizeWhat::Field(id, i) => {
+                let Some(f0) = r.before.fields.get(&id) else { return };
+                let (lo, hi) = norm(f0.lo, f0.hi);
+                let (lo, hi) = drag_rect(lo, hi, i, q, g);
+                if let Some(f) = self.project.fields.get_mut(&id) {
+                    f.lo = lo;
+                    f.hi = hi;
+                }
+            }
+            ResizeWhat::Image(id, i) => {
+                let Some(im0) = r.before.images.get(&id) else { return };
+                let (lo, hi) = drag_rect([im0.x, im0.y], [im0.x + im0.w, im0.y + im0.h], i, cur, 1.0);
+                if let Some(im) = self.project.images.get_mut(&id) {
+                    im.x = lo[0];
+                    im.y = lo[1];
+                    im.w = hi[0] - lo[0];
+                    im.h = hi[1] - lo[1];
+                }
+            }
+            ResizeWhat::Text(id) => {
+                let Some(t0) = r.before.texts.get(&id) else { return };
+                let d0 = (r.start[0] - t0.x).max(0.5);
+                let k = ((cur[0] - t0.x) / d0).max(0.05);
+                let h = ((t0.h * k) * 10.0).round() / 10.0;
+                if let Some(t) = self.project.texts.get_mut(&id) {
+                    t.h = h.clamp(0.5, 100.0);
+                }
+            }
+        }
+        self.project.touch();
     }
 }

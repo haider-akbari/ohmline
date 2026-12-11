@@ -1705,6 +1705,56 @@ pub struct FreeText {
     pub y: f32,
     pub h: f32,
     pub text: String,
+    /// Font (Arial, Times New Roman, Calibri, Courier New), emphasis and colour (bottom format bar)
+    #[serde(default, skip_serializing_if = "TextStyle::is_plain")]
+    pub style: TextStyle,
+}
+
+/// Typeface of a free text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextFont {
+    /// Arial
+    #[default]
+    Sans,
+    /// Courier New
+    Mono,
+    /// Times New Roman
+    Serif,
+    /// Calibri
+    Calibri,
+}
+
+impl TextFont {
+    pub const ALL: [TextFont; 4] = [TextFont::Sans, TextFont::Serif, TextFont::Calibri, TextFont::Mono];
+    pub fn name(self) -> &'static str {
+        match self {
+            TextFont::Sans => "Arial",
+            TextFont::Serif => "Times New Roman",
+            TextFont::Calibri => "Calibri",
+            TextFont::Mono => "Courier New",
+        }
+    }
+}
+
+/// Look of a free text: typeface, bold, italic, underline and colour (`None` = drawing ink).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextStyle {
+    #[serde(default)]
+    pub font: TextFont,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+}
+
+impl TextStyle {
+    pub fn is_plain(&self) -> bool {
+        *self == TextStyle::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

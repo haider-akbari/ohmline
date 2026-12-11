@@ -802,12 +802,12 @@ impl App {
                         BottomTab::Messages => {
                             for m in &self.messages {
                                 let col = if m.starts_with("E -") { Color32::from_rgb(180, 0, 0) } else { Color32::BLACK };
-                                ui.label(egui::RichText::new(m).font(FontId::monospace(13.0)).color(col));
+                                ui.label(egui::RichText::new(m).font(FontId::proportional(13.0)).color(col));
                             }
                         }
                         BottomTab::Results => {
                             if self.derived.checks.is_empty() {
-                                ui.label(egui::RichText::new("No problems found.").font(FontId::monospace(13.0)));
+                                ui.label(egui::RichText::new("No problems found.").font(FontId::proportional(13.0)));
                             }
                             for c in &self.derived.checks {
                                 let (tag, col) = match c.severity {
@@ -815,7 +815,7 @@ impl App {
                                     Severity::Warning => ("W -", Color32::from_rgb(170, 110, 0)),
                                     Severity::Info => ("I -", Color32::from_rgb(60, 60, 60)),
                                 };
-                                let r = ui.add(egui::Label::new(egui::RichText::new(format!("{tag} {}", c.text)).font(FontId::monospace(13.0)).color(col)).sense(Sense::click()));
+                                let r = ui.add(egui::Label::new(egui::RichText::new(format!("{tag} {}", c.text)).font(FontId::proportional(13.0)).color(col)).sense(Sense::click()));
                                 if r.clicked() {
                                     if let Some(s) = c.sheet {
                                         goto = Some((s, c.at));
@@ -1026,6 +1026,10 @@ impl App {
                 self.tool = Tool::Select;
             }
             icons::sep(ui);
+            ui.spacing_mut().item_spacing.x = 3.0;
+            self.text_format_bar(ui);
+            ui.spacing_mut().item_spacing.x = 1.0;
+            icons::sep(ui);
             ui.label(format!("Zoom {:.0} %", self.zoom / 3.78 * 100.0));
             icons::sep(ui);
             let sheet = self.project.sheet(self.cur_sheet).map(|s| format!("Sheet {}  –  {}", s.name, s.title)).unwrap_or_else(|| "No sheet open".into());
@@ -1044,5 +1048,85 @@ impl App {
                 self.bottom_tab = BottomTab::Results;
             }
         });
+    }
+}
+
+impl App {
+    /// Text format bar (bottom toolbar): font, size, bold, italic, underline and colour. With
+    /// texts selected it changes them (one undo step per change); otherwise it sets the look of
+    /// the next text inserted.
+    pub(crate) fn text_format_bar(&mut self, ui: &mut egui::Ui) {
+        let sel = self.selected_texts();
+        let (mut st, mut h) = match sel.first().and_then(|t| self.project.texts.get(t)) {
+            Some(t) => (t.style, t.h),
+            None => (self.text_style, self.text_h),
+        };
+        let (st0, h0) = (st, h);
+        let tip = if sel.is_empty() { "for the next text inserted" } else { "for the selected text(s)" };
+        egui::ComboBox::from_id_salt("tf_font").width(118.0).selected_text(st.font.name()).show_ui(ui, |ui| {
+            for f in TextFont::ALL {
+                ui.selectable_value(&mut st.font, f, f.name());
+            }
+        })
+        .response
+        .on_hover_text(format!("Font {tip}"));
+        let dv = ui.add(egui::DragValue::new(&mut h).range(0.5..=100.0).speed(0.1).max_decimals(1).suffix(" mm")).on_hover_text(format!("Text height {tip}"));
+        // a drag on the size is one undo step
+        let continuing = dv.dragged() && !dv.drag_started();
+        egui::ComboBox::from_id_salt("tf_size").width(14.0).selected_text("").show_ui(ui, |ui| {
+            for v in [1.8, 2.0, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0] {
+                ui.selectable_value(&mut h, v, format!("{v} mm"));
+            }
+        });
+        let toggle = |ui: &mut egui::Ui, on: &mut bool, t: egui::RichText, tip: String| {
+            if ui.add(egui::Button::selectable(*on, t).min_size(vec2(22.0, 20.0))).on_hover_text(tip).clicked() {
+                *on = !*on;
+            }
+        };
+        toggle(ui, &mut st.bold, egui::RichText::new("B").strong(), format!("Bold {tip}"));
+        toggle(ui, &mut st.italic, egui::RichText::new("I").italics(), format!("Italic {tip}"));
+        toggle(ui, &mut st.underline, egui::RichText::new("U").underline(), format!("Underline {tip}"));
+        let mut rgb = st.color.unwrap_or(crate::render::INK);
+        if ui.color_edit_button_srgb(&mut rgb).on_hover_text(format!("Colour {tip}")).changed() {
+            st.color = Some(rgb);
+        }
+        if st.color.is_some() && ui.small_button("Auto").on_hover_text("Back to the drawing ink").clicked() {
+            st.color = None;
+        }
+        if st == st0 && h == h0 {
+            return;
+        }
+        if sel.is_empty() {
+            self.text_style = st;
+            self.text_h = h;
+            return;
+        }
+        if !continuing {
+            self.checkpoint();
+        }
+        for id in sel {
+            if let Some(t) = self.project.texts.get_mut(&id) {
+                // only what was changed here goes to every selected text
+                if st.font != st0.font {
+                    t.style.font = st.font;
+                }
+                if st.bold != st0.bold {
+                    t.style.bold = st.bold;
+                }
+                if st.italic != st0.italic {
+                    t.style.italic = st.italic;
+                }
+                if st.underline != st0.underline {
+                    t.style.underline = st.underline;
+                }
+                if st.color != st0.color {
+                    t.style.color = st.color;
+                }
+                if h != h0 {
+                    t.h = h;
+                }
+            }
+        }
+        self.project.touch();
     }
 }
