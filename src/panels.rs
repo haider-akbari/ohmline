@@ -802,12 +802,12 @@ impl App {
                         BottomTab::Messages => {
                             for m in &self.messages {
                                 let col = if m.starts_with("E -") { Color32::from_rgb(180, 0, 0) } else { Color32::BLACK };
-                                ui.label(egui::RichText::new(m).font(FontId::monospace(13.0)).color(col));
+                                ui.label(egui::RichText::new(m).font(FontId::proportional(13.0)).color(col));
                             }
                         }
                         BottomTab::Results => {
                             if self.derived.checks.is_empty() {
-                                ui.label(egui::RichText::new("No problems found.").font(FontId::monospace(13.0)));
+                                ui.label(egui::RichText::new("No problems found.").font(FontId::proportional(13.0)));
                             }
                             for c in &self.derived.checks {
                                 let (tag, col) = match c.severity {
@@ -815,7 +815,7 @@ impl App {
                                     Severity::Warning => ("W -", Color32::from_rgb(170, 110, 0)),
                                     Severity::Info => ("I -", Color32::from_rgb(60, 60, 60)),
                                 };
-                                let r = ui.add(egui::Label::new(egui::RichText::new(format!("{tag} {}", c.text)).font(FontId::monospace(13.0)).color(col)).sense(Sense::click()));
+                                let r = ui.add(egui::Label::new(egui::RichText::new(format!("{tag} {}", c.text)).font(FontId::proportional(13.0)).color(col)).sense(Sense::click()));
                                 if r.clicked() {
                                     if let Some(s) = c.sheet {
                                         goto = Some((s, c.at));

@@ -1208,6 +1208,38 @@ pub struct PdfPen {
     pub ximages: Vec<(usize, u32, u32, Vec<u8>)>,
     /// slant the next texts (italic free texts)
     pub italic: bool,
+    /// font resource for the next texts instead of F1 / F2 (styled texts)
+    pub face: Option<&'static str>,
+}
+
+/// Standard PDF fonts F5..F14 after the base fonts: (resource, BaseFont).
+const PDF_STYLE_FONTS: [(&str, &str); 10] = [
+    ("F5", "Helvetica-Bold"),
+    ("F6", "Helvetica-Oblique"),
+    ("F7", "Helvetica-BoldOblique"),
+    ("F8", "Times-Roman"),
+    ("F9", "Times-Bold"),
+    ("F10", "Times-Italic"),
+    ("F11", "Times-BoldItalic"),
+    ("F12", "Courier-Bold"),
+    ("F13", "Courier-Oblique"),
+    ("F14", "Courier-BoldOblique"),
+];
+
+/// The PDF font resource of a text face: Arial and Calibri as Helvetica, Times New Roman as
+/// Times, Courier New as Courier.
+pub fn pdf_face(f: TextFont, bold: bool, italic: bool) -> &'static str {
+    let i = match (bold, italic) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+    };
+    match f {
+        TextFont::Sans | TextFont::Calibri => ["F1", "F5", "F6", "F7"][i],
+        TextFont::Serif => ["F8", "F9", "F10", "F11"][i],
+        TextFont::Mono => ["F2", "F12", "F13", "F14"][i],
+    }
 }
 
 const K: f32 = 72.0 / 25.4;
@@ -1485,7 +1517,7 @@ impl Pen for PdfPen {
             Align::Right => -width,
         };
         let (x, y) = self.pt(p);
-        let font = if mono { "F2" } else { "F1" };
+        let font = self.face.unwrap_or(if mono { "F2" } else { "F1" });
         // a cross-reference ("/2.D2") becomes a link to that place (G34)
         if c == REF_INK && s.contains('/') {
             let r = if vertical { [x - size * 0.15, y + shift, x + size * 0.85, y + shift + width] } else { [x + shift, y - size * 0.6, x + shift + width, y + size * 0.6] };
@@ -1508,19 +1540,9 @@ impl Pen for PdfPen {
         }
     }
     fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
-        self.italic = st.italic;
-        if st.bold {
-            if !s.is_empty() {
-                self.ops += "q\n";
-                self.stroke_cfg(h * 0.05, c);
-                self.ops += "2 Tr\n";
-                self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
-                self.ops += "Q\n";
-            }
-        } else {
-            self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
-        }
-        self.italic = false;
+        self.face = Some(pdf_face(st.font, st.bold, st.italic));
+        self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
+        self.face = None;
         if st.underline && !s.is_empty() {
             let w = text_width(s, h, st.font == TextFont::Mono);
             let x0 = match align {
@@ -1532,15 +1554,9 @@ impl Pen for PdfPen {
         }
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
-        if s.is_empty() {
-            return;
-        }
-        // Helvetica filled and stroked with a hairline of the same colour (text render mode 2)
-        self.ops += "q\n";
-        self.stroke_cfg(h * 0.05, c);
-        self.ops += "2 Tr\n";
+        self.face = Some("F5");
         self.text(p, h, s, align, vertical, c, false);
-        self.ops += "Q\n";
+        self.face = None;
     }
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let Some(rgba) = img.to_rgba() else {
@@ -1649,6 +1665,7 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
             unicode_list,
             ximages: vec![],
             italic: false,
+            face: None,
         };
         draw_sheet(p, d, s.id, &mut pen);
         pages.push(pen.ops);
@@ -1660,7 +1677,7 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
     }
     let n = pages.len();
     let has_unicode = !unicode_list.is_empty();
-    let base_font_objs = if has_unicode { 10 } else { 5 };
+    let base_font_objs = if has_unicode { 10 } else { 5 } + PDF_STYLE_FONTS.len();
     // objects: 1 catalog, 2 pages, 3 F1, 4 F2, 5 F3, [6 F4 Type0, 7 CIDFont, 8 ToUnicode, 9 FontDescriptor, 10 TTF],
     // then per page: page obj, content obj; then annotations; then XObject images; then outline; [then XMP + OutputIntent]
     let first_page_obj = base_font_objs + 1;
@@ -1739,11 +1756,15 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         ttf_obj.extend_from_slice(b"\nendstream");
         objs.push(ttf_obj);
     }
-    let font_res = if has_unicode {
-        "/F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R"
-    } else {
-        "/F1 3 0 R /F2 4 0 R /F3 5 0 R"
-    };
+    // the standard bold / italic / serif faces after the base fonts
+    let style_first = objs.len() + 1;
+    for (_, base) in PDF_STYLE_FONTS {
+        objs.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding /WinAnsiEncoding >>").into_bytes());
+    }
+    let mut font_res = if has_unicode { "/F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R".to_string() } else { "/F1 3 0 R /F2 4 0 R /F3 5 0 R".to_string() };
+    for (i, (res, _)) in PDF_STYLE_FONTS.iter().enumerate() {
+        font_res += &format!(" /{res} {} 0 R", style_first + i);
+    }
     for (i, ops) in pages.iter().enumerate() {
         let (w, h) = (page_sizes[i][0] * K, page_sizes[i][1] * K);
         let annot_ref = if annots[i].is_empty() {

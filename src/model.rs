@@ -1705,7 +1705,7 @@ pub struct FreeText {
     pub y: f32,
     pub h: f32,
     pub text: String,
-    /// Font, emphasis and colour (bottom format bar)
+    /// Font (Arial, Times New Roman, Calibri, Courier New), emphasis and colour (bottom format bar)
     #[serde(default, skip_serializing_if = "TextStyle::is_plain")]
     pub style: TextStyle,
 }
@@ -1713,17 +1713,25 @@ pub struct FreeText {
 /// Typeface of a free text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextFont {
+    /// Arial
     #[default]
     Sans,
+    /// Courier New
     Mono,
+    /// Times New Roman
+    Serif,
+    /// Calibri
+    Calibri,
 }
 
 impl TextFont {
-    pub const ALL: [TextFont; 2] = [TextFont::Sans, TextFont::Mono];
+    pub const ALL: [TextFont; 4] = [TextFont::Sans, TextFont::Serif, TextFont::Calibri, TextFont::Mono];
     pub fn name(self) -> &'static str {
         match self {
-            TextFont::Sans => "Sans (Helvetica)",
-            TextFont::Mono => "Mono (Courier)",
+            TextFont::Sans => "Arial",
+            TextFont::Serif => "Times New Roman",
+            TextFont::Calibri => "Calibri",
+            TextFont::Mono => "Courier New",
         }
     }
 }

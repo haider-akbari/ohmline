@@ -2167,66 +2167,28 @@ impl Pen for EguiPen {
         }
     }
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
-        let size = h * self.z * 1.3;
-        if size < 3.2 || s.is_empty() {
-            return;
-        }
-        let fam = if mono { FontFamily::Monospace } else { FontFamily::Proportional };
-        let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
-        let gs = galley.size();
-        let at = self.p(p);
-        if vertical {
-            let dx = match align {
-                Align::Left => 0.0,
-                Align::Center => gs.x / 2.0,
-                Align::Right => gs.x,
-            };
-            let pos = pos2(at.x - gs.y / 2.0, at.y + dx);
-            self.painter.add(egui::epaint::TextShape::new(pos, galley, c32(c)).with_angle(-std::f32::consts::FRAC_PI_2));
-        } else {
-            let x = match align {
-                Align::Left => at.x,
-                Align::Center => at.x - gs.x / 2.0,
-                Align::Right => at.x - gs.x,
-            };
-            self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
-        }
+        self.text_face(p, h, s, align, vertical, c, if mono { TextFont::Mono } else { TextFont::Sans }, false, false);
     }
     fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
-        let size = h * self.z * 1.3;
-        if size < 3.2 || s.is_empty() {
-            return;
+        if !crate::fonts::ready() {
+            return self.text_styled_fallback(p, h, s, align, c, st);
         }
-        let fam = if st.font == TextFont::Mono { FontFamily::Monospace } else { FontFamily::Proportional };
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            s,
-            0.0,
-            egui::TextFormat {
-                font_id: FontId::new(size, fam),
-                color: c32(c),
-                italics: st.italic,
-                underline: if st.underline { Stroke::new((size * 0.07).max(1.0), c32(c)) } else { Stroke::NONE },
-                ..Default::default()
-            },
-        );
-        let galley = self.painter.layout_job(job);
-        let gs = galley.size();
-        let at = self.p(p);
-        let x = match align {
-            Align::Left => at.x,
-            Align::Center => at.x - gs.x / 2.0,
-            Align::Right => at.x - gs.x,
-        };
-        let pos = pos2(x, at.y - gs.y / 2.0);
-        if st.bold {
-            let d = (size * 0.05).max(0.7);
-            self.painter.galley(pos + vec2(d, 0.0), galley.clone(), c32(c));
+        self.text_face(p, h, s, align, false, c, st.font, st.bold, st.italic);
+        if st.underline && !s.is_empty() {
+            let w = crate::render::text_width(s, h, st.font == TextFont::Mono);
+            let x0 = match align {
+                Align::Left => p[0],
+                Align::Center => p[0] - w / 2.0,
+                Align::Right => p[0] - w,
+            };
+            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
         }
-        self.painter.galley(pos, galley, c32(c));
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
-        // egui ships no bold face: the text twice, a stroke's width apart
+        if crate::fonts::ready() {
+            return self.text_face(p, h, s, align, vertical, c, TextFont::Sans, true, false);
+        }
+        // headless: the text twice, a stroke's width apart
         let d = (h * 0.06).max(0.7 / self.z.max(1e-3));
         self.text(p, h, s, align, vertical, c, false);
         let q = if vertical { [p[0], p[1] - d] } else { [p[0] + d, p[1]] };
@@ -2266,6 +2228,70 @@ impl Pen for EguiPen {
             }
             y += step_y;
         }
+    }
+}
+
+impl EguiPen {
+    /// Text in a drawing font face; the em is 1.25 × the text height, as in the PDF.
+    #[allow(clippy::too_many_arguments)]
+    fn text_face(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, font: TextFont, bold: bool, italic: bool) {
+        let size = h * self.z * if crate::fonts::ready() { 1.25 } else { 1.3 };
+        if size < 3.2 || s.is_empty() {
+            return;
+        }
+        let fam = crate::fonts::family(font, bold, italic);
+        let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
+        let gs = galley.size();
+        let at = self.p(p);
+        if vertical {
+            let dx = match align {
+                Align::Left => 0.0,
+                Align::Center => gs.x / 2.0,
+                Align::Right => gs.x,
+            };
+            let pos = pos2(at.x - gs.y / 2.0, at.y + dx);
+            self.painter.add(egui::epaint::TextShape::new(pos, galley, c32(c)).with_angle(-std::f32::consts::FRAC_PI_2));
+        } else {
+            let x = match align {
+                Align::Left => at.x,
+                Align::Center => at.x - gs.x / 2.0,
+                Align::Right => at.x - gs.x,
+            };
+            self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
+        }
+    }
+    fn text_styled_fallback(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+        let size = h * self.z * 1.3;
+        if size < 3.2 || s.is_empty() {
+            return;
+        }
+        let fam = if st.font == TextFont::Mono { FontFamily::Monospace } else { FontFamily::Proportional };
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            s,
+            0.0,
+            egui::TextFormat {
+                font_id: FontId::new(size, fam),
+                color: c32(c),
+                italics: st.italic,
+                underline: if st.underline { Stroke::new((size * 0.07).max(1.0), c32(c)) } else { Stroke::NONE },
+                ..Default::default()
+            },
+        );
+        let galley = self.painter.layout_job(job);
+        let gs = galley.size();
+        let at = self.p(p);
+        let x = match align {
+            Align::Left => at.x,
+            Align::Center => at.x - gs.x / 2.0,
+            Align::Right => at.x - gs.x,
+        };
+        let pos = pos2(x, at.y - gs.y / 2.0);
+        if st.bold {
+            let d = (size * 0.05).max(0.7);
+            self.painter.galley(pos + vec2(d, 0.0), galley.clone(), c32(c));
+        }
+        self.painter.galley(pos, galley, c32(c));
     }
 }
 
@@ -3235,7 +3261,7 @@ mod tests {
         let mut opts = crate::render::PdfOptions::default();
         opts.compress = false;
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &[sheet], opts)).to_string();
-        assert!(pdf.contains("/F2 ") && pdf.contains("1 0 0.21 1 ") && pdf.contains("2 Tr") && pdf.contains("0.784 0.000 0.000 rg"));
+        assert!(pdf.contains("/F14 ") && pdf.contains("/BaseFont /Courier-BoldOblique") && pdf.contains("0.784 0.000 0.000 rg"));
         // a plain text stores no style
         app.project.texts.get_mut(&id).unwrap().style = TextStyle::default();
         assert!(!serde_json::to_string(&app.project.texts[&id]).unwrap().contains("style"));
@@ -3281,7 +3307,7 @@ mod tests {
         let mut opts = crate::render::PdfOptions::default();
         opts.compress = false;
         let plain = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &which, opts)).to_string();
-        assert!(plain.contains("2 Tr"), "bold cover texts");
+        assert!(plain.contains("/F5 ") && plain.contains("/BaseFont /Helvetica-Bold"), "bold cover texts");
         if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
             let _ = std::fs::write(std::path::Path::new(&dir).join("daci.pdf"), &pdf);
         }
