@@ -41,10 +41,16 @@ impl App {
                 Props::Field(_) => "Field Properties",
                 Props::Image(_) => "Image Properties",
             };
-            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(420.0).show(ctx, |ui| {
-                changed = self.props_ui(ui, pr);
+            let mut clicked = None;
+            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).scroll(true).default_width(420.0).show_with_footer(
+                ctx,
+                |ui| changed = self.props_ui(ui, pr),
+                // W6: OK / Cancel stay below the scrolling fields
+                |ui| clicked = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]),
+            );
+            {
                 // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
-                match crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]) {
+                match clicked {
                     Some(0) => {
                         self.sheet_area_follow(pr);
                         self.props = None;
@@ -57,10 +63,14 @@ impl App {
                     }
                     _ => {}
                 }
-            });
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 cancel = true;
             }
+        }
+        // W5: the × of the title bar discards the edits, as Cancel and Esc do
+        if !open && self.props.is_some() {
+            cancel = true;
         }
         if changed {
             self.project.touch();

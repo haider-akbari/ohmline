@@ -481,9 +481,9 @@ impl App {
                 if crate::menus::item(ui, "Highlight Conductor Logic Lines of Signal", "F6", true) {
                     act = Some((k, false));
                 }
-                crate::menus::item(ui, "Place", "", false);
-                crate::menus::item(ui, "Signal Format...", "", false);
-                crate::menus::item(ui, "Signal Properties...", "", false);
+                crate::menus::planned(ui, "Place", "");
+                crate::menus::planned(ui, "Signal Format...", "");
+                crate::menus::planned(ui, "Signal Properties...", "");
             });
         }
         if let Some((k, was)) = act {

@@ -18,11 +18,14 @@ pub(crate) struct Dialog<'a> {
     default_size: Option<Vec2>,
     default_width: Option<f32>,
     resizable: bool,
+    /// W6: the body scrolls (default: fixed-size dialogs do; resizable workspaces with their
+    /// own panels and tables fill the window instead)
+    scroll: Option<bool>,
 }
 
 impl<'a> Dialog<'a> {
     pub(crate) fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false }
+        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false, scroll: None }
     }
     pub(crate) fn open(mut self, open: &'a mut bool) -> Self {
         self.open = Some(open);
@@ -40,19 +43,46 @@ impl<'a> Dialog<'a> {
         self.resizable = r;
         self
     }
+    /// W6: make a resizable form dialog scroll inside instead of being clipped.
+    pub(crate) fn scroll(mut self, s: bool) -> Self {
+        self.scroll = Some(s);
+        self
+    }
     /// Windows dialogs cannot be collapsed; kept so call sites read like `egui::Window`.
     pub(crate) fn collapsible(self, _c: bool) -> Self {
         self
     }
 
     pub(crate) fn show<R>(self, ctx: &egui::Context, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        let Dialog { title, open, default_size, default_width, resizable } = self;
+        self.show_parts(ctx, add_contents, None::<fn(&mut egui::Ui)>).map(|r| r.0)
+    }
+
+    /// W6: like `show`, with `footer` (the OK / Cancel row) kept below the scrolling body, so it
+    /// stays reachable however short the browser window is.
+    pub(crate) fn show_with_footer<R, F>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+        footer: impl FnOnce(&mut egui::Ui) -> F,
+    ) -> Option<(R, Option<F>)> {
+        self.show_parts(ctx, add_contents, Some(footer))
+    }
+
+    fn show_parts<R, F>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+        footer: Option<impl FnOnce(&mut egui::Ui) -> F>,
+    ) -> Option<(R, Option<F>)> {
+        let Dialog { title, open, default_size, default_width, resizable, scroll } = self;
+        let scroll = scroll.unwrap_or(!resizable);
         if let Some(o) = &open {
             if !**o {
                 return None;
             }
         }
         let id = Id::unique(("ohm_dialog", title.as_str()));
+        mark_shown(ctx, id);
         let frame = Frame::new()
             .fill(DLG_BG)
             .stroke(Stroke::new(1.0, DLG_BORDER))
@@ -116,14 +146,28 @@ impl<'a> Dialog<'a> {
                     })
                     .inner
             };
-            let inner = if resizable {
-                body(ui)
+            // W6: every dialog body scrolls when it is taller than the space left; the footer
+            // (when there is one) keeps its room below it
+            let foot_h: f32 = ui.data(|d| d.get_temp(id.with("foot_h"))).unwrap_or(0.0);
+            let room = (max_h - TITLE_H - 8.0 - foot_h).max(80.0);
+            let inner = if scroll {
+                egui::ScrollArea::vertical().id_salt(id.with("body")).max_height(room).auto_shrink([!resizable, true]).show(ui, body).inner
             } else {
-                egui::ScrollArea::vertical().id_salt(id.with("body")).max_height(max_h - TITLE_H - 8.0).auto_shrink([true, true]).show(ui, body).inner
+                body(ui)
             };
+            let foot = footer.map(|footer| {
+                let top = ui.cursor().min.y;
+                let f = Frame::new().inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 10 }).show(ui, |ui| {
+                    dialog_spacing(ui);
+                    footer(ui)
+                });
+                let fh = ui.cursor().min.y - top;
+                ui.data_mut(|d| d.insert_temp(id.with("foot_h"), fh));
+                f.inner
+            });
             let used = ui.min_rect().width();
             ui.data_mut(|d| d.insert_temp(width_key, used));
-            inner
+            (inner, foot)
         });
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.top_layer_id().map(|l| l.id == id).unwrap_or(false) {
             close = true;
@@ -135,6 +179,31 @@ impl<'a> Dialog<'a> {
         }
         r.and_then(|r| r.inner)
     }
+}
+
+const SHOWN: &str = "ohm_dialog_shown";
+
+/// W3: note that a dialog is on screen this pass, and whether it just opened.
+fn mark_shown(ctx: &egui::Context, id: Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let prev: u64 = d.get_temp(id.with(SHOWN)).unwrap_or(0);
+        if prev + 1 < pass {
+            d.insert_temp(Id::unique(SHOWN).with("opened"), pass);
+        }
+        d.insert_temp(id.with(SHOWN), pass);
+        d.insert_temp(Id::unique(SHOWN), pass);
+    });
+}
+
+/// W3: (a dialog was on screen in the last pass, one opened in the last pass).
+pub(crate) fn dialog_state(ctx: &egui::Context) -> (bool, bool) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| {
+        let shown: u64 = d.get_temp(Id::unique(SHOWN)).unwrap_or(0);
+        let opened: u64 = d.get_temp(Id::unique(SHOWN).with("opened")).unwrap_or(0);
+        (shown > 0 && shown + 1 >= pass, opened > 0 && opened + 1 >= pass)
+    })
 }
 
 /// Control sizes inside dialogs: 23 px high buttons and fields, Windows spacing.

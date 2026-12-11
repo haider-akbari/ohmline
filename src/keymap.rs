@@ -51,6 +51,7 @@ pub enum Cmd {
     Refresh,
     HighlightSignal,
     FullScreen,
+    FocusDrawing,
     Shortcuts,
     PrevSheet,
     NextSheet,
@@ -59,7 +60,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 45] = [
+    pub const ALL: [Cmd; 46] = [
         Cmd::Connect,
         Cmd::BatchConnect,
         Cmd::WireCorner,
@@ -87,6 +88,7 @@ impl Cmd {
         Cmd::Refresh,
         Cmd::HighlightSignal,
         Cmd::FullScreen,
+        Cmd::FocusDrawing,
         Cmd::New,
         Cmd::Open,
         Cmd::Save,
@@ -149,6 +151,7 @@ impl Cmd {
             Cmd::Refresh => "Refresh",
             Cmd::HighlightSignal => "Highlight signal",
             Cmd::FullScreen => "Full screen",
+            Cmd::FocusDrawing => "Focus on the drawing (hide / show side panels)",
             Cmd::Shortcuts => "Keyboard shortcuts",
             Cmd::PrevSheet => "Previous sheet",
             Cmd::NextSheet => "Next sheet",
@@ -198,11 +201,12 @@ impl Cmd {
             Cmd::InputCoordinates => vec![k(Key::P)],
             Cmd::Settings => vec![k(Key::S)],
             Cmd::Properties => vec![k(Key::F2)],
-            Cmd::Search => vec![k(Key::F3)],
+            Cmd::Search => vec![k(Key::F3), c(Key::F)],
             Cmd::ResetHighlight => vec![s(Key::F3), s(Key::F6)],
             Cmd::Refresh => vec![k(Key::F5)],
             Cmd::HighlightSignal => vec![k(Key::F6)],
             Cmd::FullScreen => vec![k(Key::F11)],
+            Cmd::FocusDrawing => vec![Shortcut::new(Key::F, true, true, false)],
             Cmd::Shortcuts => vec![k(Key::F1), k(Key::Questionmark)],
             Cmd::PrevSheet => vec![k(Key::PageUp)],
             Cmd::NextSheet => vec![k(Key::PageDown)],

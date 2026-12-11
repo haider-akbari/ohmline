@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autosave;
 mod devprops;
 mod dialog;
 mod dialogs;
@@ -29,6 +30,7 @@ mod shapes;
 mod frames_daci;
 mod panel_ui;
 mod plc_ui;
+mod prefs;
 mod wiring;
 mod revision;
 mod revision_ui;

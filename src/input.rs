@@ -28,6 +28,20 @@ impl App {
         if ctx.text_edit_focused() {
             return;
         }
+        // W3: while a dialog is open, the drawing takes keys only after it was clicked again;
+        // a dialog that just opened takes them, so Del, R or C never act on the sheet behind it
+        let (dlg_open, dlg_new) = crate::dialog::dialog_state(ctx);
+        if dlg_new {
+            self.canvas_focus = false;
+        }
+        let press = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
+        if let Some(pos) = press {
+            let on_canvas = self.canvas_rect.contains(pos) && ctx.layer_id_at(pos).map(|l| l.order == egui::Order::Background).unwrap_or(true);
+            self.canvas_focus = on_canvas;
+        }
+        if dlg_open && !self.canvas_focus {
+            return;
+        }
         let m = ctx.input(|i| i.modifiers);
         let plain = !m.command && !m.shift && !m.alt;
         let p = |key: Key| ctx.input(|i| i.key_pressed(key));
@@ -178,6 +192,7 @@ impl App {
                 self.fullscreen = !self.fullscreen;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
             }
+            Cmd::FocusDrawing => self.toggle_focus_drawing(),
             Cmd::Shortcuts => self.show_keys = true,
             Cmd::PrevSheet => self.step_sheet(-1),
             Cmd::NextSheet => self.step_sheet(1),

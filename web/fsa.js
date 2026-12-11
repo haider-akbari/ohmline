@@ -16,6 +16,9 @@ const DXF = [{ description: "AutoCAD DXF drawing", accept: { "application/dxf": 
 
 let libHandle = null;
 let projHandle = null;
+// W1: a picked file becomes the save target only after Ohmline has read it successfully
+let pendingLib = null;
+let pendingProj = null;
 let dirty = false;
 
 window.addEventListener("beforeunload", (e) => {
@@ -111,8 +114,7 @@ export async function ohm_lib_pick() {
     const [h] = await window.showOpenFilePicker({ id: "ohmlib", types: OHMLIB });
     await ensurePermission(h, true);
     const text = await (await h.getFile()).text();
-    libHandle = h;
-    await idbPut(LIB_KEY, h);
+    pendingLib = h;
     return { name: h.name, text };
   });
 }
@@ -133,6 +135,16 @@ export async function ohm_lib_save(text, asNew) {
   });
 }
 
+/// W1: the library picked last was read (`ok`) or rejected. Only an accepted one is linked.
+export async function ohm_lib_accept(ok) {
+  const h = pendingLib;
+  pendingLib = null;
+  if (ok && h) {
+    libHandle = h;
+    await idbPut(LIB_KEY, h);
+  }
+}
+
 /// Forget the linked library (the built-in one is used from then on).
 export async function ohm_lib_forget() {
   libHandle = null;
@@ -146,7 +158,7 @@ export async function ohm_proj_open() {
   return guard(async () => {
     const [h] = await window.showOpenFilePicker({ id: "ohm", types: OHM });
     const text = await (await h.getFile()).text();
-    projHandle = h;
+    pendingProj = h;
     return { name: h.name, text };
   });
 }
@@ -166,8 +178,39 @@ export async function ohm_proj_save(text, asNew, suggested) {
   });
 }
 
+/// W1: the project picked last was read (`ok`) or rejected; a rejected file is never saved over.
+export function ohm_proj_accept(ok) {
+  if (ok && pendingProj) projHandle = pendingProj;
+  pendingProj = null;
+}
+
 export function ohm_proj_forget() {
   projHandle = null;
+}
+
+// ── recovery copy (autosave) ────────────────────────────────────────────────────────
+
+const AUTOSAVE_KEY = "autosave";
+
+/// The recovery copy kept by the last visit (a JSON string), or null.
+export async function ohm_autosave_get() {
+  try {
+    return (await idbGet(AUTOSAVE_KEY)) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function ohm_autosave_put(json) {
+  try {
+    await idbPut(AUTOSAVE_KEY, json);
+  } catch (_) {}
+}
+
+export async function ohm_autosave_clear() {
+  try {
+    await idbDel(AUTOSAVE_KEY);
+  } catch (_) {}
 }
 
 // ── other files ─────────────────────────────────────────────────────────────────────

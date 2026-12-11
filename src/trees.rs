@@ -592,21 +592,21 @@ impl App {
                         if item(ui, "Open", "", first_sheet.is_some()) {
                             cmd = first_sheet.map(SheetCmd::Open);
                         }
-                        item(ui, "Open read only", "", false);
-                        item(ui, "Open Referenced Sheets Read-Only", "", false);
+                        crate::menus::planned(ui, "Open read only", "");
+                        crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                         ui.separator();
-                        item(ui, "Export Drawing...", "", false);
-                        item(ui, "Export DXF/DWG...", "", false);
+                        crate::menus::planned(ui, "Export Drawing...", "");
+                        crate::menus::planned(ui, "Export DXF/DWG...", "");
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
-                        item(ui, "Export as Image...", "", false);
+                        crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
                         ui.separator();
-                        item(ui, "Lock Structure", "", false);
-                        item(ui, "Lock Objects", "Ctrl+L", false);
+                        crate::menus::planned(ui, "Lock Structure", "");
+                        crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
                         if item(ui, "Renumber...", "", true) {
                             cmd = Some(SheetCmd::Renumber(self.project.sheets.iter().map(|s| s.id).collect()));
                         }
@@ -617,10 +617,10 @@ impl App {
                             cmd = Some(SheetCmd::Sort(self.project.sheets.iter().map(|s| s.id).collect()));
                         }
                         ui.separator();
-                        item(ui, "Group Objects", "", false);
+                        crate::menus::planned(ui, "Group Objects", "");
                         ui.separator();
-                        item(ui, "Ignore for Cabling Table", "", false);
-                        item(ui, "Allow for Cabling Table", "", false);
+                        crate::menus::planned(ui, "Ignore for Cabling Table", "");
+                        crate::menus::planned(ui, "Allow for Cabling Table", "");
                         ui.separator();
                         if item(ui, "Project Properties...", "", true) {
                             cmd = Some(SheetCmd::ProjectProps);
@@ -643,8 +643,8 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
                 ui.close();
             }
-                        item(ui, "Search Configuration...", "", false);
-                        item(ui, "Load Search Configuration...", "", false);
+                        crate::menus::planned(ui, "Search Configuration...", "");
+                        crate::menus::planned(ui, "Load Search Configuration...", "");
                     });
                     }
                 }
@@ -682,42 +682,42 @@ impl App {
                         if item(ui, "Open", "", first.is_some()) {
                             cmd = first.map(SheetCmd::Open);
                         }
-                        item(ui, "Open read only", "", false);
-                        item(ui, "Open Referenced Sheets Read-Only", "", false);
+                        crate::menus::planned(ui, "Open read only", "");
+                        crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                         ui.separator();
-                        item(ui, "Export Drawing...", "", false);
-                        item(ui, "Export DXF/DWG...", "", false);
+                        crate::menus::planned(ui, "Export Drawing...", "");
+                        crate::menus::planned(ui, "Export DXF/DWG...", "");
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
-                        item(ui, "Export as Image...", "", false);
+                        crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
                         ui.separator();
-                        item(ui, "Cut", "Shift+Delete", false);
-                        item(ui, "Cut External", "", false);
-                        item(ui, "Copy", "Ctrl+C", false);
-                        item(ui, "Delete Forced", "", false);
-                        item(ui, "Lock Objects", "Ctrl+L", false);
-                        item(ui, "Rename", "", false);
+                        crate::menus::planned(ui, "Cut", "Shift+Delete");
+                        crate::menus::planned(ui, "Cut External", "");
+                        crate::menus::planned(ui, "Copy", "Ctrl+C");
+                        crate::menus::planned(ui, "Delete Forced", "");
+                        crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
+                        crate::menus::planned(ui, "Rename", "");
                         if item(ui, "Renumber...", "", !with_sel.is_empty()) {
                             cmd = Some(SheetCmd::Renumber(with_sel.clone()));
                         }
-                        item(ui, "Highlight", "", false);
+                        crate::menus::planned(ui, "Highlight", "");
                         if item(ui, "Sort", "", members.len() > 1) {
                             cmd = Some(SheetCmd::Sort(members.clone()));
                         }
                         ui.separator();
-                        item(ui, "Group Objects", "", false);
+                        crate::menus::planned(ui, "Group Objects", "");
                         ui.separator();
-                        item(ui, "Ignore for Cabling Table", "", false);
-                        item(ui, "Allow for Cabling Table", "", false);
+                        crate::menus::planned(ui, "Ignore for Cabling Table", "");
+                        crate::menus::planned(ui, "Allow for Cabling Table", "");
                         ui.separator();
                         if item(ui, "Sheet Properties...", "", first.is_some()) {
                             cmd = Some(if members.len() > 1 { SheetCmd::PropsOf(members.clone()) } else { first.map(SheetCmd::Props).unwrap_or(SheetCmd::PropsOf(vec![])) });
                         }
-                        item(ui, "Structure Node Properties...", "", false);
+                        crate::menus::planned(ui, "Structure Node Properties...", "");
                         if item(ui, "Properties of All Sheets...", "", !self.project.sheets.is_empty()) {
                             cmd = Some(SheetCmd::AllProps);
                         }
@@ -732,8 +732,8 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
                 ui.close();
             }
-                        item(ui, "Search Configuration...", "", false);
-                        item(ui, "Load Search Configuration...", "", false);
+                        crate::menus::planned(ui, "Search Configuration...", "");
+                        crate::menus::planned(ui, "Load Search Configuration...", "");
                     });
                     }
                 }
@@ -763,13 +763,13 @@ impl App {
                         if item(ui, "New Sheet...", "", true) {
                             cmd = Some(SheetCmd::NewSheet(Some(id)));
                         }
-                        item(ui, "Insert File...", "", false);
+                        crate::menus::planned(ui, "Insert File...", "");
                         ui.separator();
                         if is_open {
                             if id != self.cur_sheet && item(ui, "Activate", "", true) {
                                 cmd = Some(SheetCmd::Open(id));
                             }
-                            item(ui, "Open Referenced Sheets Read-Only", "", false);
+                            crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                             ui.separator();
                             if item(ui, "Close", "Ctrl+F4", true) {
                                 cmd = Some(SheetCmd::Close(id));
@@ -781,39 +781,39 @@ impl App {
                             if item(ui, "Open", "", true) {
                                 cmd = Some(SheetCmd::Open(id));
                             }
-                            item(ui, "Open read only", "", false);
-                            item(ui, "Open Referenced Sheets Read-Only", "", false);
+                            crate::menus::planned(ui, "Open read only", "");
+                            crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                         }
                         ui.separator();
-                        item(ui, "Export Drawing...", "", false);
-                        item(ui, "Export DXF/DWG...", "", false);
+                        crate::menus::planned(ui, "Export Drawing...", "");
+                        crate::menus::planned(ui, "Export DXF/DWG...", "");
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
-                        item(ui, "Export as Image...", "", false);
+                        crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
                         ui.separator();
-                        item(ui, "Cut", "Shift+Delete", false);
-                        item(ui, "Cut External", "", false);
-                        item(ui, "Copy", "Ctrl+C", false);
+                        crate::menus::planned(ui, "Cut", "Shift+Delete");
+                        crate::menus::planned(ui, "Cut External", "");
+                        crate::menus::planned(ui, "Copy", "Ctrl+C");
                         if item(ui, &format!("Delete{}", if sel_count > 1 { format!(" ({sel_count} sheets)") } else { String::new() }), "Delete", self.project.sheets.len() > 1) {
                             cmd = Some(SheetCmd::Delete);
                         }
-                        item(ui, "Lock Objects", "Ctrl+L", false);
+                        crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
                         if item(ui, "Rename", "", true) {
                             cmd = Some(SheetCmd::Props(id));
                         }
                         ui.add_enabled_ui(false, |ui| {
                             ui.menu_button("Jump", |_ui| {});
                         });
-                        item(ui, "Mark for Hyperlink", "", false);
+                        crate::menus::planned(ui, "Mark for Hyperlink", "");
                         ui.separator();
-                        item(ui, "Group Objects", "", false);
+                        crate::menus::planned(ui, "Group Objects", "");
                         ui.separator();
-                        item(ui, "Ignore for Cabling Table", "", false);
-                        item(ui, "Allow for Cabling Table", "", false);
+                        crate::menus::planned(ui, "Ignore for Cabling Table", "");
+                        crate::menus::planned(ui, "Allow for Cabling Table", "");
                         ui.separator();
                         if item(ui, "Sheet Properties...", "", true) {
                             cmd = Some(if sel_count > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
@@ -826,8 +826,8 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
                 ui.close();
             }
-                        item(ui, "Search Configuration...", "", false);
-                        item(ui, "Load Search Configuration...", "", false);
+                        crate::menus::planned(ui, "Search Configuration...", "");
+                        crate::menus::planned(ui, "Load Search Configuration...", "");
                     });
                     }
                 }
@@ -1551,20 +1551,20 @@ impl App {
             }
             ui.separator();
             // Ohmline has no device views (cabinet/panel views) yet
-            item(ui, "Place New Device View...", "", false);
+            crate::menus::planned(ui, "Place New Device View...", "");
             if item(ui, "Insert Terminal Plan...", "", true) {
                 *cmd = Some(DevCmd::TermReport);
             }
             ui.separator();
-            item(ui, "Cut", "Shift+Delete", false);
-            item(ui, "Cut External", "", false);
+            crate::menus::planned(ui, "Cut", "Shift+Delete");
+            crate::menus::planned(ui, "Cut External", "");
             if item(ui, "Copy", "Ctrl+C", gates.iter().any(|g| g.sheet.is_some())) {
                 *cmd = Some(DevCmd::Copy(id));
             }
             if item(ui, "Delete Forced", "", true) {
                 *cmd = Some(DevCmd::Delete(id));
             }
-            item(ui, "Lock Objects", "Ctrl+L", false);
+            crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
             if item(ui, "Rename", "", true) {
                 *cmd = Some(DevCmd::Props(id));
             }
@@ -1584,10 +1584,10 @@ impl App {
             if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", !placed.is_empty()) {
                 *cmd = placed.first().map(|g| DevCmd::Signal(g.id));
             }
-            item(ui, "Save to Database...", "", false);
+            crate::menus::planned(ui, "Save to Database...", "");
             ui.separator();
-            item(ui, "Ignore for Cabling Table", "", false);
-            item(ui, "Allow for Cabling Table", "", false);
+            crate::menus::planned(ui, "Ignore for Cabling Table", "");
+            crate::menus::planned(ui, "Allow for Cabling Table", "");
             ui.separator();
             if item(ui, "Device Properties...", "", true) {
                 *cmd = Some(DevCmd::Props(id));
@@ -1600,8 +1600,8 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
                 ui.close();
             }
-            item(ui, "Search Configuration...", "", false);
-            item(ui, "Load Search Configuration...", "", false);
+            crate::menus::planned(ui, "Search Configuration...", "");
+            crate::menus::planned(ui, "Load Search Configuration...", "");
         });
     }
 
@@ -1644,12 +1644,12 @@ impl App {
                 *cmd = Some(DevCmd::SortStrip(s.clone(), h.clone(), l.clone()));
             }
             ui.separator();
-            item(ui, "Cut", "Shift+Delete", false);
-            item(ui, "Cut External", "", false);
+            crate::menus::planned(ui, "Cut", "Shift+Delete");
+            crate::menus::planned(ui, "Cut External", "");
             if item(ui, "Delete Forced", "", true) {
                 *cmd = Some(DevCmd::DeleteStrip(s.clone(), h.clone(), l.clone()));
             }
-            item(ui, "Lock Objects", "Ctrl+L", false);
+            crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
             ui.separator();
             if item(ui, "Device Properties...", "", first.is_some()) {
                 *cmd = first.map(DevCmd::Props);
@@ -1665,8 +1665,8 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
                 ui.close();
             }
-            item(ui, "Search Configuration...", "", false);
-            item(ui, "Load Search Configuration...", "", false);
+            crate::menus::planned(ui, "Search Configuration...", "");
+            crate::menus::planned(ui, "Load Search Configuration...", "");
         });
         }
         if !open {
@@ -1707,12 +1707,12 @@ impl App {
                     *cmd = Some(DevCmd::NewTerminal(*id));
                 }
                 ui.separator();
-                item(ui, "Cut", "Shift+Delete", false);
-                item(ui, "Cut External", "", false);
+                crate::menus::planned(ui, "Cut", "Shift+Delete");
+                crate::menus::planned(ui, "Cut External", "");
                 if item(ui, "Delete Forced", "", true) {
                     *cmd = Some(DevCmd::Delete(*id));
                 }
-                item(ui, "Lock Objects", "Ctrl+L", false);
+                crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
                 ui.add_enabled_ui(g.sheet.is_some(), |ui| {
                     ui.menu_button("Jump", |ui| {
                         if item(ui, &engine::gate_ref(&self.project, &g, None), "", true) {
@@ -1726,10 +1726,10 @@ impl App {
                 if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", g.sheet.is_some()) {
                     *cmd = Some(DevCmd::Signal(g.id));
                 }
-                item(ui, "Save to Database...", "", false);
+                crate::menus::planned(ui, "Save to Database...", "");
                 ui.separator();
-                item(ui, "Ignore for Cabling Table", "", false);
-                item(ui, "Allow for Cabling Table", "", false);
+                crate::menus::planned(ui, "Ignore for Cabling Table", "");
+                crate::menus::planned(ui, "Allow for Cabling Table", "");
                 ui.separator();
                 if item(ui, "Device Properties...", "", true) {
                     *cmd = Some(DevCmd::Props(*id));
@@ -1745,8 +1745,8 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
                 ui.close();
             }
-                item(ui, "Search Configuration...", "", false);
-                item(ui, "Load Search Configuration...", "", false);
+                crate::menus::planned(ui, "Search Configuration...", "");
+                crate::menus::planned(ui, "Load Search Configuration...", "");
             });
             }
             if topen {
