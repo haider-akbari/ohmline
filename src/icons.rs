@@ -38,6 +38,7 @@ pub enum Ico {
     Help,
     UpdateLib,
     Net,
+    BatchWire,
 }
 
 const BLUE: Color32 = Color32::from_rgb(40, 96, 196);
@@ -139,6 +140,13 @@ pub fn draw(p: &egui::Painter, r: Rect, ico: Ico, enabled: bool) {
             p.add(Shape::line(vec![u(2.0, 13.0), u(2.0, 4.0), u(14.0, 4.0)], st(1.6, Color32::BLACK)));
             p.circle_filled(u(2.0, 13.0), r.width() * 0.09, fade(BLUE));
             p.circle_filled(u(14.0, 4.0), r.width() * 0.09, fade(BLUE));
+        }
+        Ico::BatchWire => {
+            // three parallel connections bending together
+            for (i, c) in [(0.0f32, BLUE), (3.0, BLUE), (6.0, BLUE)] {
+                p.add(Shape::line(vec![u(2.0 + i, 14.0), u(2.0 + i, 8.0 - i), u(14.0, 8.0 - i)], st(1.3, Color32::BLACK)));
+                p.circle_filled(u(2.0 + i, 14.0), r.width() * 0.07, fade(c));
+            }
         }
         Ico::Text => {
             p.text(u(8.0, 8.5), egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(r.height() * 0.95), fade(Color32::BLACK));

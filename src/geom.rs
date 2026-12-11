@@ -69,3 +69,92 @@ mod tests {
         }
     }
 }
+
+/// Batch connection: wires from every start point running parallel to the `lead` path (an
+/// orthogonal polyline starting at `starts[0]`), keeping their spacing round every bend like
+/// a ribbon. Each start keeps its side-offset from the lead, measured across the lead's first
+/// leg; its wire ends offset the same way from the lead's end.
+pub fn ribbon(starts: &[[f32; 2]], lead: &[[f32; 2]]) -> Vec<Vec<[f32; 2]>> {
+    // the lead without zero-length legs, straight runs merged
+    let mut l: Vec<[f32; 2]> = vec![];
+    for p in lead {
+        if l.last().map(|q| (q[0] - p[0]).abs() + (q[1] - p[1]).abs() < 1e-4).unwrap_or(false) {
+            continue;
+        }
+        if l.len() >= 2 {
+            let (a, b) = (l[l.len() - 2], l[l.len() - 1]);
+            let cross = (b[0] - a[0]) * (p[1] - b[1]) - (b[1] - a[1]) * (p[0] - b[0]);
+            let dot = (b[0] - a[0]) * (p[0] - b[0]) + (b[1] - a[1]) * (p[1] - b[1]);
+            if cross.abs() < 1e-4 && dot > 0.0 {
+                *l.last_mut().unwrap() = *p;
+                continue;
+            }
+        }
+        l.push(*p);
+    }
+    if l.len() < 2 {
+        return starts.iter().map(|s| vec![*s]).collect();
+    }
+    let unit = |a: [f32; 2], b: [f32; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let n = (dx * dx + dy * dy).sqrt().max(1e-6);
+        [dx / n, dy / n]
+    };
+    let dirs: Vec<[f32; 2]> = l.windows(2).map(|w| unit(w[0], w[1])).collect();
+    let norm = |u: [f32; 2]| [-u[1], u[0]];
+    let n0 = norm(dirs[0]);
+    starts
+        .iter()
+        .map(|s| {
+            let off = (s[0] - l[0][0]) * n0[0] + (s[1] - l[0][1]) * n0[1];
+            let mut path = vec![*s];
+            for j in 1..l.len() - 1 {
+                let (ua, ub) = (dirs[j - 1], dirs[j]);
+                let (na, nb) = (norm(ua), norm(ub));
+                // where the two offset legs meet: P + off·na + t·ua lies on P + off·nb + r·ub
+                let pa = [l[j][0] + off * na[0], l[j][1] + off * na[1]];
+                let pb = [l[j][0] + off * nb[0], l[j][1] + off * nb[1]];
+                let den = ua[0] * ub[1] - ua[1] * ub[0];
+                let c = if den.abs() < 1e-6 {
+                    pb
+                } else {
+                    let t = ((pb[0] - pa[0]) * ub[1] - (pb[1] - pa[1]) * ub[0]) / den;
+                    [pa[0] + t * ua[0], pa[1] + t * ua[1]]
+                };
+                path.push(c);
+            }
+            let nl = norm(*dirs.last().unwrap());
+            let e = *l.last().unwrap();
+            path.push([e[0] + off * nl[0], e[1] + off * nl[1]]);
+            path.dedup_by(|a, b| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 1e-4);
+            path
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod ribbon_tests {
+    use super::ribbon;
+
+    fn close(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (p[0] - q[0]).abs() < 1e-3 && (p[1] - q[1]).abs() < 1e-3)
+    }
+
+    #[test]
+    fn parallel_wires_keep_their_spacing_round_bends() {
+        // three pins 8 mm apart in a row, the lead goes down 20, right 40, down 20
+        let starts = [[0.0, 0.0], [8.0, 0.0], [16.0, 0.0]];
+        let lead = [[0.0, 0.0], [0.0, 20.0], [40.0, 20.0], [40.0, 40.0]];
+        let r = ribbon(&starts, &lead);
+        assert!(close(&r[0], &lead));
+        // the wires keep their side: inside the first bend, outside the second; no crossings
+        assert!(close(&r[1], &[[8.0, 0.0], [8.0, 12.0], [48.0, 12.0], [48.0, 40.0]]), "{:?}", r[1]);
+        assert!(close(&r[2], &[[16.0, 0.0], [16.0, 4.0], [56.0, 4.0], [56.0, 40.0]]), "{:?}", r[2]);
+        // straight down: three plain parallel wires
+        let r = ribbon(&starts, &[[0.0, 0.0], [0.0, 30.0]]);
+        assert!(close(&r[2], &[[16.0, 0.0], [16.0, 30.0]]));
+        // staggered pins still start where they are
+        let r = ribbon(&[[0.0, 0.0], [8.0, 4.0]], &[[0.0, 0.0], [0.0, 30.0]]);
+        assert!(close(&r[1], &[[8.0, 4.0], [8.0, 30.0]]));
+    }
+}

@@ -72,6 +72,10 @@ impl App {
             return false;
         };
         let Some(comp) = self.project.device_comp(&dev).cloned() else { return false };
+        // a signal reference is no component: its own small dialog
+        if comp.kind == CompKind::SignalRef {
+            return self.sigref_props_ui(ui, id);
+        }
         crate::dialog::tabs(ui, &mut self.devprop_tab, &["Device", "Device II", "Signal", "Pins", "Component"]);
         match self.devprop_tab {
             0 => {
@@ -754,5 +758,77 @@ impl App {
             }
             self.show_device_table = open;
         }
+    }
+}
+
+impl App {
+    /// Signal reference dialog: its signal, whether it follows the signal, and Connect to.
+    pub(crate) fn sigref_props_ui(&mut self, ui: &mut egui::Ui, id: Id) -> bool {
+        use crate::engine::{self, SigDir};
+        let mut changed = false;
+        let Some(dev) = self.project.devices.get(&id).cloned() else { return false };
+        let dir = engine::sig_dir(&self.project, &dev);
+        ui.label(egui::RichText::new(match dir {
+            Some(SigDir::To) => "Signal TO: the signal continues on another page",
+            _ => "Signal FROM: the signal comes from another page",
+        }).strong());
+        ui.add_space(4.0);
+        let cands = engine::sig_connect_candidates(&self.project, id);
+        let mut connect: Option<Id> = None;
+        egui::Grid::new("sigref").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            let d = self.project.devices.get_mut(&id).unwrap();
+            ui.horizontal(|ui| {
+                let mut show = !d.hide_name;
+                if ui.checkbox(&mut show, "").on_hover_text("Show the signal name on the drawing").changed() {
+                    d.hide_name = !show;
+                    changed = true;
+                }
+                ui.label("Signal name:");
+            });
+            if ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(220.0).hint_text("(takes the signal when connected)")).changed() {
+                // a typed name stays as typed
+                d.sig_auto = false;
+                d.sig_link = None;
+                changed = true;
+            }
+            ui.end_row();
+            ui.label("");
+            let tip = match dir {
+                Some(SigDir::To) => "Take the signal of the connection this reference sits on",
+                _ => "Take the signal of the TO reference it is connected to",
+            };
+            if ui.checkbox(&mut d.sig_auto, "Follow the signal automatically").on_hover_text(tip).changed() {
+                changed = true;
+            }
+            ui.end_row();
+            ui.label("Connect to:");
+            let none = match dir {
+                Some(SigDir::To) => "(no unconnected FROM reference)",
+                _ => "(no unconnected TO reference)",
+            };
+            ui.add_enabled_ui(!cands.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("sig_connect").width(260.0).selected_text(if cands.is_empty() { none } else { "choose…" }).show_ui(ui, |ui| {
+                    for (o, label) in &cands {
+                        if ui.selectable_label(false, label).clicked() {
+                            connect = Some(*o);
+                        }
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label("References:");
+            let g = self.project.gates.values().find(|g| g.device == id && g.sheet.is_some()).cloned();
+            let refs = g.map(|g| engine::signal_ref_targets(&self.project, &g)).unwrap_or_default();
+            ui.label(if refs.is_empty() { "—".to_string() } else { refs });
+            ui.end_row();
+        });
+        if let Some(o) = connect {
+            if engine::connect_sig_refs(&mut self.project, id, o) {
+                let n = self.project.devices[&id].name.clone();
+                self.log(format!("I - Signal references connected: {n}"));
+                changed = true;
+            }
+        }
+        changed
     }
 }

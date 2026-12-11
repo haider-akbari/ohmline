@@ -1513,6 +1513,14 @@ pub struct Device {
     /// G38: PLC channel data per component pin: address (e.g. `%Q0.5`) and comment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<u32, PlcChannel>,
+    /// Signal reference whose name follows the signal: a TO reference takes the signal of the
+    /// connection it sits on, a FROM reference the name of the TO reference it is linked to.
+    /// Off once the user types a name.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sig_auto: bool,
+    /// FROM reference: the TO reference it continues ("Connect to").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sig_link: Option<Id>,
 }
 
 /// A device pin (G41 core ends).
@@ -1720,9 +1728,28 @@ pub struct FreeText {
     pub y: f32,
     pub h: f32,
     pub text: String,
-    /// Font (Arial, Times New Roman, Calibri, Courier New), emphasis and colour (bottom format bar)
+    /// Font (Arial, Times New Roman, Calibri, Courier New), emphasis, colour and alignment (bottom format bar)
     #[serde(default, skip_serializing_if = "TextStyle::is_plain")]
     pub style: TextStyle,
+    /// Text box width in mm: the text wraps inside it (0 = one line per paragraph, box fits the text)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub w: f32,
+    /// Text box height in mm (0 = fits the lines)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bh: f32,
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
+}
+
+/// Vertical placement of a free text's lines in its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VAlign {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
 }
 
 /// Typeface of a free text.
@@ -1764,6 +1791,16 @@ pub struct TextStyle {
     pub underline: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<[u8; 3]>,
+    /// Horizontal alignment of the lines in the text box
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub align: Align,
+    /// Vertical alignment of the lines in the text box
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub valign: VAlign,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 impl TextStyle {
@@ -2589,7 +2626,8 @@ impl Project {
         let comp = self.library.component(comp_name, version)?.clone();
         let id = self.alloc();
         let name = match comp.kind {
-            CompKind::SignalRef => "SIG".to_string(),
+            // named by its signal (sig_auto) once connected or linked
+            CompKind::SignalRef => String::new(),
             CompKind::Terminal => "X1".to_string(),
             CompKind::Device => self.next_device_name(&comp.letter_code, "", ""),
         };
@@ -2610,6 +2648,8 @@ impl Project {
             shown_attrs: BTreeSet::new(),
             option: String::new(),
             channels: BTreeMap::new(),
+            sig_auto: comp.kind == CompKind::SignalRef,
+            sig_link: None,
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -3209,6 +3249,37 @@ impl Project {
     /// Insert → Autoconnect: connect free pins inside an area that face each other straight up/down
     /// (vertical) and/or straight across (horizontal). Pins of the same symbol are never joined,
     /// a pair with another pin between them is skipped, and no wire may end up on another.
+    /// Batch connection: add each path as a connection unless it runs through a symbol or
+    /// joins signals that were apart. Returns (made, skipped).
+    pub fn add_batch_wires(&mut self, sheet: Id, paths: &[Vec<[f32; 2]>], color: &str, section: &str) -> (usize, usize) {
+        let (mut made, mut skipped) = (0, 0);
+        for path in paths.iter().filter(|p| p.len() >= 2) {
+            if path.windows(2).any(|l| self.symbol_in_way(sheet, l[0], l[1]).is_some()) {
+                skipped += 1;
+                continue;
+            }
+            let before = self.conflicts(sheet);
+            let snapshot = (self.wires.clone(), self.nodes.clone(), self.next_id);
+            let ids = self.add_wire_path(sheet, path);
+            if self.conflicts(sheet) > before {
+                self.wires = snapshot.0;
+                self.nodes = snapshot.1;
+                self.next_id = snapshot.2;
+                skipped += 1;
+            } else {
+                for id in ids {
+                    if let Some(w) = self.wires.get_mut(&id) {
+                        w.color = color.to_string();
+                        w.section = section.to_string();
+                    }
+                }
+                made += 1;
+            }
+        }
+        self.touch();
+        (made, skipped)
+    }
+
     pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
         let lo = [a[0].min(b[0]), a[1].min(b[1])];
         let hi = [a[0].max(b[0]), a[1].max(b[1])];

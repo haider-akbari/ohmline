@@ -76,8 +76,11 @@ impl App {
             if icons::button(ui, Ico::Text, "Insert text", has_sheet, is_text) {
                 self.tool = Tool::Text;
             }
-            if icons::button(ui, Ico::Wire, "Insert connection (C)", has_sheet, is_wire) {
+            if icons::button(ui, Ico::Wire, &format!("Insert connection ({})", crate::keymap::label(crate::keymap::Cmd::Connect)), has_sheet, is_wire) {
                 self.tool = Tool::Wire(vec![]);
+            }
+            if icons::button(ui, Ico::BatchWire, &format!("Multi-connection: frame several pins, draw them all at once ({})", crate::keymap::label(crate::keymap::Cmd::BatchConnect)), has_sheet, matches!(self.tool, Tool::BatchWire { .. })) {
+                self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
             }
             if icons::button(ui, Ico::Net, "Highlight net of selected wire", matches!(self.sel, Some(Sel::Wire(_))) || self.hi_net.is_some(), self.hi_net.is_some()) {
                 if self.hi_net.is_some() {
@@ -261,6 +264,12 @@ impl App {
                 Tool::Wire(_) => format!(
                     "Connection: click bends · Space corner ({}) · Backspace back · click a pin/wire or right-click to end",
                     if self.wire_vfirst { "vertical first" } else { "horizontal first" }
+                ),
+                Tool::BatchWire { pins, start: None, .. } if pins.is_empty() => "Batch connection: drag a window across the pins to connect (or click two corners)".into(),
+                Tool::BatchWire { pins, .. } if pins.is_empty() => "Batch connection: click the second corner".into(),
+                Tool::BatchWire { pins, .. } => format!(
+                    "Batch connection ({} pins): click bends · Space corner · Backspace back · click a pin to end, the other pins follow · Esc reframes",
+                    pins.len()
                 ),
                 Tool::PlaceComp { name, .. } => {
                     let (h, l) = self.mouse_mm.map(|m| self.project.area_at(self.cur_sheet, m)).unwrap_or_default();
@@ -760,7 +769,8 @@ impl App {
         let items: Vec<(String, u32, String)> = self.lib.current_components().filter(|c| c.kind == CompKind::SignalRef).map(|c| (c.name.clone(), c.version, c.description.clone())).collect();
         for (n, v, d) in items {
             let sel = self.lib_sel == Some(LibSel::Comp(n.clone(), v));
-            let r = Self::lib_row(ui, w, 16.0, None, false, &n, &d, sel);
+            let shown = if n.to_uppercase().contains("OUT") { "Signal TO" } else { "Signal FROM" };
+            let r = Self::lib_row(ui, w, 16.0, None, false, shown, &d, sel);
             if r.clicked() {
                 action = Some((n.clone(), v, false));
             }
@@ -1019,7 +1029,7 @@ impl App {
             if icons::button(ui, Ico::Text, "Insert text", has_sheet, self.tool == Tool::Text) {
                 self.tool = Tool::Text;
             }
-            if icons::button(ui, Ico::Wire, "Insert connection (C)", has_sheet, matches!(self.tool, Tool::Wire(_))) {
+            if icons::button(ui, Ico::Wire, &format!("Insert connection ({})", crate::keymap::label(crate::keymap::Cmd::Connect)), has_sheet, matches!(self.tool, Tool::Wire(_))) {
                 self.tool = Tool::Wire(vec![]);
             }
             if icons::button(ui, Ico::Select, "Select", has_sheet, self.tool == Tool::Select && has_sheet) {
@@ -1086,6 +1096,19 @@ impl App {
         toggle(ui, &mut st.bold, egui::RichText::new("B").strong(), format!("Bold {tip}"));
         toggle(ui, &mut st.italic, egui::RichText::new("I").italics(), format!("Italic {tip}"));
         toggle(ui, &mut st.underline, egui::RichText::new("U").underline(), format!("Underline {tip}"));
+        ui.separator();
+        use crate::model::{Align, VAlign};
+        for (a, name) in [(Align::Left, "Align left"), (Align::Center, "Centre"), (Align::Right, "Align right")] {
+            if align_button(ui, st.align == a, Some(a), None).on_hover_text(format!("{name} {tip}")).clicked() {
+                st.align = a;
+            }
+        }
+        for (v, name) in [(VAlign::Top, "Top of the box"), (VAlign::Middle, "Middle of the box"), (VAlign::Bottom, "Bottom of the box")] {
+            if align_button(ui, st.valign == v, None, Some(v)).on_hover_text(format!("{name} {tip}")).clicked() {
+                st.valign = v;
+            }
+        }
+        ui.separator();
         let mut rgb = st.color.unwrap_or(crate::render::INK);
         if ui.color_edit_button_srgb(&mut rgb).on_hover_text(format!("Colour {tip}")).changed() {
             st.color = Some(rgb);
@@ -1122,6 +1145,12 @@ impl App {
                 if st.color != st0.color {
                     t.style.color = st.color;
                 }
+                if st.align != st0.align {
+                    t.style.align = st.align;
+                }
+                if st.valign != st0.valign {
+                    t.style.valign = st.valign;
+                }
                 if h != h0 {
                     t.h = h;
                 }
@@ -1129,4 +1158,41 @@ impl App {
         }
         self.project.touch();
     }
+}
+
+/// A format-bar toggle drawn as lines: horizontal alignment (`h`) or vertical placement in a box (`v`).
+fn align_button(ui: &mut egui::Ui, on: bool, h: Option<crate::model::Align>, v: Option<crate::model::VAlign>) -> egui::Response {
+    use crate::model::{Align, VAlign};
+    let resp = ui.add(egui::Button::selectable(on, "").min_size(vec2(22.0, 20.0)));
+    let r = resp.rect.shrink2(vec2(5.0, 4.0));
+    let c = ui.visuals().widgets.style(&resp).fg_stroke.color;
+    let p = ui.painter();
+    let stroke = egui::Stroke::new(1.3, c);
+    if let Some(a) = h {
+        for (i, w) in [1.0f32, 0.6, 1.0, 0.6].iter().enumerate() {
+            let y = r.top() + 1.0 + i as f32 * (r.height() - 2.0) / 3.0;
+            let len = r.width() * w;
+            let x0 = match a {
+                Align::Left => r.left(),
+                Align::Center => r.center().x - len / 2.0,
+                Align::Right => r.right() - len,
+            };
+            p.line_segment([egui::pos2(x0, y), egui::pos2(x0 + len, y)], stroke);
+        }
+    }
+    if let Some(v) = v {
+        // the box edges and two lines of text at its top, middle or bottom
+        p.line_segment([r.left_top(), r.right_top()], egui::Stroke::new(1.0, c.gamma_multiply(0.6)));
+        p.line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, c.gamma_multiply(0.6)));
+        let y0 = match v {
+            VAlign::Top => r.top() + 3.0,
+            VAlign::Middle => r.center().y - 1.5,
+            VAlign::Bottom => r.bottom() - 6.0,
+        };
+        for (i, w) in [0.8f32, 0.5].iter().enumerate() {
+            let y = y0 + i as f32 * 3.0;
+            p.line_segment([egui::pos2(r.left() + 2.0, y), egui::pos2(r.left() + 2.0 + (r.width() - 4.0) * w, y)], stroke);
+        }
+    }
+    resp
 }

@@ -31,7 +31,7 @@ pub trait Pen {
             self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
         }
         if st.underline && !s.is_empty() {
-            let w = text_width(s, h, st.font == TextFont::Mono);
+            let w = styled_text_width(s, h, st);
             let x0 = match align {
                 Align::Left => p[0],
                 Align::Center => p[0] - w / 2.0,
@@ -470,7 +470,7 @@ fn draw_cells_mode(
         // U14: a logo cell shows the image from Project Settings, else the company name
         if let Some(key) = c.value.trim().strip_prefix("{logo:").and_then(|k| k.strip_suffix('}')) {
             if !expand_placeholders {
-                pen.text([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], c.size.clamp(0.8, 20.0), c.value.trim(), Align::Center, false, ink, true);
+                pen.text([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], c.size.clamp(0.8, 20.0), c.value.trim(), Align::Center, false, ink, false);
                 continue;
             }
             // "{logo:Client?}": nothing when no logo is set; otherwise the company name stands in
@@ -930,7 +930,10 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_gate(p, d, g, pen);
     }
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
-        pen.text_styled([t.x, t.y], t.h, &p.tr(&t.text), Align::Left, t.style.color.unwrap_or(INK), &t.style);
+        let lay = free_text_layout(t, &p.tr(&t.text));
+        for (at, line) in &lay.lines {
+            pen.text_styled(*at, t.h, line, t.style.align, t.style.color.unwrap_or(INK), &t.style);
+        }
     }
     // change marks of the last modification release: a triangle with the index
     for m in p.change_marks.iter().filter(|m| m.sheet == sheet_id) {
@@ -1244,9 +1247,119 @@ pub fn pdf_face(f: TextFont, bold: bool, italic: bool) -> &'static str {
 
 const K: f32 = 72.0 / 25.4;
 
-/// Width of a text in sheet mm as the PDF lays it out (Helvetica / Courier average widths).
-pub fn text_width(s: &str, h: f32, mono: bool) -> f32 {
-    s.chars().count() as f32 * h * 1.25 * if mono { 0.6 } else { 0.52 }
+/// Advance widths (1/1000 em) of ASCII 32..=126: Helvetica (= Arial), Helvetica-Bold, Times-Roman.
+const W_HELV: [u16; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, //
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556, //
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+const W_HELV_B: [u16; 95] = [
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611, //
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556, //
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611, 611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
+];
+const W_TIMES: [u16; 95] = [
+    250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500, 500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, //
+    921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500, //
+    333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500, 278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541,
+];
+
+/// Width in sheet mm of a text in a free-text style, from the font's real character widths
+/// (the same metrics on screen and in the PDF), so wrapped lines break alike in both.
+pub fn styled_text_width(s: &str, h: f32, st: &TextStyle) -> f32 {
+    let em = h * 1.25;
+    if st.font == TextFont::Mono {
+        return s.chars().count() as f32 * em * 0.6;
+    }
+    let (tab, k) = match (st.font, st.bold) {
+        (TextFont::Serif, b) => (&W_TIMES, if b { 1.04 } else { 1.0 }),
+        (TextFont::Calibri, false) => (&W_HELV, 0.89),
+        (TextFont::Calibri, true) => (&W_HELV_B, 0.86),
+        (_, false) => (&W_HELV, 1.0),
+        (_, true) => (&W_HELV_B, 1.0),
+    };
+    let units: u32 = s
+        .chars()
+        .map(|c| match c as u32 {
+            32..=126 => tab[c as usize - 32] as u32,
+            0x2E80.. => 1000,
+            _ => 580,
+        })
+        .sum();
+    units as f32 / 1000.0 * em * k
+}
+
+/// Inner margin of a free-text box, mm.
+pub const TEXT_PAD: f32 = 0.5;
+
+/// A free text laid out in its box: the box and each line's anchor (aligned as the style says).
+pub struct TextLayout {
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+    pub lines: Vec<([f32; 2], String)>,
+}
+
+/// Break `para` into lines no wider than `max` mm (at spaces; a word longer than a line is split).
+fn wrap_para(para: &str, h: f32, st: &TextStyle, max: f32, out: &mut Vec<String>) {
+    let fits = |s: &str| styled_text_width(s, h, st) <= max;
+    let mut line = String::new();
+    for word in para.split(' ') {
+        let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if fits(&cand) || (line.is_empty() && word.is_empty()) {
+            line = cand;
+            continue;
+        }
+        if !line.is_empty() {
+            out.push(std::mem::take(&mut line));
+        }
+        // the word alone, split by characters where even it is too wide
+        for ch in word.chars() {
+            line.push(ch);
+            if !fits(&line) && line.chars().count() > 1 {
+                line.pop();
+                out.push(std::mem::take(&mut line));
+                line.push(ch);
+            }
+        }
+    }
+    out.push(line);
+}
+
+/// Lay out a free text showing `s`: a box `w` wide wraps the text inside it; without one every
+/// paragraph is one line and the box fits the text. The first line's middle is at (x, y) when
+/// top-left aligned, so texts without a box stay where they always were.
+pub fn free_text_layout(t: &FreeText, s: &str) -> TextLayout {
+    let (h, st) = (t.h.max(0.1), &t.style);
+    let pitch = h * 1.4;
+    let slant = if st.italic { h * 0.25 } else { 0.0 };
+    let mut lines = Vec::new();
+    for para in s.split('\n') {
+        let para = para.trim_end_matches('\r');
+        if t.w > 0.0 {
+            wrap_para(para, h, st, (t.w - 2.0 * TEXT_PAD - slant).max(h * 0.5), &mut lines);
+        } else {
+            lines.push(para.to_string());
+        }
+    }
+    let content_w = lines.iter().map(|l| styled_text_width(l, h, st)).fold(0.0f32, f32::max).max(h) + slant;
+    let block_h = pitch * lines.len() as f32;
+    let lo = [t.x - TEXT_PAD, t.y - pitch / 2.0];
+    let bw = if t.w > 0.0 { t.w } else { content_w + 2.0 * TEXT_PAD };
+    // a box never cuts its text off: it is at least as tall as the lines
+    let bh = t.bh.max(block_h);
+    let hi = [lo[0] + bw, lo[1] + bh];
+    let off = match st.valign {
+        VAlign::Top => 0.0,
+        VAlign::Middle => ((bh - block_h) / 2.0).max(0.0),
+        VAlign::Bottom => (bh - block_h).max(0.0),
+    };
+    let x = match st.align {
+        Align::Left => lo[0] + TEXT_PAD,
+        Align::Center => (lo[0] + hi[0] - slant) / 2.0,
+        Align::Right => hi[0] - TEXT_PAD - slant,
+    };
+    let lines = lines.into_iter().enumerate().map(|(i, l)| ([x, lo[1] + off + pitch * (i as f32 + 0.5)], l)).collect();
+    TextLayout { lo, hi, lines }
 }
 
 impl PdfPen {
@@ -1544,7 +1657,7 @@ impl Pen for PdfPen {
         self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
         self.face = None;
         if st.underline && !s.is_empty() {
-            let w = text_width(s, h, st.font == TextFont::Mono);
+            let w = styled_text_width(s, h, st);
             let x0 = match align {
                 Align::Left => p[0],
                 Align::Center => p[0] - w / 2.0,

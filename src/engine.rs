@@ -188,7 +188,8 @@ pub fn compute(p: &Project) -> Derived {
     let mut by_sig: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, pp) in pins.iter().enumerate() {
         if let Some(d) = p.devices.get(&pp.device) {
-            if p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+            // a reference without a name yet joins nothing
+            if !d.name.is_empty() && p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
                 by_sig.entry(d.name.clone()).or_default().push(i);
             }
         }
@@ -234,7 +235,7 @@ pub fn compute(p: &Project) -> Derived {
         let mut names: BTreeSet<String> = BTreeSet::new();
         for &i in &potl.pins {
             if let Some(d) = p.devices.get(&pins[i].device) {
-                if p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+                if !d.name.is_empty() && p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
                     names.insert(d.name.clone());
                 }
             }
@@ -380,6 +381,161 @@ pub fn contact_mirror(p: &Project, g: &GateInst) -> Vec<MirrorLine> {
         out.push(MirrorLine { kind, pins: pairs, reference });
     }
     out
+}
+
+/// Direction of a signal reference: TO (outgoing, continues on another page) or FROM (incoming).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SigDir {
+    To,
+    From,
+}
+
+/// TO or FROM, for a signal reference device (from its symbol: `..._OUT` is TO).
+pub fn sig_dir(p: &Project, d: &Device) -> Option<SigDir> {
+    let c = p.device_comp(d)?;
+    if c.kind != CompKind::SignalRef {
+        return None;
+    }
+    let sym = c.gates.first().map(|g| g.symbol.to_uppercase()).unwrap_or_default();
+    Some(if sym.contains("OUT") || c.name.to_uppercase().contains("OUT") { SigDir::To } else { SigDir::From })
+}
+
+/// Does `id` have a partner of the other direction (same name, or a FROM linked to this TO)?
+pub fn sig_paired(p: &Project, id: Id) -> bool {
+    let Some(d) = p.devices.get(&id) else { return false };
+    let Some(dir) = sig_dir(p, d) else { return false };
+    p.devices.values().any(|o| {
+        o.id != id
+            && sig_dir(p, o).map(|x| x != dir).unwrap_or(false)
+            && ((!d.name.is_empty() && o.name == d.name) || o.sig_link == Some(id) || d.sig_link == Some(o.id))
+    })
+}
+
+/// "Connect to": the references of the other direction that have no partner yet, as
+/// (device, "signal  page.column") sorted by page.
+pub fn sig_connect_candidates(p: &Project, id: Id) -> Vec<(Id, String)> {
+    let Some(d) = p.devices.get(&id) else { return vec![] };
+    let Some(dir) = sig_dir(p, d) else { return vec![] };
+    let mut v: Vec<(usize, Id, String)> = p
+        .devices
+        .values()
+        .filter(|o| o.id != id && sig_dir(p, o).map(|x| x != dir).unwrap_or(false) && !sig_paired(p, o.id))
+        .filter_map(|o| {
+            let g = p.gates.values().find(|g| g.device == o.id && g.sheet.is_some())?;
+            let name = if o.name.is_empty() { "(no signal yet)".to_string() } else { o.name.clone() };
+            Some((p.sheet_index(g.sheet.unwrap()), o.id, format!("{name}   {}", gate_ref(p, g, None))))
+        })
+        .collect();
+    v.sort();
+    v.into_iter().map(|x| (x.1, x.2)).collect()
+}
+
+/// A signal name no reference uses yet: S1, S2, ...
+fn fresh_signal_name(p: &Project) -> String {
+    let used: BTreeSet<&str> = p.devices.values().map(|d| d.name.as_str()).collect();
+    (1..).map(|n| format!("S{n}")).find(|n| !used.contains(n.as_str())).unwrap()
+}
+
+/// Link a TO and a FROM reference: the FROM takes (and from now on follows) the TO's signal.
+/// A TO without a signal yet gets a new name, so the two pair at once.
+pub fn connect_sig_refs(p: &mut Project, a: Id, b: Id) -> bool {
+    let (Some(da), Some(db)) = (p.devices.get(&a), p.devices.get(&b)) else { return false };
+    let (to, from) = match (sig_dir(p, da), sig_dir(p, db)) {
+        (Some(SigDir::To), Some(SigDir::From)) => (a, b),
+        (Some(SigDir::From), Some(SigDir::To)) => (b, a),
+        _ => return false,
+    };
+    if p.devices[&to].name.is_empty() {
+        let n = fresh_signal_name(p);
+        p.devices.get_mut(&to).unwrap().name = n;
+    }
+    let name = p.devices[&to].name.clone();
+    // a FROM that followed another TO leaves it
+    let f = p.devices.get_mut(&from).unwrap();
+    f.name = name;
+    f.sig_link = Some(to);
+    f.sig_auto = true;
+    p.touch();
+    true
+}
+
+/// Keep following signal references up to date: an automatic TO reference takes the signal
+/// of the connection it sits on (the name of another reference on that potential, else the
+/// wire number, else a new name); a linked FROM reference takes its TO's name.
+/// Returns true when a name changed.
+pub fn sync_signal_refs(p: &mut Project, d: &Derived) -> bool {
+    let mut changed = false;
+    let tos: Vec<Id> = p.devices.values().filter(|x| x.sig_auto && sig_dir(p, x) == Some(SigDir::To)).map(|x| x.id).collect();
+    for id in tos {
+        let Some(i) = d.pins.iter().position(|pp| pp.device == id) else { continue };
+        // only once connected
+        if !d.pin_connected.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let pot = d.pot_of_pin[i];
+        let cur = p.devices[&id].name.clone();
+        let mut fixed: BTreeSet<String> = BTreeSet::new();
+        let mut auto: BTreeSet<String> = BTreeSet::new();
+        for &k in &d.potentials[pot].pins {
+            let Some(o) = p.devices.get(&d.pins[k].device) else { continue };
+            if o.id == id || o.name.is_empty() || o.sig_link == Some(id) || sig_dir(p, o).is_none() {
+                continue;
+            }
+            // the TO's own partners (same name on other pages) carry no news
+            if o.name == cur && sig_dir(p, o) == Some(SigDir::From) && !o.sig_auto {
+                continue;
+            }
+            if o.sig_auto && sig_dir(p, o) == Some(SigDir::To) {
+                auto.insert(o.name.clone());
+            } else if o.name != cur {
+                fixed.insert(o.name.clone());
+            }
+        }
+        let wire_no = d
+            .wirenets
+            .iter()
+            .filter(|wn| wn.pins.contains(&i))
+            .flat_map(|wn| wn.wires.iter())
+            .filter_map(|w| p.wires.get(w))
+            .map(|w| w.number.clone())
+            .find(|n| !n.is_empty());
+        let new = if let Some(n) = fixed.into_iter().next() {
+            n
+        } else if let Some(n) = wire_no {
+            n
+        } else {
+            // several automatic TOs on one connection agree on the first name
+            if !cur.is_empty() {
+                auto.insert(cur.clone());
+            }
+            match auto.into_iter().next() {
+                Some(n) => n,
+                None => fresh_signal_name(p),
+            }
+        };
+        if new != cur {
+            p.devices.get_mut(&id).unwrap().name = new;
+            changed = true;
+        }
+    }
+    let froms: Vec<(Id, Id)> = p.devices.values().filter_map(|x| x.sig_link.filter(|_| x.sig_auto).map(|t| (x.id, t))).collect();
+    for (f, t) in froms {
+        match p.devices.get(&t).map(|x| x.name.clone()) {
+            Some(n) => {
+                let fd = p.devices.get_mut(&f).unwrap();
+                if fd.name != n {
+                    fd.name = n;
+                    changed = true;
+                }
+            }
+            // the TO was deleted: keep the name, drop the link
+            None => p.devices.get_mut(&f).unwrap().sig_link = None,
+        }
+    }
+    if changed {
+        p.touch();
+    }
+    changed
 }
 
 /// Other occurrences of the same signal reference (text type 1037).
@@ -1721,7 +1877,7 @@ mod tests {
         p.settings.language = "de".into();
         assert_eq!(p.tr("#400"), "Einspeisung 400V");
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default() });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0 });
 
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
