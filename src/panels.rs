@@ -265,6 +265,14 @@ impl App {
                     "Connection: click bends · Space corner ({}) · Backspace back · click a pin/wire or right-click to end",
                     if self.wire_vfirst { "vertical first" } else { "horizontal first" }
                 ),
+                Tool::Shape { kind, pts } => match (kind, pts.len()) {
+                    (ShapeKind::Ellipse, 0) => "Circle: click the centre (or drag from the centre)".into(),
+                    (ShapeKind::Ellipse, _) => "Circle: click a point on the circle".into(),
+                    (k, 0) => format!("{}: click the first point{}", k.name(), if crate::shapes::points_needed(*k) == Some(2) { " (or drag)" } else { "" }),
+                    (k, _) if crate::shapes::points_needed(*k) == Some(2) => format!("{}: click the second point", k.name()),
+                    (ShapeKind::Cloud, _) => "Revision cloud: click the corners; double-click or right-click closes it (two points: a box)".into(),
+                    (k, _) => format!("{}: click the next point; double-click or right-click ends · Backspace removes the last point · Esc restarts", k.name()),
+                },
                 Tool::BatchWire { pins, start: None, .. } if pins.is_empty() => "Batch connection: drag a window across the pins to connect (or click two corners)".into(),
                 Tool::BatchWire { pins, .. } if pins.is_empty() => "Batch connection: click the second corner".into(),
                 Tool::BatchWire { pins, .. } => format!(

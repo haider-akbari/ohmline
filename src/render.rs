@@ -864,6 +864,10 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
             None => pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image),
         }
     }
+    // drawn shapes, in the order they were drawn
+    for sh in p.shapes.values().filter(|s| s.sheet == sheet_id) {
+        crate::shapes::draw(sh, pen, None);
+    }
     // wires
     let mut marked_nets = std::collections::HashSet::new();
     for w in p.wires.values().filter(|w| w.sheet == sheet_id) {

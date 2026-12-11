@@ -127,7 +127,7 @@ impl App {
                 _ => {}
             },
             Cmd::WireBack => match &mut self.tool {
-                Tool::Wire(pts) | Tool::BatchWire { pts, .. } => {
+                Tool::Wire(pts) | Tool::BatchWire { pts, .. } | Tool::Shape { pts, .. } => {
                     pts.pop();
                 }
                 _ => {}
@@ -214,6 +214,12 @@ impl App {
                 return;
             }
         }
+        if let Tool::Shape { kind, pts } = &self.tool {
+            if !pts.is_empty() {
+                self.tool = Tool::Shape { kind: *kind, pts: vec![] };
+                return;
+            }
+        }
         if let Tool::BatchWire { start, pins, .. } = &self.tool {
             if start.is_some() || !pins.is_empty() {
                 self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
@@ -295,6 +301,7 @@ impl App {
         fields.sort();
         let mut images: Vec<Id> = self.project.images.values().filter(|im| im.sheet == self.cur_sheet).map(|im| im.id).collect();
         images.sort();
+        let shapes: Vec<Id> = self.project.shapes.values().filter(|s| s.sheet == self.cur_sheet).map(|s| s.id).collect();
 
         self.clear_selection();
         if let Some(first) = gates.first().copied() {
@@ -323,7 +330,16 @@ impl App {
             self.sel = Some(Sel::Image(first));
             self.extra_images = images[1..].to_vec();
         }
-        let total = gates.len() + wires.len() + texts.len() + fields.len() + images.len();
+        // shapes join whatever else is selected
+        if self.sel.is_none() {
+            if let Some(first) = shapes.first().copied() {
+                self.sel = Some(Sel::Shape(first));
+                self.extra_shapes = shapes[1..].to_vec();
+            }
+        } else {
+            self.extra_shapes = shapes.clone();
+        }
+        let total = gates.len() + wires.len() + texts.len() + fields.len() + images.len() + shapes.len();
         if total > 0 {
             self.log(format!(
                 "I - Selected {} object(s): {} symbol(s), {} connection segment(s), {} text(s), {} field(s), {} image(s)",
@@ -408,6 +424,16 @@ impl App {
         v
     }
 
+    pub(crate) fn selected_shapes(&self) -> Vec<Id> {
+        let mut v = vec![];
+        if let Some(Sel::Shape(i)) = self.sel {
+            v.push(i);
+        }
+        v.extend(self.extra_shapes.iter().copied().filter(|i| Some(Sel::Shape(*i)) != self.sel));
+        v.retain(|i| self.project.shapes.get(i).map(|x| x.sheet == self.cur_sheet).unwrap_or(false));
+        v
+    }
+
     pub(crate) fn is_in_selection(&self, s: Sel) -> bool {
         if self.sel == Some(s) {
             return true;
@@ -418,6 +444,7 @@ impl App {
             Sel::Text(id) => self.extra_texts.contains(&id),
             Sel::Field(id) => self.extra_fields.contains(&id),
             Sel::Image(id) => self.extra_images.contains(&id),
+            Sel::Shape(id) => self.extra_shapes.contains(&id),
             Sel::Label(gid, _) => self.sel == Some(Sel::Gate(gid)) || self.extra_sel.contains(&gid),
         }
     }
@@ -428,7 +455,8 @@ impl App {
             + self.extra_wires.len()
             + self.extra_texts.len()
             + self.extra_fields.len()
-            + self.extra_images.len();
+            + self.extra_images.len()
+            + self.extra_shapes.len();
         count > 1
     }
 
@@ -449,6 +477,9 @@ impl App {
         }
         if let Some(im) = self.selected_images().first().and_then(|id| self.project.images.get(id)) {
             return Some([im.x, im.y]);
+        }
+        if let Some(p) = self.selected_shapes().first().and_then(|id| self.project.shapes.get(id)).and_then(|s| s.pts.first().copied()) {
+            return Some(p);
         }
         None
     }
@@ -723,7 +754,8 @@ impl App {
         let texts = self.selected_texts();
         let fields = self.selected_fields();
         let images = self.selected_images();
-        if gates.is_empty() && wires.is_empty() && texts.is_empty() && fields.is_empty() && images.is_empty() {
+        let shapes = self.selected_shapes();
+        if gates.is_empty() && wires.is_empty() && texts.is_empty() && fields.is_empty() && images.is_empty() && shapes.is_empty() {
             return;
         }
         self.drag = Some(Drag {
@@ -732,6 +764,7 @@ impl App {
             texts,
             fields,
             images,
+            shapes,
             start_mm,
             orig,
             last: orig,
@@ -757,6 +790,14 @@ impl App {
         let mut p = d.before.clone();
         if !p.move_selection_with_images(sheet, &d.gates, &d.wires, &d.texts, &d.fields, &d.images, [dx, dy], gsz) {
             return;
+        }
+        for sid in &d.shapes {
+            if let Some(sh) = p.shapes.get_mut(sid) {
+                for q in sh.pts.iter_mut() {
+                    q[0] += dx;
+                    q[1] += dy;
+                }
+            }
         }
         d.last = [nx, ny];
         p.rev = self.project.rev + 1;
@@ -861,6 +902,7 @@ impl App {
                             self.redo.clear();
                             self.log(match r.what {
                                 ResizeWhat::Text(..) => "I - Text resized",
+                                ResizeWhat::Shape(..) => "I - Shape changed",
                                 _ => "I - Resized",
                             });
                         }
@@ -1031,6 +1073,17 @@ impl App {
                                         self.extra_fields.push(f);
                                     } else {
                                         self.sel = Some(Sel::Field(f));
+                                    }
+                                }
+                                Some(Sel::Shape(sid)) => {
+                                    if self.sel == Some(Sel::Shape(sid)) {
+                                        self.sel = self.extra_shapes.pop().map(Sel::Shape);
+                                    } else if let Some(i) = self.extra_shapes.iter().position(|x| *x == sid) {
+                                        self.extra_shapes.remove(i);
+                                    } else if self.sel.is_some() {
+                                        self.extra_shapes.push(sid);
+                                    } else {
+                                        self.sel = Some(Sel::Shape(sid));
                                     }
                                 }
                                 Some(Sel::Image(im_id)) => {
@@ -1390,6 +1443,53 @@ impl App {
                     }
                 }
             }
+            Tool::Shape { kind, mut pts } => {
+                let g = self.project.settings.grid_mm;
+                let q = |m: [f32; 2]| [snap(m[0], g / 2.0), snap(m[1], g / 2.0)];
+                let two = crate::shapes::points_needed(kind) == Some(2);
+                // two-point shapes: click-click or press-drag-release
+                if two && pts.is_empty() && resp.drag_started_by(egui::PointerButton::Primary) {
+                    if let Some(o) = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p)) {
+                        pts.push(q(o));
+                    }
+                } else if two && pts.len() == 1 && resp.drag_stopped() {
+                    if let Some(m) = self.mouse_mm {
+                        if dist2(q(m), pts[0]) > 0.01 {
+                            pts.push(q(m));
+                        }
+                    }
+                } else if clicked {
+                    if let Some(mm) = press_mm {
+                        let p = q(mm);
+                        if pts.last().map(|l| dist2(*l, p) > 1e-4).unwrap_or(true) {
+                            pts.push(p);
+                        }
+                    }
+                }
+                let min = match kind {
+                    ShapeKind::Polygon => 3,
+                    _ => 2,
+                };
+                let end = (two && pts.len() >= 2) || (!two && (resp.double_clicked() || resp.secondary_clicked()));
+                if end && pts.len() >= min {
+                    if kind == ShapeKind::Ellipse {
+                        pts = crate::shapes::circle_box(pts[0], pts[1]);
+                    }
+                    self.checkpoint();
+                    let id = self.project.alloc();
+                    let sheet = self.cur_sheet;
+                    self.project.shapes.insert(id, SheetShape { id, sheet, kind, pts: std::mem::take(&mut pts), style: self.shape_style });
+                    self.project.touch();
+                    self.clear_selection();
+                    self.sel = Some(Sel::Shape(id));
+                } else if end && resp.secondary_clicked() && pts.len() < 2 {
+                    self.tool = Tool::Select;
+                    return;
+                } else if end {
+                    pts.clear();
+                }
+                self.tool = Tool::Shape { kind, pts };
+            }
             Tool::Zoom { start } => {
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
@@ -1563,7 +1663,8 @@ impl App {
         let Some(mm) = self.mouse_mm else { return };
         if let Some(w) = self.resize.as_ref().map(|r| r.what).or_else(|| self.hit_handle(mm)) {
             ctx.set_cursor_icon(match w {
-                ResizeWhat::Field(_, i) | ResizeWhat::Image(_, i) | ResizeWhat::Text(_, i) => match i {
+                ResizeWhat::Shape(id, _) if !self.project.shapes.get(&id).map(|s| s.kind.is_box() || (s.kind == ShapeKind::Cloud && s.pts.len() == 2)).unwrap_or(false) => egui::CursorIcon::Crosshair,
+                ResizeWhat::Field(_, i) | ResizeWhat::Image(_, i) | ResizeWhat::Text(_, i) | ResizeWhat::Shape(_, i) => match i {
                     0 | 4 => egui::CursorIcon::ResizeNwSe,
                     2 | 6 => egui::CursorIcon::ResizeNeSw,
                     1 | 5 => egui::CursorIcon::ResizeVertical,
@@ -1660,6 +1761,17 @@ impl App {
             .map(|im| im.id)
             .collect();
         iids.sort();
+        let sids: Vec<Id> = self
+            .project
+            .shapes
+            .values()
+            .filter(|s| s.sheet == self.cur_sheet)
+            .filter(|s| {
+                let (a, b) = crate::shapes::bbox(&crate::shapes::outline(s).0);
+                a[0] >= lo[0] && a[1] >= lo[1] && b[0] <= hi[0] && b[1] <= hi[1]
+            })
+            .map(|s| s.id)
+            .collect();
 
         if !add {
             self.clear_selection();
@@ -1699,6 +1811,13 @@ impl App {
                 self.sel = Some(Sel::Image(iid));
             } else if !self.extra_images.contains(&iid) && self.sel != Some(Sel::Image(iid)) {
                 self.extra_images.push(iid);
+            }
+        }
+        for sid in sids {
+            if self.sel.is_none() {
+                self.sel = Some(Sel::Shape(sid));
+            } else if !self.extra_shapes.contains(&sid) && self.sel != Some(Sel::Shape(sid)) {
+                self.extra_shapes.push(sid);
             }
         }
     }
@@ -1754,6 +1873,11 @@ impl App {
                 }
             }
         }
+        for sid in &self.extra_shapes {
+            if let Some(sh) = self.project.shapes.get(sid).filter(|s| s.sheet == self.cur_sheet) {
+                crate::shapes::draw(sh, pen, Some(SEL));
+            }
+        }
         if let Some((a, b)) = self.rubber {
             let r = Rect::from_two_pos(self.to_screen(rect, a), self.to_screen(rect, b));
             clip.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(0, 90, 200, 24));
@@ -1780,6 +1904,19 @@ impl App {
                     }
                 }
                 yellow_dot(&clip, self.to_screen(rect, sp), 4.5);
+            }
+            Tool::Shape { kind, pts } => {
+                let at2 = [snap(mm[0], g / 2.0), snap(mm[1], g / 2.0)];
+                if !pts.is_empty() {
+                    let pv = crate::shapes::preview(*kind, pts, at2, self.shape_style);
+                    crate::shapes::draw(&pv, pen, None);
+                    if *kind == ShapeKind::Ellipse {
+                        pen.dashed(pts[0], at2, 0.15, BLUE);
+                    }
+                }
+                let s = self.to_screen(rect, at2);
+                clip.line_segment([s - egui::vec2(7.0, 0.0), s + egui::vec2(7.0, 0.0)], Stroke::new(1.0, c32(BLUE)));
+                clip.line_segment([s - egui::vec2(0.0, 7.0), s + egui::vec2(0.0, 7.0)], Stroke::new(1.0, c32(BLUE)));
             }
             Tool::BatchWire { pins, pts, .. } if !pins.is_empty() => {
                 let sp = self.snap_point(mm);
@@ -2104,36 +2241,14 @@ pub(crate) enum ResizeWhat {
     Field(Id, u8),
     Image(Id, u8),
     Text(Id, u8),
+    /// a drawn shape: box handle (rectangle, circle) or point number
+    Shape(Id, u8),
 }
 
 #[derive(Clone)]
 pub(crate) struct Resize {
     pub what: ResizeWhat,
     pub before: Project,
-}
-
-/// The eight handle points of a rectangle, clockwise from the top left.
-pub(crate) fn rect_handles(lo: [f32; 2], hi: [f32; 2]) -> [[f32; 2]; 8] {
-    let (mx, my) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
-    [[lo[0], lo[1]], [mx, lo[1]], [hi[0], lo[1]], [hi[0], my], [hi[0], hi[1]], [mx, hi[1]], [lo[0], hi[1]], [lo[0], my]]
-}
-
-/// Move the edges handle `i` holds to `p`; at least `min` mm wide and high.
-pub(crate) fn drag_rect(lo: [f32; 2], hi: [f32; 2], i: u8, p: [f32; 2], min: f32) -> ([f32; 2], [f32; 2]) {
-    let (mut lo, mut hi) = (lo, hi);
-    if matches!(i, 0 | 6 | 7) {
-        lo[0] = p[0].min(hi[0] - min);
-    }
-    if matches!(i, 2 | 3 | 4) {
-        hi[0] = p[0].max(lo[0] + min);
-    }
-    if matches!(i, 0 | 1 | 2) {
-        lo[1] = p[1].min(hi[1] - min);
-    }
-    if matches!(i, 4 | 5 | 6) {
-        hi[1] = p[1].max(lo[1] + min);
-    }
-    (lo, hi)
 }
 
 /// The box of a free text on the sheet (as drawn and picked).
@@ -2162,6 +2277,10 @@ impl App {
             },
             Some(Sel::Image(id)) => match self.project.images.get(&id) {
                 Some(im) => rect_handles([im.x, im.y], [im.x + im.w, im.y + im.h]).iter().enumerate().map(|(i, p)| (ResizeWhat::Image(id, i as u8), *p)).collect(),
+                None => vec![],
+            },
+            Some(Sel::Shape(id)) => match self.project.shapes.get(&id) {
+                Some(s) => crate::shapes::handles(s).into_iter().enumerate().map(|(i, p)| (ResizeWhat::Shape(id, i as u8), p)).collect(),
                 None => vec![],
             },
             Some(Sel::Text(id)) => match self.project.texts.get(&id) {
@@ -2204,6 +2323,14 @@ impl App {
                     im.y = lo[1];
                     im.w = hi[0] - lo[0];
                     im.h = hi[1] - lo[1];
+                }
+            }
+            ResizeWhat::Shape(id, i) => {
+                let Some(s0) = r.before.shapes.get(&id) else { return };
+                let fine = [snap(cur[0], g / 2.0), snap(cur[1], g / 2.0)];
+                let pts = crate::shapes::drag_handle(s0, i as usize, fine);
+                if let Some(s) = self.project.shapes.get_mut(&id) {
+                    s.pts = pts;
                 }
             }
             ResizeWhat::Text(id, i) => {

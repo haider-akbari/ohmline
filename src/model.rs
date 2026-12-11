@@ -247,6 +247,77 @@ impl EmbeddedImage {
     }
 }
 
+/// Kind of a drawn shape on a sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShapeKind {
+    /// straight line: two points
+    Line,
+    /// rectangle: two opposite corners
+    Rect,
+    /// circle / ellipse: two opposite corners of its box
+    Ellipse,
+    /// smooth curve through its points
+    Curve,
+    /// closed polygon through its points
+    Polygon,
+    /// revision cloud: scalloped outline round its points (two points = a box)
+    Cloud,
+}
+
+impl ShapeKind {
+    pub const ALL: [ShapeKind; 6] = [ShapeKind::Line, ShapeKind::Rect, ShapeKind::Ellipse, ShapeKind::Curve, ShapeKind::Polygon, ShapeKind::Cloud];
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKind::Line => "Line",
+            ShapeKind::Rect => "Rectangle",
+            ShapeKind::Ellipse => "Circle / ellipse",
+            ShapeKind::Curve => "Curve",
+            ShapeKind::Polygon => "Polygon",
+            ShapeKind::Cloud => "Revision cloud",
+        }
+    }
+    /// Shapes given by the two corners of a box (resized like a box).
+    pub fn is_box(self) -> bool {
+        matches!(self, ShapeKind::Rect | ShapeKind::Ellipse)
+    }
+}
+
+/// Look of a drawn shape: line width, colour, line type and fill.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShapeStyle {
+    /// line width, mm
+    pub width: f32,
+    /// line colour (None = drawing ink)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[u8; 3]>,
+    #[serde(default = "solid")]
+    pub line: LineStyle,
+    /// fill of a closed shape (None = not filled)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<[u8; 3]>,
+}
+
+fn solid() -> LineStyle {
+    LineStyle::Solid
+}
+
+impl Default for ShapeStyle {
+    fn default() -> Self {
+        ShapeStyle { width: 0.35, color: None, line: LineStyle::Solid, fill: None }
+    }
+}
+
+/// A line, rectangle, circle, curve, polygon or revision cloud drawn on a sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetShape {
+    pub id: Id,
+    pub sheet: Id,
+    pub kind: ShapeKind,
+    pub pts: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub style: ShapeStyle,
+}
+
 /// Placed raster image on a cover or schematic sheet (G47).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SheetImage {
@@ -1844,6 +1915,9 @@ pub struct Project {
     /// Placed raster images on sheets (cover logo, photos, diagrams; G47).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<Id, SheetImage>,
+    /// Lines, rectangles, circles, curves, polygons and revision clouds drawn on sheets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<Id, SheetShape>,
     /// Multilingual text & text-ID dictionary: key (`"#400"` or source phrase `"Pump 3"`) ->
     /// `lang_code -> translated_string` (QT pp. 24–27, 51–52; G45).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1884,6 +1958,7 @@ impl Project {
             revisions: vec![],
             change_marks: vec![],
             images: BTreeMap::new(),
+            shapes: BTreeMap::new(),
             translations: BTreeMap::new(),
             options: vec![],
             cables: BTreeMap::new(),
