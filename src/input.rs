@@ -1,66 +1,13 @@
 //! Drafting input: mouse on the sheet and the keyboard commands.
 //!
 //! The keys follow the reference product's default shortcut table (accelerator table 2001 in
-//! E3.series.exe, read from its resources; see the list in `SHORTCUTS`).
+//! E3.series.exe, read from its resources; defaults in `keymap::Cmd::defaults`, mappable by the user).
 
 use crate::app::*;
 use crate::geom::*;
 use crate::model::*;
 use crate::render::{self, Pen, Rgb};
-use eframe::egui::{self, vec2, Key, Rect, Stroke};
-
-/// (keys, command, how Ohmline handles it). Order and keys follow the reference defaults.
-pub(crate) const SHORTCUTS: &[(&str, &str, &str)] = &[
-    ("C", "Insert connection (wire)", "yes"),
-    ("Space", "Corner – route the next bend the other way", "yes (while drawing a connection)"),
-    ("Backspace", "Back – remove the last connection point", "yes (while drawing a connection)"),
-    ("D", "Place last symbol again", "yes"),
-    ("R", "Rotate", "yes (selected symbol or symbol being placed)"),
-    ("X", "Mirror on X-axis", "yes"),
-    ("Y", "Mirror on Y-axis", "yes"),
-    ("Ctrl+T", "Rotation / mirroring…", "yes"),
-    ("Ctrl+M", "Move (symbol follows the cursor, click to drop)", "yes"),
-    ("W", "Snap move mode on/off", "yes"),
-    ("T", "Text", "yes"),
-    ("O", "Fit to window", "yes"),
-    ("Z", "Zoom window (click two corners)", "yes"),
-    ("J", "Adjust zoom (zoom to selection / used area)", "yes"),
-    ("+ / =", "Zoom in", "yes"),
-    ("- ", "Zoom out", "yes"),
-    ("N", "Select next object", "yes"),
-    ("P", "Input coordinates", "yes"),
-    ("S", "Settings…", "yes (project settings)"),
-    ("F2", "Rename / properties of selection", "yes"),
-    ("F3", "Search…", "yes"),
-    ("Shift+F3", "Reset highlight", "yes"),
-    ("F5", "Refresh", "yes"),
-    ("F6", "Highlight signal", "yes"),
-    ("Shift+F6", "Reset highlight signal", "yes"),
-    ("F11", "Full screen", "yes"),
-    ("F12", "Save as…", "yes"),
-    ("Ctrl+N / Ctrl+O / Ctrl+S", "New / Open / Save", "yes"),
-    ("Ctrl+P", "Print (exports a PDF)", "yes"),
-    ("Ctrl+Z / Alt+Backspace", "Undo", "yes"),
-    ("Ctrl+Y", "Redo", "yes"),
-    ("Ctrl+A", "Select all (symbols on this sheet)", "yes"),
-    ("Ctrl+C / Ctrl+Insert", "Copy", "yes (symbols)"),
-    ("Ctrl+X / Shift+Delete", "Cut", "yes (symbols)"),
-    ("Ctrl+V / Shift+Insert", "Paste (follows the cursor)", "yes (symbols)"),
-    ("Ctrl+D", "Duplicate", "yes"),
-    ("Delete", "Delete", "yes"),
-    ("Esc", "Abort", "yes"),
-    ("Page Up / Page Down", "Previous / next sheet", "yes"),
-    ("Home / End", "First / last sheet", "yes"),
-    ("Arrow keys", "Move the cursor by one grid", "moves the selected symbol by one grid"),
-    ("? / F1", "Help contents", "shows this list"),
-    ("Shift+C", "Bus connection", "not yet"),
-    ("B", "Curve connection", "not yet"),
-    ("L", "Levels…", "not yet"),
-    ("M", "Dimension", "not yet"),
-    ("Q", "Assign cable", "not yet"),
-    ("Ctrl+W", "Change signals on selected pins", "not yet"),
-    ("Ctrl+L / Ctrl+U", "Lock / unlock objects", "not yet"),
-];
+use eframe::egui::{self, Key, Rect, Stroke};
 
 const BLUE: Rgb = [0, 90, 200];
 const SEL: Rgb = [230, 110, 0];
@@ -85,8 +32,6 @@ impl App {
         let plain = !m.command && !m.shift && !m.alt;
         let p = |key: Key| ctx.input(|i| i.key_pressed(key));
         let k = |key: Key| plain && p(key);
-        let ctrl = |key: Key| m.command && !m.shift && !m.alt && p(key);
-        let shift = |key: Key| m.shift && !m.command && !m.alt && p(key);
         // the window system turns Ctrl+C / Ctrl+X / Ctrl+V into clipboard events, not key presses
         let (ev_copy, ev_cut, ev_paste) = ctx.input(|i| {
             (
@@ -112,133 +57,19 @@ impl App {
             return;
         }
 
+        // a key being mapped in the shortcuts window starts nothing
+        if self.key_capture.is_some() {
+            return;
+        }
         if p(Key::Escape) {
             self.abort();
             return;
         }
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
-        // ── file / edit ──
-        if ctrl(Key::N) {
-            self.file_cmd(crate::app::FileAct::New, ctx);
-        } else if ctrl(Key::O) {
-            self.file_cmd(crate::app::FileAct::Open, ctx);
-        } else if ctrl(Key::S) {
-            self.save(false);
-        } else if ctrl(Key::F4) {
-            if has_sheet {
-                self.close_sheet(self.cur_sheet);
-            }
-        } else if ctrl(Key::P) {
-            self.print_dialog();
-        } else if k(Key::F12) {
-            self.save(true);
-        } else if ctrl(Key::Z) || (m.alt && p(Key::Backspace)) {
-            self.do_undo();
-        } else if ctrl(Key::Y) {
-            self.do_redo();
-        } else if ctrl(Key::A) && has_sheet {
-            self.select_all();
-        } else if (ctrl(Key::C) || ctrl(Key::Insert)) && has_sheet {
-            self.copy_selection();
-        } else if (ctrl(Key::X) || shift(Key::Delete)) && has_sheet {
-            self.cut_selection();
-        } else if (ctrl(Key::V) || shift(Key::Insert)) && has_sheet {
-            self.start_paste();
-        } else if ctrl(Key::D) && has_sheet {
-            if self.copy_selection() {
-                self.start_paste();
-            }
-        } else if ctrl(Key::M) && has_sheet {
-            self.start_follow_move();
-        } else if ctrl(Key::T) && has_sheet {
-            self.show_rotdlg = true;
-        } else if ctrl(Key::W) || ctrl(Key::L) || ctrl(Key::U) {
-            self.log("I - This command is not available yet in Ohmline");
-        }
-        // ── drawing commands ──
-        else if k(Key::C) && has_sheet {
-            self.tool = Tool::Wire(vec![]);
-        } else if shift(Key::C) || k(Key::B) || k(Key::L) || k(Key::M) || k(Key::Q) {
-            self.log("I - This command is not available yet in Ohmline");
-        } else if k(Key::Space) {
-            if let Tool::Wire(_) = self.tool {
-                self.wire_vfirst = !self.wire_vfirst;
-            }
-        } else if k(Key::Backspace) {
-            if let Tool::Wire(pts) = &mut self.tool {
-                pts.pop();
-            }
-        } else if k(Key::D) && has_sheet {
-            if let Some((n, v)) = self.last_comp.clone() {
-                self.start_place_comp(&n, v);
-            } else {
-                self.log("I - No symbol placed yet");
-            }
-        } else if k(Key::R) && has_sheet {
-            self.orient(rot_next);
-        } else if k(Key::X) && has_sheet {
-            self.orient(mirror_x);
-        } else if k(Key::Y) && has_sheet {
-            self.orient(mirror_y);
-        } else if k(Key::T) && has_sheet {
-            self.tool = Tool::Text;
-        } else if k(Key::W) {
-            self.snap_move = !self.snap_move;
-            self.log(format!("I - Snap move mode {}", if self.snap_move { "on" } else { "off" }));
-        } else if k(Key::Delete) && has_sheet {
-            self.delete_selected();
-        }
-        // ── view ──
-        else if (k(Key::O) || k(Key::F)) && has_sheet {
-            self.need_fit = true;
-        } else if k(Key::Z) && has_sheet {
-            self.tool = Tool::Zoom { start: None };
-        } else if k(Key::J) && has_sheet {
-            self.adjust_zoom();
-        } else if (p(Key::Plus) || p(Key::Equals)) && has_sheet {
-            self.zoom_by(1.25);
-        } else if p(Key::Minus) && has_sheet {
-            self.zoom_by(0.8);
-        } else if k(Key::N) && has_sheet {
-            self.select_next();
-        } else if k(Key::P) && has_sheet {
-            if let Some(mm) = self.mouse_mm {
-                let g = self.project.settings.grid_mm;
-                self.coord = [snap(mm[0], g), snap(mm[1], g)];
-            }
-            self.show_coords = true;
-        } else if k(Key::S) {
-            self.checkpoint();
-            self.props = Some(Props::Project);
-        } else if k(Key::F2) && has_sheet {
-            self.open_props_for_sel();
-        } else if k(Key::F3) {
-            self.show_search = true;
-        } else if shift(Key::F3) || shift(Key::F6) {
-            self.hi_net = None;
-        } else if k(Key::F5) {
-            self.project.touch();
-            self.refresh();
-            self.log("I - Refreshed: connectivity, references and checks recalculated");
-        } else if k(Key::F6) && has_sheet {
-            self.highlight_selected_signal();
-        } else if k(Key::F11) {
-            self.fullscreen = !self.fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
-        } else if k(Key::F1) || p(Key::Questionmark) {
-            self.show_keys = true;
-        } else if k(Key::PageUp) {
-            self.step_sheet(-1);
-        } else if k(Key::PageDown) {
-            self.step_sheet(1);
-        } else if k(Key::Home) {
-            if let Some(s) = self.project.sheets.first().map(|s| s.id) {
-                self.goto_sheet(s);
-            }
-        } else if k(Key::End) {
-            if let Some(s) = self.project.sheets.last().map(|s| s.id) {
-                self.goto_sheet(s);
-            }
+        let km = crate::keymap::get();
+        let cmd = crate::keymap::pressed_key(ctx).and_then(|(key, m)| km.command_for(key, m));
+        if let Some(cmd) = cmd {
+            self.run_key_cmd(cmd, has_sheet, ctx);
         } else if has_sheet {
             let g = self.project.settings.grid_mm;
             let dir = if k(Key::ArrowLeft) {
@@ -262,6 +93,108 @@ impl App {
         }
     }
 
+    /// Start a keyboard command (keys from the key map).
+    pub(crate) fn run_key_cmd(&mut self, cmd: crate::keymap::Cmd, has_sheet: bool, ctx: &egui::Context) {
+        use crate::keymap::Cmd;
+        match cmd {
+            Cmd::New => self.file_cmd(crate::app::FileAct::New, ctx),
+            Cmd::Open => self.file_cmd(crate::app::FileAct::Open, ctx),
+            Cmd::Save => self.save(false),
+            Cmd::SaveAs => self.save(true),
+            Cmd::CloseSheet if has_sheet => self.close_sheet(self.cur_sheet),
+            Cmd::Print => self.print_dialog(),
+            Cmd::Undo => self.do_undo(),
+            Cmd::Redo => self.do_redo(),
+            Cmd::SelectAll if has_sheet => self.select_all(),
+            Cmd::Copy if has_sheet => {
+                self.copy_selection();
+            }
+            Cmd::Cut if has_sheet => {
+                self.cut_selection();
+            }
+            Cmd::Paste if has_sheet => self.start_paste(),
+            Cmd::Duplicate if has_sheet => {
+                if self.copy_selection() {
+                    self.start_paste();
+                }
+            }
+            Cmd::FollowMove if has_sheet => self.start_follow_move(),
+            Cmd::RotationDialog if has_sheet => self.show_rotdlg = true,
+            Cmd::Connect if has_sheet => self.tool = Tool::Wire(vec![]),
+            Cmd::BatchConnect if has_sheet => self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] },
+            Cmd::WireCorner => match &mut self.tool {
+                Tool::Wire(_) | Tool::BatchWire { .. } => self.wire_vfirst = !self.wire_vfirst,
+                _ => {}
+            },
+            Cmd::WireBack => match &mut self.tool {
+                Tool::Wire(pts) | Tool::BatchWire { pts, .. } => {
+                    pts.pop();
+                }
+                _ => {}
+            },
+            Cmd::PlaceLast if has_sheet => {
+                if let Some((n, v)) = self.last_comp.clone() {
+                    self.start_place_comp(&n, v);
+                } else {
+                    self.log("I - No symbol placed yet");
+                }
+            }
+            Cmd::Rotate if has_sheet => self.orient(rot_next),
+            Cmd::MirrorX if has_sheet => self.orient(mirror_x),
+            Cmd::MirrorY if has_sheet => self.orient(mirror_y),
+            Cmd::Text if has_sheet => self.tool = Tool::Text,
+            Cmd::SnapMove => {
+                self.snap_move = !self.snap_move;
+                self.log(format!("I - Snap move mode {}", if self.snap_move { "on" } else { "off" }));
+            }
+            Cmd::Delete if has_sheet => self.delete_selected(),
+            Cmd::Fit if has_sheet => self.need_fit = true,
+            Cmd::ZoomWindow if has_sheet => self.tool = Tool::Zoom { start: None },
+            Cmd::AdjustZoom if has_sheet => self.adjust_zoom(),
+            Cmd::ZoomIn if has_sheet => self.zoom_by(1.25),
+            Cmd::ZoomOut if has_sheet => self.zoom_by(0.8),
+            Cmd::SelectNext if has_sheet => self.select_next(),
+            Cmd::InputCoordinates if has_sheet => {
+                if let Some(mm) = self.mouse_mm {
+                    let g = self.project.settings.grid_mm;
+                    self.coord = [snap(mm[0], g), snap(mm[1], g)];
+                }
+                self.show_coords = true;
+            }
+            Cmd::Settings => {
+                self.checkpoint();
+                self.props = Some(Props::Project);
+            }
+            Cmd::Properties if has_sheet => self.open_props_for_sel(),
+            Cmd::Search => self.show_search = true,
+            Cmd::ResetHighlight => self.hi_net = None,
+            Cmd::Refresh => {
+                self.project.touch();
+                self.refresh();
+                self.log("I - Refreshed: connectivity, references and checks recalculated");
+            }
+            Cmd::HighlightSignal if has_sheet => self.highlight_selected_signal(),
+            Cmd::FullScreen => {
+                self.fullscreen = !self.fullscreen;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            Cmd::Shortcuts => self.show_keys = true,
+            Cmd::PrevSheet => self.step_sheet(-1),
+            Cmd::NextSheet => self.step_sheet(1),
+            Cmd::FirstSheet => {
+                if let Some(s) = self.project.sheets.first().map(|s| s.id) {
+                    self.goto_sheet(s);
+                }
+            }
+            Cmd::LastSheet => {
+                if let Some(s) = self.project.sheets.last().map(|s| s.id) {
+                    self.goto_sheet(s);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn abort(&mut self) {
         self.place_queue.clear();
         self.status_note = None;
@@ -278,6 +211,12 @@ impl App {
         if let Tool::Wire(pts) = &self.tool {
             if !pts.is_empty() {
                 self.tool = Tool::Wire(vec![]);
+                return;
+            }
+        }
+        if let Tool::BatchWire { start, pins, .. } = &self.tool {
+            if start.is_some() || !pins.is_empty() {
+                self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
                 return;
             }
         }
@@ -1230,6 +1169,78 @@ impl App {
                 }
                 self.tool = Tool::Wire(pts);
             }
+            Tool::BatchWire { start, pins, mut pts } => {
+                // step 1: a window (drag, or two clicks) round the pins to connect
+                if pins.is_empty() {
+                    let mut done: Option<([f32; 2], [f32; 2])> = None;
+                    if resp.drag_started_by(egui::PointerButton::Primary) {
+                        let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(|p| self.to_mm(rect, p));
+                        self.tool = Tool::BatchWire { start: origin, pins, pts };
+                    } else if resp.drag_stopped() {
+                        if let (Some(a), Some(b)) = (start, self.mouse_mm.or(press_mm)) {
+                            done = Some((a, b));
+                        }
+                    } else if clicked {
+                        match (start, press_mm) {
+                            (None, Some(p)) => self.tool = Tool::BatchWire { start: Some(p), pins: vec![], pts: vec![] },
+                            (Some(a), Some(b)) => done = Some((a, b)),
+                            _ => {}
+                        }
+                    }
+                    if let Some((a, b)) = done {
+                        let found = self.batch_pins_in(a, b);
+                        if found.len() < 2 {
+                            self.log("W - Batch connection: frame at least two free pins");
+                            self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
+                        } else {
+                            self.log(format!("I - Batch connection: {} pins; draw the first connection, the others follow", found.len()));
+                            // the first leg leaves the pins across their row
+                            self.wire_vfirst = batch_row_is_horizontal(&found);
+                            let p0 = found[0];
+                            self.tool = Tool::BatchWire { start: None, pins: found, pts: vec![p0] };
+                        }
+                    }
+                    if resp.secondary_clicked() {
+                        self.tool = Tool::Select;
+                    }
+                    return;
+                }
+                // step 2: draw the lead connection; every pin gets one running alongside
+                let mut finish = false;
+                if clicked {
+                    if let Some(mm) = press_mm {
+                        let sp = self.snap_point(mm);
+                        pts = self.batch_lead(&pts, sp);
+                        if pts.len() >= 2 && self.is_connection_target(sp) {
+                            finish = true;
+                        }
+                    }
+                }
+                if resp.double_clicked() || resp.secondary_clicked() {
+                    finish = true;
+                }
+                if finish && pts.len() >= 2 {
+                    let paths = self.batch_paths(&pins, &pts);
+                    self.checkpoint();
+                    let sheet = self.cur_sheet;
+                    let (made, skipped) = self.project.add_batch_wires(sheet, &paths, &self.wire_color.clone(), &self.wire_section.clone());
+                    if self.settle_wires(sheet, "The batch connection") {
+                        self.project.merge_collinear(sheet);
+                    }
+                    self.refresh();
+                    if skipped > 0 {
+                        self.log(format!("W - Batch connection: {made} connections created, {skipped} not (they would run through a symbol or join other signals)"));
+                    } else {
+                        self.log(format!("I - Batch connection: {made} connections created"));
+                    }
+                    self.tool = if self.project.settings.wire_continuous && !resp.secondary_clicked() { Tool::BatchWire { start: None, pins: vec![], pts: vec![] } } else { Tool::Select };
+                    return;
+                } else if finish {
+                    self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
+                    return;
+                }
+                self.tool = Tool::BatchWire { start, pins, pts };
+            }
             Tool::PlaceComp { name, version, rot } => {
                 if clicked {
                     if let Some(mm) = press_mm {
@@ -1768,9 +1779,27 @@ impl App {
                         pen.line(w[0], w[1], 0.25, BLUE);
                     }
                 }
-                let s = self.to_screen(rect, sp);
-                clip.line_segment([s - vec2(6.0, 0.0), s + vec2(6.0, 0.0)], Stroke::new(1.0, c32(BLUE)));
-                clip.line_segment([s - vec2(0.0, 6.0), s + vec2(0.0, 6.0)], Stroke::new(1.0, c32(BLUE)));
+                yellow_dot(&clip, self.to_screen(rect, sp), 4.5);
+            }
+            Tool::BatchWire { pins, pts, .. } if !pins.is_empty() => {
+                let sp = self.snap_point(mm);
+                let lead = self.batch_lead(pts, sp);
+                let paths = self.batch_paths(pins, &lead);
+                let sheet = self.cur_sheet;
+                for path in &paths {
+                    let blocked = path.windows(2).any(|l| self.project.symbol_in_way(sheet, l[0], l[1]).is_some());
+                    let col = if blocked { [220, 0, 0] } else { BLUE };
+                    for w in path.windows(2) {
+                        pen.dashed(w[0], w[1], 0.25, col);
+                    }
+                }
+                for p in pins {
+                    yellow_dot(&clip, self.to_screen(rect, *p), 3.0);
+                }
+                yellow_dot(&clip, self.to_screen(rect, sp), 4.5);
+            }
+            Tool::BatchWire { start: None, .. } => {
+                yellow_dot(&clip, self.to_screen(rect, at), 4.5);
             }
             Tool::PlaceComp { name, version, rot } => {
                 let sym = self
@@ -1814,6 +1843,11 @@ impl App {
                 let no = self.project.next_terminal_no_at(strip, hla, loc);
                 let s = self.project.settings.clone();
                 pen.text([at[0] + 3.5, at[1] - 2.5], 2.5, &format!("{}{}{}{}", s.sep_dev, strip, s.sep_pin, no), Align::Left, false, BLUE, false);
+            }
+            Tool::BatchWire { start: Some(a), pins, .. } if pins.is_empty() => {
+                let r = Rect::from_two_pos(self.to_screen(rect, *a), self.to_screen(rect, mm));
+                clip.rect_filled(r, 0.0, egui::Color32::from_rgba_unmultiplied(230, 190, 0, 30));
+                clip.rect_stroke(r, 0.0, Stroke::new(1.0, egui::Color32::from_rgb(200, 150, 0)), egui::StrokeKind::Middle);
             }
             Tool::Autoconnect { start: Some(a), .. } => {
                 let r = Rect::from_two_pos(self.to_screen(rect, *a), self.to_screen(rect, mm));
@@ -1900,26 +1934,7 @@ impl App {
 
     pub(crate) fn command_windows(&mut self, ctx: &egui::Context) {
         if self.show_keys {
-            let mut open = true;
-            crate::dialog::Dialog::new("Keyboard shortcuts").open(&mut open).default_size([620.0, 560.0]).show(ctx, |ui| {
-                ui.label("Default keys of the reference product's drawing window, and what Ohmline does with each.");
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Grid::new("keys").striped(true).spacing([18.0, 3.0]).show(ui, |ui| {
-                        ui.strong("Key");
-                        ui.strong("Command");
-                        ui.strong("In Ohmline");
-                        ui.end_row();
-                        for (k, c, s) in SHORTCUTS {
-                            ui.monospace(*k);
-                            ui.label(*c);
-                            ui.label(*s);
-                            ui.end_row();
-                        }
-                    });
-                });
-            });
-            self.show_keys = open;
+            self.shortcuts_window(ctx);
         }
         if self.show_search {
             self.refresh();
@@ -2211,5 +2226,178 @@ impl App {
             }
         }
         self.project.touch();
+    }
+}
+
+/// The connection cursor: a yellow dot with a dark rim (visible on white paper and on lines).
+pub(crate) fn yellow_dot(p: &egui::Painter, at: egui::Pos2, r: f32) {
+    p.circle(at, r, egui::Color32::from_rgb(255, 214, 0), Stroke::new(1.0, egui::Color32::from_rgb(120, 90, 0)));
+}
+
+/// Pins in a row side by side (they differ in x more than in y): their wires leave vertically.
+pub(crate) fn batch_row_is_horizontal(pins: &[[f32; 2]]) -> bool {
+    let span = |k: usize| pins.iter().map(|p| p[k]).fold(f32::MIN, f32::max) - pins.iter().map(|p| p[k]).fold(f32::MAX, f32::min);
+    span(0) >= span(1)
+}
+
+impl App {
+    /// The free pins (no connection yet) inside a window, in their row's order.
+    pub(crate) fn batch_pins_in(&self, a: [f32; 2], b: [f32; 2]) -> Vec<[f32; 2]> {
+        let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+        let sheet = self.cur_sheet;
+        let mut v: Vec<[f32; 2]> = self
+            .derived
+            .pins
+            .iter()
+            .filter(|p| p.sheet == sheet && p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01)
+            .filter(|p| self.project.node_at(sheet, p.pos).is_none())
+            .map(|p| p.pos)
+            .collect();
+        v.sort_by(|p, q| (p[0], p[1]).partial_cmp(&(q[0], q[1])).unwrap());
+        v.dedup_by(|p, q| dist2(*p, *q) < 1e-4);
+        let k = if batch_row_is_horizontal(&v) { 0 } else { 1 };
+        v.sort_by(|p, q| p[k].partial_cmp(&q[k]).unwrap());
+        v
+    }
+
+    /// The lead connection with its next leg to `sp`: one bend, the first leg across the pin row.
+    pub(crate) fn batch_lead(&self, pts: &[[f32; 2]], sp: [f32; 2]) -> Vec<[f32; 2]> {
+        let mut v = pts.to_vec();
+        let Some(last) = v.last().copied() else { return vec![sp] };
+        if (last[0] - sp[0]).abs() > 0.01 && (last[1] - sp[1]).abs() > 0.01 {
+            v.push(if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] });
+        }
+        if dist2(last, sp) > 1e-4 {
+            v.push(sp);
+        }
+        v
+    }
+
+    /// Every pin's connection alongside the lead; an end next to a free pin on its line ends there.
+    pub(crate) fn batch_paths(&self, pins: &[[f32; 2]], lead: &[[f32; 2]]) -> Vec<Vec<[f32; 2]>> {
+        let sheet = self.cur_sheet;
+        let mut paths = crate::geom::ribbon(pins, lead);
+        let g = self.project.settings.grid_mm.max(0.5);
+        for path in paths.iter_mut().skip(1) {
+            if path.len() < 2 {
+                continue;
+            }
+            let (a, e) = (path[path.len() - 2], path[path.len() - 1]);
+            let horizontal = (a[1] - e[1]).abs() < 1e-3;
+            let near = self
+                .derived
+                .pins
+                .iter()
+                .filter(|p| p.sheet == sheet && !pins.iter().any(|q| dist2(*q, p.pos) < 1e-4))
+                .map(|p| p.pos)
+                .filter(|p| if horizontal { (p[1] - e[1]).abs() < 0.05 && (p[0] - e[0]).abs() <= g } else { (p[0] - e[0]).abs() < 0.05 && (p[1] - e[1]).abs() <= g })
+                .min_by(|p, q| dist2(*p, e).partial_cmp(&dist2(*q, e)).unwrap());
+            if let Some(p) = near {
+                *path.last_mut().unwrap() = p;
+            }
+        }
+        paths
+    }
+}
+
+impl App {
+    /// Help ▸ Keyboard Shortcuts: every command with its keys; any key can be mapped to another.
+    pub(crate) fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        use crate::keymap::{self, Cmd, Shortcut};
+        let mut km = keymap::get();
+        let mut changed = false;
+        // the key for the command waiting for one
+        if let Some(c) = self.key_capture {
+            if let Some((key, m)) = keymap::pressed_key(ctx) {
+                if key == Key::Escape {
+                    self.key_capture = None;
+                } else if Shortcut::reserved(key) {
+                    self.log("W - Esc and the arrow keys keep their meaning");
+                } else {
+                    let sc = Shortcut::new(key, m.command, m.shift, m.alt);
+                    let add = self.key_capture_add;
+                    let taken = if add { km.add(c, sc) } else { km.assign(c, sc) };
+                    if let Some(o) = taken {
+                        self.log(format!("I - {} moved from \"{}\" to \"{}\"", sc.label(), o.name(), c.name()));
+                    }
+                    self.key_capture = None;
+                    changed = true;
+                }
+            }
+        }
+        let mut open = true;
+        crate::dialog::Dialog::new("Keyboard shortcuts").open(&mut open).default_size([560.0, 600.0]).show(ctx, |ui| {
+            ui.label("Change: press the new key (with Ctrl / Shift / Alt if wanted) · Add: one more key · Esc cancels. Kept for the next session.");
+            ui.horizontal(|ui| {
+                ui.label("Filter");
+                ui.add(egui::TextEdit::singleline(&mut self.key_filter).desired_width(160.0));
+                if ui.button("Reset all").clicked() {
+                    km = keymap::KeyMap::default();
+                    changed = true;
+                }
+            });
+            ui.separator();
+            let f = self.key_filter.to_lowercase();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                egui::Grid::new("keys").striped(true).spacing([14.0, 3.0]).num_columns(3).show(ui, |ui| {
+                    ui.strong("Command");
+                    ui.strong("Keys");
+                    ui.label("");
+                    ui.end_row();
+                    for c in Cmd::ALL {
+                        let keys = km.label(c);
+                        if !f.is_empty() && !c.name().to_lowercase().contains(&f) && !keys.to_lowercase().contains(&f) {
+                            continue;
+                        }
+                        ui.label(c.name());
+                        if self.key_capture == Some(c) {
+                            ui.colored_label(egui::Color32::from_rgb(200, 120, 0), "press a key…");
+                        } else {
+                            let t = egui::RichText::new(if keys.is_empty() { "—".to_string() } else { keys });
+                            ui.label(if km.is_default(c) { t } else { t.strong() });
+                        }
+                        ui.horizontal(|ui| {
+                            let ch = ui.small_button("Change");
+                            if ch.clicked() {
+                                // the button lets go of the keyboard, so Space or Enter map like any key
+                                ch.surrender_focus();
+                                self.key_capture = Some(c);
+                                self.key_capture_add = false;
+                            }
+                            let ad = ui.small_button("Add");
+                            if ad.clicked() {
+                                ad.surrender_focus();
+                                self.key_capture = Some(c);
+                                self.key_capture_add = true;
+                            }
+                            if ui.add_enabled(!km.keys(c).is_empty(), egui::Button::new("Clear").small()).clicked() {
+                                km.clear(c);
+                                changed = true;
+                            }
+                            if ui.add_enabled(!km.is_default(c), egui::Button::new("Default").small()).clicked() {
+                                km.reset(c);
+                                changed = true;
+                            }
+                        });
+                        ui.end_row();
+                    }
+                    ui.label("Abort");
+                    ui.label("Esc");
+                    ui.weak("fixed");
+                    ui.end_row();
+                    ui.label("Move the selection by one grid");
+                    ui.label("Arrow keys");
+                    ui.weak("fixed");
+                    ui.end_row();
+                });
+            });
+        });
+        if changed {
+            keymap::set(km);
+        }
+        if !open {
+            self.key_capture = None;
+        }
+        self.show_keys = open;
     }
 }

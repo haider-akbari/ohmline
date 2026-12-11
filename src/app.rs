@@ -45,6 +45,8 @@ pub(crate) enum Tool {
     Paste { items: Vec<ClipItem> },
     /// Insert → Autoconnect: frame an area; free pins facing each other get connected
     Autoconnect { vertical: bool, horizontal: bool, start: Option<[f32; 2]> },
+    /// B: frame several pins (window), then draw: one connection from every pin, all parallel
+    BatchWire { start: Option<[f32; 2]>, pins: Vec<[f32; 2]>, pts: Vec<[f32; 2]> },
     /// Terminals of one strip: each click places the next terminal number; Esc ends
     PlaceTerminal { strip: String, hla: String, loc: String, comp: String, version: u32, rot: u8 },
 }
@@ -303,6 +305,10 @@ pub struct App {
     pub(crate) pending_click: Option<[f32; 2]>,
     pub(crate) snap_move: bool,
     pub(crate) show_keys: bool,
+    /// the command whose new key the shortcuts window waits for
+    pub(crate) key_capture: Option<crate::keymap::Cmd>,
+    pub(crate) key_capture_add: bool,
+    pub(crate) key_filter: String,
     pub(crate) show_search: bool,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
@@ -538,6 +544,9 @@ impl App {
             pending_click: None,
             snap_move: true,
             show_keys: std::env::args().any(|a| a == "--keys"),
+            key_capture: None,
+            key_capture_add: false,
+            key_filter: String::new(),
             show_search: false,
             search: String::new(),
             show_coords: false,
@@ -3292,6 +3301,55 @@ mod tests {
         app.apply_project_frame(f);
         assert_eq!(app.project.frame.name, "DACI A3");
         assert_eq!(app.project.sheet_frame(sheet).name, "DACI A3");
+    }
+    #[test]
+    fn batch_connection_wires_three_pins_at_once() {
+        use crate::model::DocType;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        let sheet = app.project.add_sheet("99", "Batch", DocType::Schematic);
+        app.cur_sheet = sheet;
+        let name = app.lib.current_components().find(|c| c.gates.len() == 1 && c.gates[0].symbol == "MCB_3P_TM").expect("3P MCB").name.clone();
+        let place = |app: &mut super::App, at: [f32; 2]| {
+            assert!(app.project.import_component(&app.lib, &name, 1));
+            let dev = app.project.create_device(&name, 1).unwrap();
+            let gid = app.project.device_gates(dev)[0].id;
+            let g = app.project.gates.get_mut(&gid).unwrap();
+            g.sheet = Some(sheet);
+            g.x = at[0];
+            g.y = at[1];
+            app.project.touch();
+            app.refresh();
+            gid
+        };
+        let top = place(&mut app, [100.0, 60.0]);
+        let low = place(&mut app, [100.0, 120.0]);
+        let pins_of = |app: &super::App, g: crate::model::Id| {
+            let mut v: Vec<[f32; 2]> = app.gate_pin_positions(&app.project.gates[&g]).into_iter().map(|p| p.1).collect();
+            v.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+            v
+        };
+        let (tp, lp) = (pins_of(&app, top), pins_of(&app, low));
+        let (outs, ins) = (&tp[3..], &lp[..3]);
+        // a window round the three outputs of the upper breaker
+        let found = app.batch_pins_in([outs[0][0] - 2.0, outs[0][1] - 1.0], [outs[2][0] + 2.0, outs[2][1] + 1.0]);
+        assert_eq!(found, outs.to_vec());
+        assert!(crate::input::batch_row_is_horizontal(&found));
+        app.wire_vfirst = true;
+        // the lead goes to the first input of the lower one: the others land on the other two
+        let lead = app.batch_lead(&[found[0]], ins[0]);
+        let paths = app.batch_paths(&found, &lead);
+        for (p, end) in paths.iter().zip(ins) {
+            assert_eq!(p.last(), Some(end));
+        }
+        let (made, skipped) = app.project.add_batch_wires(sheet, &paths, "BK", "1.5");
+        assert_eq!((made, skipped), (3, 0));
+        app.refresh();
+        for (a, b) in outs.iter().zip(ins) {
+            assert!(app.net_at(*a).is_some() && app.net_at(*a) == app.net_at(*b));
+        }
+        assert_ne!(app.net_at(outs[0]), app.net_at(outs[1]));
     }
     #[test]
     fn component_change_offers_only_the_same_device_structure() {

@@ -45,16 +45,16 @@ impl App {
         let any = has_sheet && self.sel.is_some();
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if item(ui, "New", "Ctrl+N", true) {
+                if item(ui, "New", &crate::keymap::label(crate::keymap::Cmd::New), true) {
                     self.file_cmd(crate::app::FileAct::New, &ui.ctx().clone());
                 }
-                if item(ui, "Open...", "Ctrl+O", true) {
+                if item(ui, "Open...", &crate::keymap::label(crate::keymap::Cmd::Open), true) {
                     self.file_cmd(crate::app::FileAct::Open, &ui.ctx().clone());
                 }
-                if item(ui, "Close", "", true) {
+                if item(ui, "Close", &crate::keymap::label(crate::keymap::Cmd::CloseSheet), true) {
                     self.file_cmd(crate::app::FileAct::Close, &ui.ctx().clone());
                 }
-                if item(ui, "Save", "Ctrl+S", true) {
+                if item(ui, "Save", &crate::keymap::label(crate::keymap::Cmd::Save), true) {
                     self.save(false);
                 }
                 if item(ui, "Save As...", "F12", true) {
@@ -94,7 +94,7 @@ impl App {
                     item(ui, "As Image...", "", false);
                 });
                 ui.separator();
-                if item(ui, "Print...", "Ctrl+P", true) {
+                if item(ui, "Print...", &crate::keymap::label(crate::keymap::Cmd::Print), true) {
                     self.print_dialog();
                 }
                 item(ui, "Print Setup...", "", false);
@@ -108,28 +108,28 @@ impl App {
                 }
             });
             ui.menu_button("Edit", |ui| {
-                if item(ui, "Undo", "Alt+Backspace", !self.undo.is_empty()) {
+                if item(ui, "Undo", &crate::keymap::label(crate::keymap::Cmd::Undo), !self.undo.is_empty()) {
                     self.do_undo();
                 }
-                if item(ui, "Redo", "Ctrl+Y", !self.redo.is_empty()) {
+                if item(ui, "Redo", &crate::keymap::label(crate::keymap::Cmd::Redo), !self.redo.is_empty()) {
                     self.do_redo();
                 }
                 ui.separator();
-                if item(ui, "Cut", "Ctrl+X", gate) {
+                if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gate) {
                     self.cut_selection();
                 }
-                if item(ui, "Copy", "Ctrl+C", gate) {
+                if item(ui, "Copy", &crate::keymap::label(crate::keymap::Cmd::Copy), gate) {
                     self.copy_selection();
                 }
-                if item(ui, "Paste", "Ctrl+V", !self.clipboard.is_empty()) {
+                if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                     self.start_paste();
                 }
                 item(ui, "Paste Extended", "Ctrl+Shift+V", false);
-                if item(ui, "Duplicate", "Ctrl+D", gate) && self.copy_selection() {
+                if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gate) && self.copy_selection() {
                     self.start_paste();
                 }
                 ui.separator();
-                if item(ui, "Move (Rotate)", "Ctrl+M", gate) {
+                if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), gate) {
                     self.start_follow_move();
                 }
                 if item(ui, "Modify", "", any) {
@@ -160,7 +160,7 @@ impl App {
                 if item(ui, "Mirror on Y-axis", "Y", gate) {
                     self.orient(mirror_y);
                 }
-                if item(ui, "Rotation/Mirroring...", "Ctrl+T", gate) {
+                if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), gate) {
                     self.show_rotdlg = true;
                 }
                 item(ui, "Change Signals on Selected Pins", "Ctrl+W", false);
@@ -168,7 +168,7 @@ impl App {
                 ui.separator();
                 item(ui, "Contour...", "", false);
                 ui.separator();
-                if item(ui, "Select all", "Ctrl+A", has_sheet) {
+                if item(ui, "Select all", &crate::keymap::label(crate::keymap::Cmd::SelectAll), has_sheet) {
                     self.select_all();
                 }
                 if item(ui, "Select next object", "N", has_sheet) {
@@ -323,11 +323,13 @@ impl App {
                 item(ui, "Attribute Text...", "", false);
                 item(ui, "Variant Text...", "", false);
                 ui.separator();
-                if item(ui, "Connection", "C", has_sheet) {
+                if item(ui, "Connection", &crate::keymap::label(crate::keymap::Cmd::Connect), has_sheet) {
                     self.tool = Tool::Wire(vec![]);
                 }
-                item(ui, "Curve Connection", "B", false);
-                item(ui, "Multi-Connection", "", false);
+                item(ui, "Curve Connection", "", false);
+                if item(ui, "Multi-Connection (Batch)", &crate::keymap::label(crate::keymap::Cmd::BatchConnect), has_sheet) {
+                    self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
+                }
                 item(ui, "Reconnect Connection", "", false);
                 item(ui, "Connect Open End", "", false);
                 ui.add_enabled_ui(has_sheet, |ui| {
@@ -567,7 +569,7 @@ impl App {
                 });
             });
             ui.menu_button("Window", |ui| {
-                if item(ui, "Close", "Ctrl+F4", has_sheet) {
+                if item(ui, "Close", &crate::keymap::label(crate::keymap::Cmd::CloseSheet), has_sheet) {
                     self.close_sheet(self.cur_sheet);
                 }
                 if item(ui, "Close All", "", !self.open_sheets.is_empty()) {
@@ -602,7 +604,7 @@ impl App {
                 ui.radio_value(&mut self.bottom_tab, BottomTab::Results, "Results");
             });
             ui.menu_button("Help", |ui| {
-                if item(ui, "Contents / Keyboard Shortcuts...", "F1", true) {
+                if item(ui, "Contents / Keyboard Shortcuts...", &crate::keymap::label(crate::keymap::Cmd::Shortcuts), true) {
                     self.show_keys = true;
                 }
                 ui.separator();
@@ -645,17 +647,17 @@ impl App {
             let gate = matches!(self.sel, Some(Sel::Gate(_)));
             let wire = matches!(self.sel, Some(Sel::Wire(_)));
             let any = self.sel.is_some();
-            if item(ui, "Cut", "Shift+Delete", gate) {
+            if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gate) {
                 self.cut_selection();
             }
-            if item(ui, "Copy", "Ctrl+C", gate) {
+            if item(ui, "Copy", &crate::keymap::label(crate::keymap::Cmd::Copy), gate) {
                 self.copy_selection();
             }
-            if item(ui, "Paste", "Ctrl+V", !self.clipboard.is_empty()) {
+            if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                 self.start_paste();
             }
             item(ui, "Paste Extended", "Ctrl+Shift+V", false);
-            if item(ui, "Duplicate", "Ctrl+D", gate) && self.copy_selection() {
+            if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gate) && self.copy_selection() {
                 self.start_paste();
             }
             ui.separator();
@@ -670,7 +672,7 @@ impl App {
             }
             item(ui, "Open Referenced Sheets Read-Only", "", false);
             ui.separator();
-            if item(ui, "Move (Rotate)", "Ctrl+M", gate) {
+            if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), gate) {
                 self.start_follow_move();
             }
             ui.add_enabled_ui(gate, |ui| {
@@ -684,7 +686,7 @@ impl App {
                     if item(ui, "Mirror on Y-axis", "Y", true) {
                         self.orient(mirror_y);
                     }
-                    if item(ui, "Rotation/Mirroring...", "Ctrl+T", true) {
+                    if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), true) {
                         self.show_rotdlg = true;
                     }
                 });

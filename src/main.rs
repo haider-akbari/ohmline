@@ -23,6 +23,7 @@ mod macros;
 mod options_ui;
 mod cables_ui;
 mod fonts;
+mod keymap;
 mod frames_daci;
 mod panel_ui;
 mod plc_ui;

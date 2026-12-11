@@ -3238,6 +3238,37 @@ impl Project {
     /// Insert → Autoconnect: connect free pins inside an area that face each other straight up/down
     /// (vertical) and/or straight across (horizontal). Pins of the same symbol are never joined,
     /// a pair with another pin between them is skipped, and no wire may end up on another.
+    /// Batch connection: add each path as a connection unless it runs through a symbol or
+    /// joins signals that were apart. Returns (made, skipped).
+    pub fn add_batch_wires(&mut self, sheet: Id, paths: &[Vec<[f32; 2]>], color: &str, section: &str) -> (usize, usize) {
+        let (mut made, mut skipped) = (0, 0);
+        for path in paths.iter().filter(|p| p.len() >= 2) {
+            if path.windows(2).any(|l| self.symbol_in_way(sheet, l[0], l[1]).is_some()) {
+                skipped += 1;
+                continue;
+            }
+            let before = self.conflicts(sheet);
+            let snapshot = (self.wires.clone(), self.nodes.clone(), self.next_id);
+            let ids = self.add_wire_path(sheet, path);
+            if self.conflicts(sheet) > before {
+                self.wires = snapshot.0;
+                self.nodes = snapshot.1;
+                self.next_id = snapshot.2;
+                skipped += 1;
+            } else {
+                for id in ids {
+                    if let Some(w) = self.wires.get_mut(&id) {
+                        w.color = color.to_string();
+                        w.section = section.to_string();
+                    }
+                }
+                made += 1;
+            }
+        }
+        self.touch();
+        (made, skipped)
+    }
+
     pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
         let lo = [a[0].min(b[0]), a[1].min(b[1])];
         let hi = [a[0].max(b[0]), a[1].max(b[1])];

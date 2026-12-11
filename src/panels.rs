@@ -76,8 +76,11 @@ impl App {
             if icons::button(ui, Ico::Text, "Insert text", has_sheet, is_text) {
                 self.tool = Tool::Text;
             }
-            if icons::button(ui, Ico::Wire, "Insert connection (C)", has_sheet, is_wire) {
+            if icons::button(ui, Ico::Wire, &format!("Insert connection ({})", crate::keymap::label(crate::keymap::Cmd::Connect)), has_sheet, is_wire) {
                 self.tool = Tool::Wire(vec![]);
+            }
+            if icons::button(ui, Ico::BatchWire, &format!("Multi-connection: frame several pins, draw them all at once ({})", crate::keymap::label(crate::keymap::Cmd::BatchConnect)), has_sheet, matches!(self.tool, Tool::BatchWire { .. })) {
+                self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
             }
             if icons::button(ui, Ico::Net, "Highlight net of selected wire", matches!(self.sel, Some(Sel::Wire(_))) || self.hi_net.is_some(), self.hi_net.is_some()) {
                 if self.hi_net.is_some() {
@@ -261,6 +264,12 @@ impl App {
                 Tool::Wire(_) => format!(
                     "Connection: click bends · Space corner ({}) · Backspace back · click a pin/wire or right-click to end",
                     if self.wire_vfirst { "vertical first" } else { "horizontal first" }
+                ),
+                Tool::BatchWire { pins, start: None, .. } if pins.is_empty() => "Batch connection: drag a window across the pins to connect (or click two corners)".into(),
+                Tool::BatchWire { pins, .. } if pins.is_empty() => "Batch connection: click the second corner".into(),
+                Tool::BatchWire { pins, .. } => format!(
+                    "Batch connection ({} pins): click bends · Space corner · Backspace back · click a pin to end, the other pins follow · Esc reframes",
+                    pins.len()
                 ),
                 Tool::PlaceComp { name, .. } => {
                     let (h, l) = self.mouse_mm.map(|m| self.project.area_at(self.cur_sheet, m)).unwrap_or_default();
@@ -1019,7 +1028,7 @@ impl App {
             if icons::button(ui, Ico::Text, "Insert text", has_sheet, self.tool == Tool::Text) {
                 self.tool = Tool::Text;
             }
-            if icons::button(ui, Ico::Wire, "Insert connection (C)", has_sheet, matches!(self.tool, Tool::Wire(_))) {
+            if icons::button(ui, Ico::Wire, &format!("Insert connection ({})", crate::keymap::label(crate::keymap::Cmd::Connect)), has_sheet, matches!(self.tool, Tool::Wire(_))) {
                 self.tool = Tool::Wire(vec![]);
             }
             if icons::button(ui, Ico::Select, "Select", has_sheet, self.tool == Tool::Select && has_sheet) {
