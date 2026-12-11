@@ -70,6 +70,30 @@ mod tests {
     }
 }
 
+/// The eight handle points of a rectangle, clockwise from the top left.
+pub fn rect_handles(lo: [f32; 2], hi: [f32; 2]) -> [[f32; 2]; 8] {
+    let (mx, my) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
+    [[lo[0], lo[1]], [mx, lo[1]], [hi[0], lo[1]], [hi[0], my], [hi[0], hi[1]], [mx, hi[1]], [lo[0], hi[1]], [lo[0], my]]
+}
+
+/// Move the edges handle `i` holds to `p`; at least `min` mm wide and high.
+pub fn drag_rect(lo: [f32; 2], hi: [f32; 2], i: u8, p: [f32; 2], min: f32) -> ([f32; 2], [f32; 2]) {
+    let (mut lo, mut hi) = (lo, hi);
+    if matches!(i, 0 | 6 | 7) {
+        lo[0] = p[0].min(hi[0] - min);
+    }
+    if matches!(i, 2 | 3 | 4) {
+        hi[0] = p[0].max(lo[0] + min);
+    }
+    if matches!(i, 0 | 1 | 2) {
+        lo[1] = p[1].min(hi[1] - min);
+    }
+    if matches!(i, 4 | 5 | 6) {
+        hi[1] = p[1].max(lo[1] + min);
+    }
+    (lo, hi)
+}
+
 /// Batch connection: wires from every start point running parallel to the `lead` path (an
 /// orthogonal polyline starting at `starts[0]`), keeping their spacing round every bend like
 /// a ribbon. Each start keeps its side-offset from the lead, measured across the lead's first

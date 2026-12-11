@@ -312,6 +312,13 @@ impl App {
                         if item(ui, "DXF Drawing...", "", true) {
                             self.insert_dxf_from_file();
                         }
+                        ui.separator();
+                        for k in ShapeKind::ALL {
+                            if item(ui, k.name(), "", true) {
+                                self.clear_selection();
+                                self.tool = Tool::Shape { kind: k, pts: vec![] };
+                            }
+                        }
                     });
                 });
                 item(ui, "Dimension", "M", false);

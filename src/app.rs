@@ -26,6 +26,8 @@ pub(crate) enum Sel {
     Field(Id),
     /// A raster image placed on a sheet (G47).
     Image(Id),
+    /// A drawn line, rectangle, circle, curve, polygon or cloud.
+    Shape(Id),
     /// A symbol text moved on its own (G2): its symbol and text slot.
     Label(Id, u32),
 }
@@ -45,6 +47,9 @@ pub(crate) enum Tool {
     Paste { items: Vec<ClipItem> },
     /// Insert → Autoconnect: frame an area; free pins facing each other get connected
     Autoconnect { vertical: bool, horizontal: bool, start: Option<[f32; 2]> },
+    /// Draw a shape: its points clicked so far (Line / Rect / Circle take two, the others
+    /// end with a double-click or right-click)
+    Shape { kind: crate::model::ShapeKind, pts: Vec<[f32; 2]> },
     /// B: frame several pins (window), then draw: one connection from every pin, all parallel
     BatchWire { start: Option<[f32; 2]>, pins: Vec<[f32; 2]>, pts: Vec<[f32; 2]> },
     /// Terminals of one strip: each click places the next terminal number; Esc ends
@@ -145,6 +150,7 @@ pub(crate) struct Drag {
     pub(crate) texts: Vec<Id>,
     pub(crate) fields: Vec<Id>,
     pub(crate) images: Vec<Id>,
+    pub(crate) shapes: Vec<Id>,
     pub(crate) start_mm: [f32; 2],
     pub(crate) orig: [f32; 2],
     pub(crate) last: [f32; 2],
@@ -280,6 +286,9 @@ pub struct App {
     pub(crate) extra_texts: Vec<Id>,
     pub(crate) extra_fields: Vec<Id>,
     pub(crate) extra_images: Vec<Id>,
+    pub(crate) extra_shapes: Vec<Id>,
+    /// line width, colour, line type and fill for the next shape (shape bar)
+    pub(crate) shape_style: crate::model::ShapeStyle,
     pub(crate) clipboard: Vec<ClipItem>,
     /// Wires copied with the symbols: the lines joining them and those inside the selection.
     pub(crate) clip_wires: Vec<ClipWire>,
@@ -526,6 +535,8 @@ impl App {
             extra_texts: vec![],
             extra_fields: vec![],
             extra_images: vec![],
+            extra_shapes: vec![],
+            shape_style: Default::default(),
             clipboard: vec![],
             clip_wires: vec![],
             paste_wires: vec![],
@@ -620,6 +631,7 @@ impl App {
         self.extra_texts.clear();
         self.extra_fields.clear();
         self.extra_images.clear();
+        self.extra_shapes.clear();
     }
 
     pub(crate) fn do_undo(&mut self) {
@@ -1391,6 +1403,8 @@ impl App {
             Some(Sel::Text(t)) => Some(Props::Text(t)),
             Some(Sel::Field(f)) => Some(Props::Field(f)),
             Some(Sel::Image(i)) => Some(Props::Image(i)),
+            // a shape's look is on the shape bar
+            Some(Sel::Shape(_)) => None,
             Some(Sel::Label(g, _)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
             None => None,
         };
@@ -1465,6 +1479,10 @@ impl App {
             if corners.windows(2).any(|w| seg_distance(mm, w[0], w[1]) < tol) {
                 return Some(Sel::Field(f.id));
             }
+        }
+        // shapes on their line (or inside a filled one), the last drawn first
+        if let Some(sh) = self.project.shapes.values().rev().find(|s| s.sheet == self.cur_sheet && crate::shapes::hit(s, mm, tol)) {
+            return Some(Sel::Shape(sh.id));
         }
         for im in self.project.images.values().filter(|im| im.sheet == self.cur_sheet) {
             if mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h {
@@ -1589,9 +1607,15 @@ impl App {
         let extra_t = std::mem::take(&mut self.extra_texts);
         let extra_f = std::mem::take(&mut self.extra_fields);
         let extra_i = std::mem::take(&mut self.extra_images);
-        let has_extra = !extra.is_empty() || !extra_w.is_empty() || !extra_t.is_empty() || !extra_f.is_empty() || !extra_i.is_empty();
+        let extra_s = std::mem::take(&mut self.extra_shapes);
+        let has_extra = !extra.is_empty() || !extra_w.is_empty() || !extra_t.is_empty() || !extra_f.is_empty() || !extra_i.is_empty() || !extra_s.is_empty();
         if has_extra {
             self.checkpoint();
+            for sid in extra_s {
+                if Some(Sel::Shape(sid)) != self.sel {
+                    self.project.shapes.remove(&sid);
+                }
+            }
             for wid in extra_w {
                 if Some(Sel::Wire(wid)) != self.sel {
                     self.project.delete_wire(wid);
@@ -1674,6 +1698,9 @@ impl App {
             }
             Sel::Image(iid) => {
                 self.project.images.remove(&iid);
+            }
+            Sel::Shape(sid) => {
+                self.project.shapes.remove(&sid);
             }
         }
         self.project.touch();
@@ -1879,6 +1906,7 @@ impl App {
         self.project.texts.retain(|_, t| t.sheet != id);
         self.project.fields.retain(|_, f| f.sheet != id);
         self.project.images.retain(|_, im| im.sheet != id);
+        self.project.shapes.retain(|_, s| s.sheet != id);
         self.project.sheets.retain(|s| s.id != id);
         self.open_sheets.retain(|x| *x != id);
         self.project.touch();
@@ -2113,6 +2141,11 @@ impl App {
             Some(Sel::Image(im_id)) => {
                 if let Some(im) = self.project.images.get(&im_id) {
                     pen.rect([im.x, im.y], [im.x + im.w, im.y + im.h], 0.5, SEL, None);
+                }
+            }
+            Some(Sel::Shape(sid)) => {
+                if let Some(sh) = self.project.shapes.get(&sid) {
+                    crate::shapes::draw(sh, &mut pen, Some(SEL));
                 }
             }
             None => {}
@@ -2562,6 +2595,7 @@ impl eframe::App for App {
             egui::Panel::bottom("status").frame(bar).exact_size(22.0).show(ui, |ui| self.status_bar(ui));
         }
         egui::Panel::bottom("gfxbar").frame(bar).exact_size(30.0).show(ui, |ui| self.graphics_bar(ui));
+        egui::Panel::bottom("shapebar").frame(bar).exact_size(30.0).show(ui, |ui| self.shape_bar(ui));
         egui::Panel::bottom("output")
             .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
             .resizable(true)
@@ -3423,6 +3457,50 @@ mod tests {
         // references named by hand keep their names
         let fixed_after: Vec<String> = app.project.devices.values().filter(|d| engine::sig_dir(&app.project, d).is_some() && !d.sig_auto).map(|d| d.name.clone()).collect();
         assert_eq!(fixed_before, fixed_after);
+    }
+    #[test]
+    fn shapes_are_drawn_restyled_moved_and_exported() {
+        use crate::app::Sel;
+        use crate::input::{Resize, ResizeWhat};
+        use crate::model::{LineStyle, ShapeKind, SheetShape};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.cur_sheet = sheet;
+        app.shape_style.width = 0.7;
+        app.shape_style.line = LineStyle::Dashed;
+        app.shape_style.color = Some([200, 0, 0]);
+        app.shape_style.fill = Some([255, 255, 0]);
+        let id = app.project.alloc();
+        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[300.0, 40.0], [340.0, 60.0]], style: app.shape_style });
+        app.project.touch();
+        // picked inside (filled), eight handles, a handle drag widens it
+        assert!(matches!(app.hit([320.0, 50.0]), Some(Sel::Shape(x)) if x == id));
+        app.clear_selection();
+        app.sel = Some(Sel::Shape(id));
+        let hs = app.selection_handles();
+        assert_eq!(hs.len(), 8);
+        app.resize = Some(Resize { what: ResizeWhat::Shape(id, 3), before: app.project.clone() });
+        app.resize_to([360.0, 50.0]);
+        assert_eq!(app.project.shapes[&id].pts, vec![[300.0, 40.0], [360.0, 60.0]]);
+        app.resize = None;
+        // moved with the selection
+        app.begin_move([300.0, 40.0], false);
+        app.move_to([308.0, 48.0]);
+        app.end_move(true);
+        assert_eq!(app.project.shapes[&id].pts[0], [308.0, 48.0]);
+        // saved and loaded alike; in the PDF in red with its yellow fill
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.shapes[&id], app.project.shapes[&id]);
+        app.refresh();
+        let mut opts = crate::render::PdfOptions::default();
+        opts.compress = false;
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&app.project, &app.derived, &[sheet], opts)).to_string();
+        assert!(pdf.contains("0.784 0.000 0.000 RG") && pdf.contains("1.000 1.000 0.000 rg"));
+        // deleted with the sheet's other objects
+        app.delete_selected();
+        assert!(app.project.shapes.is_empty());
     }
     #[test]
     fn component_change_offers_only_the_same_device_structure() {
