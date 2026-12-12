@@ -36,7 +36,13 @@ const T_POINTS: u16 = 109;
 const T_PNG: u16 = 143;
 const T_PART: u16 = 2;
 const T_ITEM: u16 = 3;
+const T_ITEMPIN: u16 = 4;
 const T_FILL: u16 = 124;
+/// E³'s letter widths as its PDFs draw them, by the width class a text stores (t31 byte 44,
+/// t7 byte 42): normal 94 %, narrow 65 %, wide 127 %.
+const TEXT_W: f32 = 0.94;
+const FRAME_TEXT_W: f32 = 0.65;
+const WIDE_TEXT_W: f32 = 1.27;
 
 /// The records of an `.e3s` file.
 pub struct Db<'a> {
@@ -466,7 +472,11 @@ const IDENT: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
 /// 16 and 48), as `[m00, m01, m10, m11]` in E³'s y-up axes. A scaled matrix (E³'s
 /// "Graphical Symbols" slaves) counts as none.
 fn placement_m(db: &Db, y: u32) -> [f64; 4] {
-    let t = db.u(y, 108);
+    xform_m(db, db.u(y, 108))
+}
+
+/// The matrix of a t171 transform record (see `placement_m`).
+fn xform_m(db: &Db, t: u32) -> [f64; 4] {
     if !db.is(t, T_XFORM) {
         return IDENT;
     }
@@ -502,6 +512,15 @@ fn m_rot(m: [f64; 4]) -> u8 {
         .unwrap_or(0)
 }
 
+/// E³'s letter width class of a text (1 normal, 2 narrow, 3 wide) as its PDFs draw it.
+fn width_of_class(c: u8) -> f32 {
+    match c {
+        2 => FRAME_TEXT_W,
+        3 => WIDE_TEXT_W,
+        _ => TEXT_W,
+    }
+}
+
 /// Read an `.e3s` file into a new project. `lib` is the library the project starts with;
 /// the imported symbols and components are added to it.
 pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, Summary), String> {
@@ -513,6 +532,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     p.library = lib;
     // E³ draws every line 0.1 mm wide
     p.settings.line_weight = 0.4;
+    p.settings.text_width = TEXT_W;
 
     // attributes: owner → [(name, value)]
     let mut attrs: HashMap<u32, Vec<(String, String)>> = HashMap::new();
@@ -637,6 +657,12 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     order.push(x);
                 }
             }
+            // E³'s own pin order: the sequence number of each pin's item pin (t4 @24), which
+            // the master's slave-pin texts count by
+            order.sort_by_key(|&pn| {
+                let ip = db.u(pn, 16);
+                if db.is(ip, T_ITEMPIN) { db.u(ip, 24) } else { u32::MAX }
+            });
             *v = order;
         }
         m
@@ -744,7 +770,28 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
 
     let mut gate_nodes: Vec<(Id, u32, Vec<u32>)> = vec![]; // (gate, placed symbol, nodes)
     let mut parents: Vec<(Id, u32)> = vec![];
+    // terminal strips: the named devices terminals belong to become strips, with their part
+    let mut strip_of_e3: HashMap<u32, Id> = HashMap::new();
+    for r in recs.iter().filter(|r| r.gates.is_empty() && recs.iter().any(|t| t.term && db.u(t.e3, 60) == r.e3)) {
+        let id = p.alloc();
+        let part = r.part;
+        let article = { let a = attr(part, "ArticleNumber"); if a.is_empty() && db.is(part, T_PART) { db.s(part, 12) } else { a } };
+        p.strips.insert(id, Strip {
+            id,
+            name: r.name.clone(),
+            hla: r.hla.clone(),
+            loc: r.loc.clone(),
+            part_number: article,
+            supplier: attr(part, "Supplier"),
+            description: attr(part, "Description"),
+            attributes: BTreeMap::new(),
+        });
+        strip_of_e3.insert(r.e3, id);
+    }
     for r in &recs {
+        if strip_of_e3.contains_key(&r.e3) {
+            continue;
+        }
         let mut pins: Vec<u32> = vec![];
         for &(_, ds) in &r.gates {
             for &pn in pins_of.get(&ds).into_iter().flatten() {
@@ -797,6 +844,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     text_pins.insert(slot as u32, pin);
                 }
             }
+            let mut map = map;
+            map.sort();
             gdefs.push(GateDef { no: gi as u32 + 1, symbol: sname, map, slaves, text_pins });
         }
         let part = r.part;
@@ -818,18 +867,25 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             part_number: article.clone(),
             supplier: attr(part, "Supplier"),
             description: attr(part, "Description"),
-            class_path: vec!["E3 import".into()],
+            // E³'s class ("HVX Circuit Breaker, accessories") as the library folder
+            class_path: std::iter::once("E3 import".to_string()).chain(Some(attr(part, "Class")).filter(|c| !c.is_empty())).collect(),
             letter_code: letter,
             price: 0.0,
             attributes: cattrs,
-            pins: pins.iter().enumerate().map(|(i, &q)| PinDef { no: i as u32 + 1, name: db.s(q, 12) }).collect(),
+            // a terminal's number is the device's (pin_names): the part's pins stay generic,
+            // so the terminals of one part share one component
+            pins: pins.iter().enumerate().map(|(i, &q)| PinDef { no: i as u32 + 1, name: if r.term { (i + 1).to_string() } else { db.s(q, 12) } }).collect(),
             gates: gdefs,
             image_path: String::new(),
             picture: None,
+            parts: vec![],
         };
         // one component per part, as E³ keeps it: devices of the same part share it (a part
         // drawn with other symbols gets a variant)
-        let base = format!("E3:{}", if article.is_empty() { format!("{}{}", if r.term { "terminal " } else { "" }, r.name) } else { article.clone() });
+        // named as E³'s component database names it (its part record), else by the article
+        let part_name = if db.is(part, T_PART) { db.s(part, 12) } else { String::new() };
+        let label = if !part_name.is_empty() { part_name } else { article.clone() };
+        let base = format!("E3:{}", if label.is_empty() { format!("{}{}", if r.term { "terminal " } else { "" }, r.name) } else { label });
         let mut comp_name = base.clone();
         let mut n = 1;
         loop {
@@ -883,7 +939,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 channels: BTreeMap::new(),
                 sig_auto: false,
                 sig_link: None,
-                parent: None,
+                // a terminal under its strip
+                parent: if r.term { strip_of_e3.get(&db.u(r.e3, 60)).copied() } else { None },
                 no_bom: has_attr(r.e3, "NotBOMRelevant"),
             },
         );
@@ -918,6 +975,10 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     let Some(slot) = sym.texts.get(slot_i) else { continue };
                     let value = db.s(t, 56);
                     match tt {
+                        // a text this placement hides (flag 4 of byte 2)
+                        _ if db.byte(t, 2) & 4 != 0 => {
+                            texts.insert(slot_i as u32, String::new());
+                        }
                         // a tag or master reference E³ shows nowhere (an empty stored string)
                         12 | 16 if value.is_empty() => {
                             texts.insert(slot_i as u32, String::new());
@@ -944,11 +1005,19 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
     }
     // assemblies: a device under the device it is part of
+    let mut heads: Vec<Id> = vec![];
     for (id, e3) in parents {
         let parent = dev_of_e3.get(&e3).copied();
         if let Some(d) = p.devices.get_mut(&id) {
             d.parent = parent;
         }
+        heads.extend(parent);
+    }
+    // E³ assembly parts: the assembly's component lists them, so the library keeps the assembly
+    heads.sort();
+    heads.dedup();
+    for h in heads {
+        p.store_assembly(h);
     }
 
     // signal references (DESTINATION / SOURCE arrows): one device per placement, named by
@@ -978,6 +1047,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 gates: vec![GateDef { no: 1, symbol: sname.clone(), map: (1..=n).map(|i| (i, i)).collect(), slaves: vec![], text_pins: BTreeMap::new() }],
                 image_path: String::new(),
                 picture: None,
+                parts: vec![],
             });
         }
         let id = p.alloc();
@@ -1110,6 +1180,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false };
         // the text's own colour (byte 46); E³'s default black leaves the style plain
         ft.style.color = color(db.byte(t, 46));
+        // narrowed or widened letters (byte 44), when they differ from the project's 94 %
+        ft.style.width_pct = match db.byte(t, 44) { 2 => 65, 3 => 127, _ => 0 };
         let lines = ft.text.lines().count().max(1) as f64;
         if rot.abs() > 1.0 {
             let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, ha, va, rot, &ft.text);
@@ -1217,7 +1289,11 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     for &g in db.all(T_SHEETGR) {
         let Some(&sheet) = sheet_id.get(&db.u(g, 96)) else { continue };
         let kind = db.u(g, 12) >> 16;
-        let (a, b) = (pg.p(db.f8(g, 16), db.f8(g, 24)), pg.p(db.f8(g, 32), db.f8(g, 40)));
+        // the second point is turned about the first by the line's own transform (byte 176):
+        // E³ keeps a turned line as drawn before the turn
+        let (ax, ay) = (db.f8(g, 16), db.f8(g, 24));
+        let (u, v) = m_apply(xform_m(&db, db.u(g, 176)), (db.f8(g, 32) - ax, db.f8(g, 40) - ay));
+        let (a, b) = (pg.p(ax, ay), pg.p(ax + u, ay + v));
         let style = ShapeStyle { width: 0.25, color: color(db.byte(g, 90)), line: line_style(db.byte(g, 88)), fill: None };
         match kind {
             1 | 3 => {
@@ -1389,8 +1465,9 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
     let kind = if raw.starts_with("DESTINATION") || raw.starts_with("SOURCE") { SymKind::SignalRef } else { SymKind::Normal };
     if kind == SymKind::SignalRef {
         // where E³ writes the cross-reference to the other end
-        let at = if raw.starts_with("SOURCE") { sym_p(5.0, 170.0) } else { sym_p(-158.0, -19.0 + 8.0) };
-        texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.0, align: Align::Left, node: None, text: String::new(), vertical: false });
+        // (measured on E³'s PDF: 8.2 mm past the arrow's point, half a millimetre below)
+        let (at, align) = if raw.starts_with("SOURCE") { (sym_p(82.0, -4.6), Align::Left) } else { (sym_p(-82.0, -4.6), Align::Right) };
+        texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.5, align, node: None, text: String::new(), vertical: false });
     }
     let desc = c.attrs.get(&st).and_then(|v| v.iter().find(|(n, _)| n == "Description")).map(|x| x.1.clone()).unwrap_or_default();
     p.library.symbols.retain(|s| s.name != name);
@@ -1498,7 +1575,8 @@ fn frame_placed_texts(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Ve
         }
         let h = db.f8(t, 32);
         let (at, al, vertical) = text_at(db, t, pg);
-        out.push(FrameText { x: at[0], y: at[1], text, size: (h / 10.0) as f32, align: al, vertical, color: None, scope: FrameScope::All, bold: false });
+        let width = width_of_class(db.byte(t, 44));
+        out.push(FrameText { x: at[0], y: at[1], text, size: (h / 10.0) as f32, align: al, vertical, color: None, scope: FrameScope::All, bold: false, width });
     }
     taken
 }
@@ -1546,7 +1624,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         if !vertical && s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit()) {
             cols.push(at[0]);
         }
-        texts.push(FrameText { x: at[0], y: at[1], text: s, size: (h / 10.0) as f32, align: al, vertical, color: None, scope, bold: false });
+        texts.push(FrameText { x: at[0], y: at[1], text: s, size: (h / 10.0) as f32, align: al, vertical, color: None, scope, bold: false, width: width_of_class(db.byte(t, 42)) });
     }
     taken.extend(frame_placed_texts(db, all, pg, texts_of, &mut texts));
     // the grid labels are usually placed texts of the frame (types 0x441 columns, 0x442 rows)
@@ -1568,7 +1646,59 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         let step = (v[v.len() - 1] - v[0]) / (v.len() - 1) as f32;
         (0..=v.len()).map(|i| v[0] - step / 2.0 + step * i as f32).collect()
     };
-    let (zx, zy) = (bounds(cols), bounds(rows));
+    let distinct = |v: &[f32]| {
+        let mut v = v.to_vec();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+        v.len()
+    };
+    let (ncols, nrows) = (distinct(&cols), distinct(&rows));
+    let (mut zx, mut zy) = (bounds(cols), bounds(rows));
+    // better: E³'s own zone borders, the short tick lines on the frame's edge, between the
+    // frame's outer lines (the first and last zones are often narrower than the rest)
+    // (x of a column tick, inner end of the tick) and (y of a row tick, inner end)
+    let (mut tx, mut ty): (Vec<(f32, f32)>, Vec<(f32, f32)>) = (vec![], vec![]);
+    let (pw, ph) = ((4200.0 / 10.0) as f32, (pg.h / 10.0) as f32);
+    for q in &g {
+        if let FrameGraphic::Line { a, b, .. } = q {
+            let (dx, dy) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+            if dx < 0.2 && dy > 1.0 && dy < 12.0 {
+                let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+                if lo < 1.0 {
+                    tx.push((a[0], hi));
+                } else if hi > ph - 1.0 {
+                    tx.push((a[0], lo));
+                }
+            } else if dy < 0.2 && dx > 1.0 && dx < 12.0 {
+                let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+                if lo < 1.0 {
+                    ty.push((a[1], hi));
+                } else if hi > pw - 1.0 {
+                    ty.push((a[1], lo));
+                }
+            }
+        }
+    }
+    // the border: where the ticks end inside the page
+    let inner = |v: &[(f32, f32)], half: f32| {
+        let lo = v.iter().filter(|t| t.1 < half).map(|t| t.1).fold(f32::MIN, f32::max);
+        let hi = v.iter().filter(|t| t.1 > half).map(|t| t.1).fold(f32::MAX, f32::min);
+        (lo > f32::MIN && hi < f32::MAX).then_some((lo, hi))
+    };
+    let ticks = |v: &[(f32, f32)], lo: f32, hi: f32, n: usize| -> Option<Vec<f32>> {
+        let mut v: Vec<f32> = v.iter().map(|t| t.0).filter(|&x| x > lo + 1.0 && x < hi - 1.0).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        (n >= 2 && v.len() + 1 == n).then(|| std::iter::once(lo).chain(v).chain(std::iter::once(hi)).collect())
+    };
+    if let (Some((x0, x1)), Some((y0, y1))) = (inner(&ty, pw / 2.0), inner(&tx, ph / 2.0)) {
+        if let Some(z) = ticks(&tx, x0, x1, ncols) {
+            zx = z;
+        }
+        if let Some(z) = ticks(&ty, y0, y1, nrows) {
+            zy = z;
+        }
+    }
     let border = if zx.len() > 1 && zy.len() > 1 { [zx[0], zy[0], zx[zx.len() - 1], zy[zy.len() - 1]] } else { [0.0, 0.0, (4200.0 / 10.0) as f32, (pg.h / 10.0) as f32] };
     // the title block: the highest long horizontal line in the bottom quarter; the note strip:
     // the leftmost long vertical line in the left tenth
@@ -1785,7 +1915,8 @@ mod fidelity {
             let mut want: Vec<String> = vec![];
             for &t in db.all(T_TEXT) {
                 let tt = db.u(t, 40) & 0xffff;
-                if db.u(t, 64) != sh || matches!(tt, 5 | 7 | 0x455 | 0x3fe) {
+                // (texts E³ hides, flag 4 of byte 2, are not drawn there either)
+                if db.u(t, 64) != sh || matches!(tt, 5 | 7 | 0x455 | 0x3fe) || db.byte(t, 2) & 4 != 0 {
                     continue;
                 }
                 for l in tokens(&db.s(t, 56)).lines() {

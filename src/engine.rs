@@ -630,11 +630,7 @@ pub fn master_ref(p: &Project, g: &GateInst) -> String {
     if let (Some(sid), Some((_, gd, sym))) = (mg.sheet, p.gate_def(mg)) {
         if let Some(k) = gd.slaves.iter().position(|&s| s == g.gate_no) {
             if let Some((i, t)) = sym.texts.iter().enumerate().filter(|(_, t)| t.ttype == TextType::RefToSlave).nth(k) {
-                let mut at = xform([t.x, t.y], mg.rot, [mg.x, mg.y]);
-                if let Some(d) = mg.text_moves.get(&(i as u32)) {
-                    at = [at[0] + d[0], at[1] + d[1]];
-                }
-                return place_ref(p, sid, at, g.sheet);
+                return place_ref(p, sid, text_centre(mg, i, t), g.sheet);
             }
         }
     }
@@ -662,11 +658,28 @@ fn ref_text_place(p: &Project, g: &GateInst, tt: TextType) -> Option<(Id, [f32; 
     let sid = g.sheet?;
     let (_, _, sym) = p.gate_def(g)?;
     let (i, t) = sym.texts.iter().enumerate().find(|(i, t)| t.ttype == tt && g.texts.get(&(*i as u32)).map(|v| !v.is_empty()).unwrap_or(true))?;
+    Some((sid, text_centre(g, i, t)))
+}
+
+/// Where a placed symbol text stands, as E³ takes it for references: its anchor, inside the
+/// zone the text is written in.
+fn text_centre(g: &GateInst, i: usize, t: &TextSlot) -> [f32; 2] {
     let mut at = xform([t.x, t.y], g.rot, [g.x, g.y]);
     if let Some(d) = g.text_moves.get(&(i as u32)) {
         at = [at[0] + d[0], at[1] + d[1]];
     }
-    Some((sid, at))
+    // the anchor, nudged into the text: one ending on a zone border is written in the zone
+    // before it
+    let half = 0.05;
+    let ax = xform([1.0, 0.0], g.rot, [0.0, 0.0]);
+    let flip = ax[0] < -0.5;
+    let dx = match (t.align, flip) {
+        (Align::Center, _) => 0.0,
+        (Align::Left, false) | (Align::Right, true) => half,
+        _ => -half,
+    };
+    // upward text stands on its baseline at the right of its middle line
+    if t.vertical { [at[0] + t.h / 2.0 - half, at[1] - dx] } else { [at[0] + dx, at[1]] }
 }
 
 #[derive(Clone, Debug)]
@@ -724,7 +737,9 @@ pub fn sig_dir(p: &Project, d: &Device) -> Option<SigDir> {
         return None;
     }
     let sym = c.gates.first().map(|g| g.symbol.to_uppercase()).unwrap_or_default();
-    Some(if sym.contains("OUT") || c.name.to_uppercase().contains("OUT") { SigDir::To } else { SigDir::From })
+    // `..._OUT` symbols, and E³'s SOURCE arrows, lead to the other end
+    let to = |n: &str| n.contains("OUT") || n.contains("SOURCE");
+    Some(if to(&sym) || to(&c.name.to_uppercase()) { SigDir::To } else { SigDir::From })
 }
 
 /// Does `id` have a partner of the other direction (same name, or a FROM linked to this TO)?
@@ -899,7 +914,11 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         })
         .collect();
     same.sort_by_key(|e| (e.0, e.1, e.2, e.3.id));
-    let other: Vec<&GateInst> = same.iter().filter(|e| e.4 != Some(dir) && e.3.sheet != g.sheet).map(|e| e.3).collect();
+    // the other ends: on other sheets first; one on this sheet only when there is none elsewhere
+    let mut other: Vec<&GateInst> = same.iter().filter(|e| e.4 != Some(dir) && e.3.sheet != g.sheet).map(|e| e.3).collect();
+    if other.is_empty() {
+        other = same.iter().filter(|e| e.4 != Some(dir) && e.3.id != g.id).map(|e| e.3).collect();
+    }
     let picked: Vec<&GateInst> = if !other.is_empty() {
         other
     } else {
@@ -911,7 +930,15 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         }
         vec![pages[(me + 1) % pages.len()]]
     };
-    let mut refs: Vec<(usize, String)> = picked.into_iter().map(|x| (p.sheet_index(x.sheet.unwrap()), gate_ref(p, x, g.sheet))).collect();
+    // a reference on this same sheet leaves the page out: ".F4"
+    let short = |x: &GateInst| {
+        let r = gate_ref(p, x, g.sheet);
+        match (x.sheet == g.sheet, r.rfind('/').and_then(|k| r[k..].find('.').map(|i| k + i))) {
+            (true, Some(i)) => r[i..].to_string(),
+            _ => r,
+        }
+    };
+    let mut refs: Vec<(usize, String)> = picked.into_iter().map(|x| (p.sheet_index(x.sheet.unwrap()), short(x))).collect();
     refs.sort();
     refs.dedup();
     refs.into_iter().map(|r| r.1).collect::<Vec<_>>().join(" ")
@@ -2406,6 +2433,7 @@ mod tests {
             gates: vec![GateDef { no: 1, symbol: "VALVE_COIL".into(), map: vec![(1, 1), (2, 2)], slaves: vec![], text_pins: Default::default() }],
             image_path: "vlv.png".into(),
             picture: Some(pic.clone()),
+            parts: vec![],
         };
         my_lib.components.push(comp);
         p.import_component(&my_lib, "VLV-24DC", 1);
@@ -2807,6 +2835,119 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "off the 4 mm grid: {off:?}");
+    }
+
+    #[test]
+    fn strips_are_objects_their_terminals_belong_to() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        p.sync_strips();
+        let terms: Vec<Id> = p.devices.values().filter(|d| p.is_terminal(d)).map(|d| d.id).collect();
+        assert!(!terms.is_empty());
+        for t in &terms {
+            let d = &p.devices[t];
+            let s = p.strip_of(d).expect("every terminal has its strip");
+            assert_eq!((&s.name, &s.hla, &s.loc), (&d.name, &d.hla, &d.loc));
+        }
+        // nothing to do a second time
+        assert!(!p.sync_strips());
+        // renaming the strip renames its terminals; its own part goes on the parts list
+        let sid = p.devices[&terms[0]].parent.unwrap();
+        let n = p.devices.values().filter(|d| d.parent == Some(sid)).count();
+        let (h, l) = (p.strips[&sid].hla.clone(), p.strips[&sid].loc.clone());
+        p.rename_strip(sid, "X99", &h, &l);
+        assert_eq!(p.devices.values().filter(|d| d.name == "X99").count(), n);
+        p.strips.get_mut(&sid).unwrap().part_number = "END-PLATE-1".into();
+        let rows = crate::listpages::bom_sheet_rows(&p);
+        assert!(rows.iter().any(|r| r[2] == "END-PLATE-1" && r[0] == "(1) -X99"), "{rows:?}");
+        // terminals renamed together take their strip (and its part) along
+        for d in p.devices.values_mut().filter(|d| d.parent == Some(sid)) {
+            d.name = "X98".into();
+        }
+        assert!(p.sync_strips());
+        assert_eq!(p.strips[&sid].name, "X98");
+        assert_eq!(p.strips[&sid].part_number, "END-PLATE-1");
+        // a strip without terminals goes
+        p.devices.retain(|_, d| d.parent != Some(sid));
+        p.sync_strips();
+        assert!(!p.strips.contains_key(&sid));
+    }
+
+    #[test]
+    fn assemblies_group_devices_and_bring_their_parts() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let devs: Vec<Id> = p.devices.values().filter(|d| !p.is_terminal(d) && p.device_comp(d).map(|c| c.kind == CompKind::Device && !c.part_number.is_empty()).unwrap_or(false)).map(|d| d.id).take(3).collect();
+        assert_eq!(devs.len(), 3);
+        let bom_before = crate::listpages::bom_sheet_rows(&p).len();
+        // a new assembly device over three devices that come with it
+        let head = p
+            .make_assembly(AsmHead::New { name: "Q9".into(), part_number: "ASM-1".into(), supplier: "Acme".into(), description: "Breaker kit".into() }, &devs, true, true)
+            .unwrap();
+        assert_eq!(p.assembly_parts(head).len(), 3);
+        for d in &devs {
+            let d = &p.devices[d];
+            assert!(d.name.starts_with("Q9.") && d.no_bom && p.is_assembly_part(d), "{}", d.name);
+            assert_eq!(p.part_short_name(d), d.name["Q9.".len()..]);
+        }
+        let rows = crate::listpages::bom_sheet_rows(&p);
+        assert!(rows.iter().any(|r| r[2] == "ASM-1"), "{rows:?}");
+        // the three parts' rows left, the assembly's came
+        assert!(rows.len() <= bom_before, "parts left the list: {} -> {}", bom_before, rows.len());
+        // stored as an assembly component: a new device of it brings the parts along
+        assert!(p.store_assembly(head));
+        let comp = p.devices[&head].component.clone();
+        let again = p.create_device(&comp, 1).unwrap();
+        let parts = p.assembly_parts(again);
+        assert_eq!(parts.len(), 3);
+        let an = p.devices[&again].name.clone();
+        assert!(parts.iter().all(|x| p.devices[x].name.starts_with(&format!("{an}.")) && p.devices[x].no_bom));
+        // saving the assembly saves its parts' components too
+        let mut lib = Library::default();
+        let done = p.save_to_library(&mut lib, &[(comp.clone(), 1)], false);
+        assert!(done.components >= 2, "{done:?}");
+        assert_eq!(lib.component(&comp, 1).unwrap().parts.len(), 3);
+        // taking a part out puts it on the list again; dissolving keeps a head that has an article
+        p.leave_assembly(devs[0]);
+        assert!(!p.devices[&devs[0]].no_bom && p.devices[&devs[0]].parent.is_none());
+        p.dissolve_assembly(head);
+        assert!(p.assembly_parts(head).is_empty());
+        assert!(p.devices.contains_key(&head), "a head with an article stays");
+        // an existing device as the assembly
+        let h2 = p.make_assembly(AsmHead::Device(devs[0]), &devs[1..], false, false).unwrap();
+        assert_eq!(h2, devs[0]);
+        assert!(devs[1..].iter().all(|d| !p.devices[d].no_bom && p.devices[d].parent == Some(h2)));
+    }
+
+    #[test]
+    fn save_components_to_library() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        // a component the database does not know, drawn with a symbol of its own
+        let mut c = p.library.components[0].clone();
+        c.name = "E3:TEST".into();
+        c.version = 1;
+        let mut sym = p.library.symbol(&c.gates[0].symbol).unwrap().clone();
+        sym.name = "E3:TESTSYM".into();
+        c.gates.truncate(1);
+        c.gates[0].symbol = sym.name.clone();
+        p.library.symbols.push(sym);
+        p.library.components.push(c.clone());
+        let d = p.devices.values().next().unwrap().id;
+        p.devices.get_mut(&d).unwrap().component = c.name.clone();
+        p.devices.get_mut(&d).unwrap().comp_version = 1;
+        let mut lib = crate::seed::library();
+        let rows = p.library_export_rows(&lib, None);
+        let r = rows.iter().find(|r| r.name == "E3:TEST").unwrap();
+        assert_eq!(r.state, LibState::New);
+        let done = p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], true);
+        assert_eq!((done.components, done.replaced, done.symbols), (1, 0, 1));
+        assert!(lib.component("E3:TEST", 1).is_some() && lib.symbol("E3:TESTSYM").is_some());
+        assert!(lib.frames.iter().any(|f| f.name == p.frame.name));
+        // saved again: nothing to do; changed: replaced
+        assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Same);
+        assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], true), LibExportDone::default());
+        p.library.components.iter_mut().find(|x| x.name == "E3:TEST").unwrap().description = "changed".into();
+        assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Differs);
+        assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], false).replaced, 1);
+        assert_eq!(lib.component("E3:TEST", 1).unwrap().description, "changed");
     }
 
     #[test]

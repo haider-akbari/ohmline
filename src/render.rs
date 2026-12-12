@@ -71,6 +71,20 @@ pub trait Pen {
 thread_local! {
     /// Line weight of the project being drawn (`Settings::line_weight`), set by `draw_sheet`.
     static LINE_WEIGHT: std::cell::Cell<f32> = const { std::cell::Cell::new(1.25) };
+    /// Width of the letters of the texts drawn now (`Settings::text_width`, frame texts their
+    /// own), read by the pens.
+    static TEXT_WIDTH: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Width of the letters of the texts being drawn, 1 = the font's own.
+pub fn text_width() -> f32 {
+    TEXT_WIDTH.with(|w| w.get())
+}
+
+/// Draw the texts that follow with this letter width; returns the one before.
+pub fn set_text_width(w: f32) -> f32 {
+    let w = if w > 0.05 { w } else { 1.0 };
+    TEXT_WIDTH.with(|c| c.replace(w))
 }
 
 /// Line weights of frames, symbols and wires relative to a 0.25 mm pen: the project's line
@@ -84,6 +98,7 @@ pub fn WEIGHT() -> f32 {
 pub fn set_line_weight(p: &Project) {
     let w = if p.settings.line_weight > 0.0 { p.settings.line_weight } else { 1.25 };
     LINE_WEIGHT.with(|c| c.set(w));
+    set_text_width(p.settings.text_width);
 }
 
 #[allow(non_snake_case)]
@@ -395,11 +410,13 @@ fn draw_frame_text_item(
         } else {
             [pos[0], pos[1] + step * idx as f32]
         };
+        let before = set_text_width(t.width);
         if t.bold {
             pen.text_bold(lp, size, line, t.align, t.vertical, ink);
         } else {
             pen.text(lp, size, line, t.align, t.vertical, ink, false);
         }
+        set_text_width(before);
     }
 }
 
@@ -1157,6 +1174,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_gate(p, d, g, pen);
     }
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
+        let before = if t.style.width_pct > 0 { set_text_width(t.style.width_pct as f32 / 100.0) } else { text_width() };
         let lay = free_text_layout(t, &p.tr(&t.text));
         for (at, line) in &lay.lines {
             if t.vertical {
@@ -1165,6 +1183,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
                 pen.text_styled(*at, t.h, line, t.style.align, t.style.color.unwrap_or(INK), &t.style);
             }
         }
+        set_text_width(before);
     }
     // change marks of the last modification release: a triangle with the index
     for m in p.change_marks.iter().filter(|m| m.sheet == sheet_id) {
@@ -1622,7 +1641,7 @@ const W_TIMES: [u16; 95] = [
 /// Width in sheet mm of a text in a free-text style, from the font's real character widths
 /// (the same metrics on screen and in the PDF), so wrapped lines break alike in both.
 pub fn styled_text_width(s: &str, h: f32, st: &TextStyle) -> f32 {
-    let em = h * 1.25;
+    let em = h * 1.25 * if st.width_pct > 0 { st.width_pct as f32 / 100.0 } else { text_width() };
     if st.font == TextFont::Mono {
         return s.chars().count() as f32 * em * 0.6;
     }
@@ -1987,7 +2006,10 @@ impl Pen for PdfPen {
         }
         let size = h * K * 1.25;
         let cw = if mono { 0.6 } else { 0.52 };
-        let width = s.chars().count() as f32 * size * cw;
+        let tw = text_width();
+        let width = s.chars().count() as f32 * size * cw * tw;
+        // narrowed or widened letters: the PDF's horizontal scaling
+        let tz = if (tw - 1.0).abs() > 1e-3 { format!("{:.0} Tz ", tw * 100.0) } else { String::new() };
         let shift = match align {
             Align::Left => 0.0,
             Align::Center => -width / 2.0,
@@ -2004,16 +2026,19 @@ impl Pen for PdfPen {
         let show = self.pdf_show(s, font, size);
         if vertical {
             self.ops += &format!(
-                "BT /{font} {size:.2} Tf 0 1 -1 0 {:.2} {:.2} Tm {show}ET\n",
+                "BT /{font} {size:.2} Tf {tz}0 1 -1 0 {:.2} {:.2} Tm {show}ET\n",
                 x + size * 0.35,
                 y + shift,
             );
         } else {
             if self.italic {
-                self.ops += &format!("BT /{font} {size:.2} Tf 1 0 0.21 1 {:.2} {:.2} Tm {show}ET\n", x + shift, y - size * 0.35);
+                self.ops += &format!("BT /{font} {size:.2} Tf {tz}1 0 0.21 1 {:.2} {:.2} Tm {show}ET\n", x + shift, y - size * 0.35);
             } else {
-                self.ops += &format!("BT /{font} {size:.2} Tf {:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
+                self.ops += &format!("BT /{font} {size:.2} Tf {tz}{:.2} {:.2} Td {show}ET\n", x + shift, y - size * 0.35);
             }
+        }
+        if !tz.is_empty() {
+            self.ops += "100 Tz\n";
         }
     }
     fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {

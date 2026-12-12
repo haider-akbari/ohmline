@@ -240,6 +240,22 @@ pub struct ComponentDef {
     /// also support inline `[w, h]` + raw RGBA bytes via `SheetImage` / `ProductImage` when imported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<EmbeddedImage>,
+    /// An assembly: the parts a device of this component brings along (devices under it,
+    /// named after it: `Q1` brings `Q1.F11`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<AsmPart>,
+}
+
+/// A part of an assembly component.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AsmPart {
+    pub component: String,
+    pub version: u32,
+    /// the part's name after the assembly's ("F11" in `Q1.F11`)
+    pub name: String,
+    /// ordered on its own (a line of the bill of material); otherwise it comes with the assembly
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub in_bom: bool,
 }
 
 /// Embedded raster image (product preview picture in G10, or placed sheet image in G47).
@@ -454,6 +470,410 @@ pub struct MacroDef {
     pub items: Vec<MacroItem>,
     #[serde(default)]
     pub wires: Vec<MacroWire>,
+}
+
+/// A terminal strip: its terminals are devices whose `parent` is the strip. The strip's
+/// designation is its terminals' (they share name, =HLA and +location); a part of its own
+/// (rail, end plates, marker carrier) goes on the bill of material.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Strip {
+    pub id: Id,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hla: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub loc: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub supplier: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attributes: BTreeMap<String, String>,
+}
+
+impl Project {
+    /// Is `d` a terminal (of some strip)?
+    pub fn is_terminal(&self, d: &Device) -> bool {
+        self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false)
+    }
+
+    /// The strip a terminal belongs to.
+    pub fn strip_of(&self, d: &Device) -> Option<&Strip> {
+        d.parent.and_then(|p| self.strips.get(&p))
+    }
+
+    /// The strip named `name` at =`hla` +`loc`.
+    pub fn strip_at(&self, name: &str, hla: &str, loc: &str) -> Option<&Strip> {
+        self.strips.values().find(|s| s.name == name && s.hla == hla && s.loc == loc)
+    }
+
+    /// Keep the strips in step with their terminals: every terminal belongs to the strip of
+    /// its designation (made when missing); a strip whose terminals were all renamed or moved
+    /// together follows them, keeping its own data; a strip without terminals goes. Returns
+    /// whether anything changed (the revision is not bumped: this only follows the devices).
+    pub fn sync_strips(&mut self) -> bool {
+        type Key = (String, String, String);
+        let mut changed = false;
+        let terms: Vec<(Id, Key, Option<Id>)> = self
+            .devices
+            .values()
+            .filter(|d| self.is_terminal(d))
+            .map(|d| (d.id, (d.name.clone(), d.hla.clone(), d.loc.clone()), d.parent.filter(|p| self.strips.contains_key(p))))
+            .collect();
+        let mut by_key: HashMap<Key, Id> = self.strips.values().map(|s| ((s.name.clone(), s.hla.clone(), s.loc.clone()), s.id)).collect();
+        // a strip whose terminals all carry one other designation, free there, follows them
+        let mut keys_of: HashMap<Id, BTreeSet<&Key>> = HashMap::new();
+        for t in &terms {
+            if let Some(sid) = t.2 {
+                keys_of.entry(sid).or_default().insert(&t.1);
+            }
+        }
+        for (sid, keys) in keys_of {
+            if keys.len() != 1 {
+                continue;
+            }
+            let k = *keys.iter().next().unwrap();
+            let s = self.strips.get_mut(&sid).unwrap();
+            let cur: Key = (s.name.clone(), s.hla.clone(), s.loc.clone());
+            if &cur != k && !by_key.contains_key(k) {
+                (s.name, s.hla, s.loc) = k.clone();
+                by_key.remove(&cur);
+                by_key.insert(k.clone(), sid);
+                changed = true;
+            }
+        }
+        // every terminal under the strip of its designation
+        for (id, key, _) in terms {
+            let sid = match by_key.get(&key) {
+                Some(&s) => s,
+                None => {
+                    let sid = self.alloc();
+                    self.strips.insert(sid, Strip { id: sid, name: key.0.clone(), hla: key.1.clone(), loc: key.2.clone(), ..Default::default() });
+                    by_key.insert(key, sid);
+                    changed = true;
+                    sid
+                }
+            };
+            let d = self.devices.get_mut(&id).unwrap();
+            if d.parent != Some(sid) {
+                d.parent = Some(sid);
+                changed = true;
+            }
+        }
+        let used: BTreeSet<Id> = self.devices.values().filter_map(|d| d.parent).collect();
+        let before = self.strips.len();
+        self.strips.retain(|id, _| used.contains(id));
+        changed | (self.strips.len() != before)
+    }
+
+    /// Rename or move a whole strip: the strip and every terminal of it.
+    pub fn rename_strip(&mut self, sid: Id, name: &str, hla: &str, loc: &str) {
+        let Some(s) = self.strips.get_mut(&sid) else { return };
+        (s.name, s.hla, s.loc) = (name.to_string(), hla.to_string(), loc.to_string());
+        for d in self.devices.values_mut().filter(|d| d.parent == Some(sid)) {
+            (d.name, d.hla, d.loc) = (name.to_string(), hla.to_string(), loc.to_string());
+        }
+        self.touch();
+    }
+}
+
+/// What "Make Assembly" builds the assembly under.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AsmHead {
+    /// one of the devices: it becomes the assembly (a breaker over its coils and switches)
+    Device(Id),
+    /// a new device of its own, with this name, article number, supplier and description
+    New { name: String, part_number: String, supplier: String, description: String },
+}
+
+impl Project {
+    /// Is `d` a part of an assembly (its parent a device, not a strip)?
+    pub fn is_assembly_part(&self, d: &Device) -> bool {
+        d.parent.map(|p| self.devices.contains_key(&p)).unwrap_or(false)
+    }
+
+    /// The parts of the assembly `head`, by name.
+    pub fn assembly_parts(&self, head: Id) -> Vec<Id> {
+        let mut v: Vec<&Device> = self.devices.values().filter(|d| d.parent == Some(head)).collect();
+        v.sort_by_key(|d| crate::reports::natural_key(&d.name));
+        v.into_iter().map(|d| d.id).collect()
+    }
+
+    /// The part's own name after its assembly's ("F11" of `Q1.F11` under `Q1`).
+    pub fn part_short_name(&self, d: &Device) -> String {
+        let head = d.parent.and_then(|p| self.devices.get(&p)).map(|h| format!("{}.", h.name)).unwrap_or_default();
+        match d.name.strip_prefix(&head) {
+            Some(rest) if !head.is_empty() && !rest.is_empty() => rest.to_string(),
+            _ => d.name.clone(),
+        }
+    }
+
+    /// Group `parts` under an assembly. `supplied`: the parts come with the assembly and leave
+    /// the bill of material. `follow`: the parts are named after the assembly (`Q1.F11`) and
+    /// take its =HLA +location. Returns the assembly device.
+    pub fn make_assembly(&mut self, head: AsmHead, parts: &[Id], supplied: bool, follow: bool) -> Option<Id> {
+        let hid = match head {
+            AsmHead::Device(h) => self.devices.contains_key(&h).then_some(h)?,
+            AsmHead::New { name, part_number, supplier, description } => {
+                let first = parts.iter().find_map(|i| self.devices.get(i)).map(|d| (d.hla.clone(), d.loc.clone())).unwrap_or_default();
+                let cname = format!("ASM:{}", if part_number.trim().is_empty() { name.clone() } else { part_number.clone() });
+                let version = self.library.components.iter().filter(|c| c.name == cname).map(|c| c.version).max().unwrap_or(0) + 1;
+                let letter: String = name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+                self.library.components.push(ComponentDef {
+                    name: cname.clone(),
+                    version,
+                    status: VersionStatus::Current,
+                    kind: CompKind::Device,
+                    part_number,
+                    supplier,
+                    description,
+                    class_path: vec!["Assemblies".into()],
+                    letter_code: letter,
+                    price: 0.0,
+                    attributes: BTreeMap::new(),
+                    pins: vec![],
+                    gates: vec![],
+                    image_path: String::new(),
+                    picture: None,
+                    parts: vec![],
+                });
+                let id = self.create_device(&cname, version)?;
+                let d = self.devices.get_mut(&id).unwrap();
+                d.name = name;
+                (d.hla, d.loc) = first;
+                id
+            }
+        };
+        for &id in parts.iter().filter(|&&i| i != hid) {
+            // a part that was an assembly itself hands its parts over
+            if self.devices.get(&id).map(|d| self.is_terminal(d)).unwrap_or(true) {
+                continue;
+            }
+            for sub in self.assembly_parts(id) {
+                self.devices.get_mut(&sub).unwrap().parent = Some(hid);
+            }
+            let d = self.devices.get_mut(&id).unwrap();
+            d.parent = Some(hid);
+            if supplied {
+                d.no_bom = true;
+            }
+        }
+        // the head is no part of anything
+        if let Some(h) = self.devices.get_mut(&hid) {
+            if h.parent.map(|p| p == hid).unwrap_or(false) {
+                h.parent = None;
+            }
+        }
+        if follow {
+            self.follow_assembly(hid);
+        }
+        self.touch();
+        Some(hid)
+    }
+
+    /// The parts of `head` named after it (`Q1.F11`) with its =HLA +location.
+    pub fn follow_assembly(&mut self, head: Id) {
+        let Some(h) = self.devices.get(&head).cloned() else { return };
+        for id in self.assembly_parts(head) {
+            let d = &self.devices[&id];
+            let short = match d.name.split_once('.') {
+                Some((_, rest)) if !rest.is_empty() => rest.to_string(),
+                _ => d.name.clone(),
+            };
+            let d = self.devices.get_mut(&id).unwrap();
+            d.name = format!("{}.{}", h.name, short);
+            (d.hla, d.loc) = (h.hla.clone(), h.loc.clone());
+        }
+    }
+
+    /// Take a part out of its assembly: on the bill of material again, its own name kept.
+    pub fn leave_assembly(&mut self, id: Id) {
+        if let Some(d) = self.devices.get_mut(&id) {
+            if d.parent.is_some() {
+                d.parent = None;
+                d.no_bom = false;
+                self.touch();
+            }
+        }
+    }
+
+    /// Undo an assembly: every part on its own again; a head made only to hold the parts
+    /// (no symbols, no article) goes.
+    pub fn dissolve_assembly(&mut self, head: Id) {
+        for id in self.assembly_parts(head) {
+            self.leave_assembly(id);
+        }
+        let empty = self.devices.get(&head).and_then(|d| self.device_comp(d)).map(|c| c.gates.is_empty() && c.part_number.trim().is_empty()).unwrap_or(false);
+        if empty {
+            self.delete_device(head);
+        }
+        self.touch();
+    }
+
+    /// Store the assembly `head` in its component: a new device of the component brings
+    /// these parts along. The parts' components must be in the project's library.
+    pub fn store_assembly(&mut self, head: Id) -> bool {
+        let Some(h) = self.devices.get(&head).cloned() else { return false };
+        let parts: Vec<AsmPart> = self
+            .assembly_parts(head)
+            .into_iter()
+            .filter_map(|id| self.devices.get(&id))
+            .map(|d| AsmPart { component: d.component.clone(), version: d.comp_version, name: self.part_short_name(d), in_bom: !d.no_bom })
+            .collect();
+        let Some(c) = self.library.components.iter_mut().find(|c| c.name == h.component && c.version == h.comp_version) else { return false };
+        c.parts = parts;
+        self.touch();
+        true
+    }
+
+    /// The parts an assembly component brings, made as devices under `head` (not placed),
+    /// themselves bringing their parts.
+    fn create_assembly_parts(&mut self, head: Id, depth: u32) {
+        let Some(h) = self.devices.get(&head).cloned() else { return };
+        let Some(parts) = self.library.component(&h.component, h.comp_version).map(|c| c.parts.clone()) else { return };
+        if depth > 8 {
+            return;
+        }
+        for part in parts {
+            let Some(id) = self.create_device_one(&part.component, part.version) else { continue };
+            let d = self.devices.get_mut(&id).unwrap();
+            d.name = format!("{}.{}", h.name, part.name);
+            (d.hla, d.loc) = (h.hla.clone(), h.loc.clone());
+            d.parent = Some(head);
+            d.no_bom = !part.in_bom;
+            self.create_assembly_parts(id, depth + 1);
+        }
+    }
+}
+
+/// How a project's component stands against the component database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibState {
+    /// not in the database yet
+    New,
+    /// the database has the same name and version, identical
+    Same,
+    /// the database has the same name and version, but it differs
+    Differs,
+}
+
+/// A component of a project that could be saved to the component database.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibExportRow {
+    pub name: String,
+    pub version: u32,
+    pub description: String,
+    pub devices: usize,
+    pub state: LibState,
+    /// its symbols differ from the database's symbols of the same name
+    pub symbols_differ: bool,
+}
+
+/// What `save_to_library` did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LibExportDone {
+    pub components: usize,
+    pub replaced: usize,
+    pub symbols: usize,
+    pub frames: usize,
+}
+
+impl Project {
+    /// The components the devices use (on `sheet` only, when given), with how each stands
+    /// against `lib`, sorted by name.
+    pub fn library_export_rows(&self, lib: &Library, sheet: Option<Id>) -> Vec<LibExportRow> {
+        let mut used: BTreeMap<(String, u32), usize> = BTreeMap::new();
+        for d in self.devices.values() {
+            if let Some(sid) = sheet {
+                if !self.gates.values().any(|g| g.device == d.id && g.sheet == Some(sid)) {
+                    continue;
+                }
+            }
+            *used.entry((d.component.clone(), d.comp_version)).or_default() += 1;
+        }
+        used.into_iter()
+            .filter_map(|((name, version), devices)| {
+                let c = self.library.component(&name, version)?;
+                let state = match lib.component(&name, version) {
+                    None => LibState::New,
+                    Some(l) if l == c => LibState::Same,
+                    Some(_) => LibState::Differs,
+                };
+                let symbols_differ = c.gates.iter().any(|g| match (self.library.symbol(&g.symbol), lib.symbol(&g.symbol)) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                });
+                Some(LibExportRow { name, version, description: c.description.clone(), devices, state, symbols_differ })
+            })
+            .collect()
+    }
+
+    /// Copy the components `picked` (name, version) and the symbols they draw with into
+    /// `lib`, replacing what `lib` has under the same name and version; with `frames`, the
+    /// plot frames the sheets use go along too.
+    pub fn save_to_library(&self, lib: &mut Library, picked: &[(String, u32)], frames: bool) -> LibExportDone {
+        let mut done = LibExportDone::default();
+        // an assembly takes its parts' components along
+        let mut picked: Vec<(String, u32)> = picked.to_vec();
+        let mut k = 0;
+        while k < picked.len() {
+            if let Some(c) = self.library.component(&picked[k].0, picked[k].1) {
+                for part in &c.parts {
+                    let key = (part.component.clone(), part.version);
+                    if !picked.contains(&key) {
+                        picked.push(key);
+                    }
+                }
+            }
+            k += 1;
+        }
+        for (name, version) in &picked {
+            let Some(c) = self.library.component(name, *version) else { continue };
+            for g in &c.gates {
+                let Some(sym) = self.library.symbol(&g.symbol) else { continue };
+                if lib.symbol(&sym.name) != Some(sym) {
+                    lib.symbols.retain(|x| !(x.name == sym.name && x.version == sym.version));
+                    lib.symbols.push(sym.clone());
+                    done.symbols += 1;
+                }
+            }
+            match lib.components.iter_mut().find(|x| x.name == c.name && x.version == c.version) {
+                Some(x) if x == c => {}
+                Some(x) => {
+                    *x = c.clone();
+                    done.replaced += 1;
+                }
+                None => {
+                    lib.components.push(c.clone());
+                    done.components += 1;
+                }
+            }
+        }
+        if frames {
+            // the frames the sheets name, and the project's own one for sheets naming none
+            let names: BTreeSet<&str> = self.sheets.iter().filter_map(|s| s.frame_name.as_deref()).filter(|n| !n.trim().is_empty()).collect();
+            let mut used: Vec<FrameDef> = names.into_iter().filter_map(|n| self.named_frame(n)).collect();
+            if self.sheets.iter().any(|s| s.frame_name.as_deref().map(|n| n.trim().is_empty()).unwrap_or(true)) && !used.iter().any(|f| f.name == self.frame.name) {
+                used.push(self.frame.clone());
+            }
+            for f in &used {
+                match lib.frames.iter_mut().find(|x| x.name == f.name) {
+                    Some(x) if x == f => {}
+                    Some(x) => {
+                        *x = f.clone();
+                        done.frames += 1;
+                    }
+                    None => {
+                        lib.frames.push(f.clone());
+                        done.frames += 1;
+                    }
+                }
+            }
+        }
+        done
+    }
 }
 
 impl Library {
@@ -698,6 +1118,9 @@ pub struct Settings {
     /// them 0.1 mm wide as E³ prints them.
     #[serde(default = "default_line_weight")]
     pub line_weight: f32,
+    /// Width of the letters of every drawing text, 1 = the font's own (E³ projects: 0.94).
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub text_width: f32,
 }
 
 fn default_line_weight() -> f32 {
@@ -805,6 +1228,7 @@ impl Default for Settings {
             bom_layout: BomLayout::PerLocation,
             reports_per_hla: true,
             line_weight: default_line_weight(),
+            text_width: 1.0,
         }
     }
 }
@@ -1208,6 +1632,17 @@ pub struct FrameText {
     pub scope: FrameScope,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bold: bool,
+    /// Width of the letters, 1 = the font's own (E³ draws frame texts narrower).
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub width: f32,
+}
+
+pub(crate) fn one_f32() -> f32 {
+    1.0
+}
+
+pub(crate) fn is_one_f32(v: &f32) -> bool {
+    (*v - 1.0).abs() < 1e-6
 }
 
 /// Embedded raster image (PNG/JPEG logo, stamp, diagram) placed directly on a plot frame (in sheet millimetres).
@@ -2010,6 +2445,9 @@ pub struct TextStyle {
     /// Vertical alignment of the lines in the text box
     #[serde(default, skip_serializing_if = "is_default")]
     pub valign: VAlign,
+    /// Width of the letters in percent; 0 = the project's text width
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub width_pct: u16,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -2083,6 +2521,10 @@ pub struct Project {
     /// Project options (G39), with the parked contents of inactive ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<ProjectOption>,
+    /// Terminal strips: the objects their terminals belong to (`Device::parent`). Kept in
+    /// step with the terminals' designations by `sync_strips`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub strips: BTreeMap<Id, Strip>,
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
@@ -2118,6 +2560,7 @@ impl Project {
             wire_numbers: vec![],
             wire_orders: vec![],
             plates: vec![],
+            strips: BTreeMap::new(),
             next_id: 1,
             rev: 1,
         }
@@ -2827,6 +3270,12 @@ impl Project {
     /// Ensure a library component (and its symbols) is copied into the project.
     pub fn import_component(&mut self, lib: &Library, name: &str, version: u32) -> bool {
         let Some(c) = lib.component(name, version) else { return false };
+        // an assembly's parts come along
+        for part in &c.parts {
+            if (part.component.as_str(), part.version) != (name, version) && self.library.component(&part.component, part.version).is_none() {
+                self.import_component(lib, &part.component, part.version);
+            }
+        }
         if self.library.component(name, version).is_none() {
             let mut c2 = c.clone();
             c2.status = VersionStatus::Current;
@@ -2937,8 +3386,15 @@ impl Project {
         Some(id)
     }
 
-    /// Create a device from an embedded component; all gates start unplaced.
+    /// Create a device from an embedded component; all gates start unplaced. An assembly
+    /// component brings its parts along (devices under it, not placed).
     pub fn create_device(&mut self, comp_name: &str, version: u32) -> Option<Id> {
+        let id = self.create_device_one(comp_name, version)?;
+        self.create_assembly_parts(id, 0);
+        Some(id)
+    }
+
+    fn create_device_one(&mut self, comp_name: &str, version: u32) -> Option<Id> {
         let comp = self.library.component(comp_name, version)?.clone();
         let id = self.alloc();
         let name = match comp.kind {
@@ -4253,6 +4709,7 @@ pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
         gates: vec![GateDef { no: 1, symbol: sym.name.clone(), map: nodes.iter().map(|n| (*n, *n)).collect(), slaves: vec![], text_pins: Default::default() }],
         image_path: String::new(),
         picture: None,
+        parts: vec![],
     }
 }
 

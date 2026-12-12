@@ -34,31 +34,41 @@ pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     if p.settings.bom_layout == BomLayout::Template {
         return bom_template_rows_hla(p);
     }
-    let mut groups: BTreeMap<(String, String, String, u32), Vec<&Device>> = BTreeMap::new();
+    // one row per article (the component where it has none) and place: (designation, part
+    // number, supplier, description) of each device, and of each strip with a part of its own
+    let mut groups: BTreeMap<(String, String, String), Vec<(String, String, String, String)>> = BTreeMap::new();
     for d in p.devices.values() {
-        if !d.no_bom && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
-            groups.entry((d.loc.clone(), d.hla.clone(), d.component.clone(), d.comp_version)).or_default().push(d);
+        let Some(c) = p.device_comp(d) else { continue };
+        if d.no_bom || c.kind == CompKind::SignalRef || c.is_symbolic() {
+            continue;
         }
+        let key = if c.part_number.trim().is_empty() { format!("\u{1}{}\u{1}{}", c.name, c.version) } else { c.part_number.clone() };
+        groups.entry((d.loc.clone(), d.hla.clone(), key)).or_default().push((d.name.clone(), c.part_number.clone(), c.supplier.clone(), p.tr(&c.description)));
+    }
+    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
+        groups.entry((st.loc.clone(), st.hla.clone(), st.part_number.clone())).or_default().push((st.name.clone(), st.part_number.clone(), st.supplier.clone(), p.tr(&st.description)));
     }
     let mut rows: Vec<((String, u64, String), String, (String, u64, String), String, Vec<String>)> = vec![];
     let per_hla = p.settings.reports_per_hla;
-    for ((loc, hla, name, ver), devs) in groups {
-        let Some(c) = p.library.component(&name, ver) else { continue };
-        let mut names: Vec<String> = devs.iter().map(|d| format!("{}{}", p.settings.sep_dev, d.name)).collect();
+    for ((loc, hla, _), mut items) in groups {
+        items.sort_by_key(|i| natural_key(&i.0));
+        let mut names: Vec<String> = items.iter().map(|i| format!("{}{}", p.settings.sep_dev, i.0)).collect();
         names.sort_by_key(|n| natural_key(n));
         names.dedup();
         let first = natural_key(names.first().map(|s| s.as_str()).unwrap_or(""));
+        // the first device's texts (E³ lists one description for an article)
+        let (_, part, supplier, desc) = items[0].clone();
         rows.push((
             if per_hla { natural_key(&hla) } else { natural_key("") },
             loc.clone(),
             first,
             hla.clone(),
             vec![
-                format!("({}) {}", devs.len(), names.join(",")),
+                format!("({}) {}", items.len(), names.join(",")),
                 if loc.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_loc, loc) },
-                c.part_number.clone(),
-                c.supplier.clone(),
-                p.tr(&c.description),
+                part,
+                supplier,
+                desc,
                 if hla.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_hla, hla) },
             ],
         ));

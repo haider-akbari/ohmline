@@ -20,6 +20,9 @@ impl App {
         self.panel_window(ctx);
         self.revision_windows(ctx);
         self.translations_window(ctx);
+        self.lib_export_window(ctx);
+        self.strip_window(ctx);
+        self.make_asm_window(ctx);
         let mut open = self.props.is_some();
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
@@ -683,6 +686,21 @@ impl App {
                         ui.label("Snap size (mm)");
                         changed |= ui.add(egui::DragValue::new(&mut p.settings.snap_mm).speed(0.25).range(0.25..=10.0)).changed();
                         ui.end_row();
+                        // drawing pen: line weight as the width in mm (0.25 mm × the weight)
+                        ui.label("Line width (mm)").on_hover_text("Width of symbol, wire and frame lines; E³ projects draw 0.1 mm");
+                        let mut lw = 0.25 * p.settings.line_weight;
+                        if ui.add(egui::DragValue::new(&mut lw).speed(0.01).range(0.05..=1.0).max_decimals(2)).changed() {
+                            p.settings.line_weight = lw / 0.25;
+                            changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Text width (%)").on_hover_text("Width of the letters of every drawing text: below 100 narrows them, above widens (E³ projects: 94 %)");
+                        let mut tw = p.settings.text_width * 100.0;
+                        if ui.add(egui::DragValue::new(&mut tw).speed(1.0).range(30.0..=200.0).max_decimals(0)).changed() {
+                            p.settings.text_width = tw / 100.0;
+                            changed = true;
+                        }
+                        ui.end_row();
                         ui.label("Active language");
                         ui.horizontal(|ui| {
                             let cur_lang = if p.settings.language.is_empty() { "Default (source)".to_string() } else { p.settings.language.clone() };
@@ -1068,4 +1086,238 @@ impl App {
         });
         self.show_translations = open && !close_clicked;
     }
+
+    /// Open "Save Components to Library": every component of the project, new and changed
+    /// ones picked.
+    pub(crate) fn open_lib_export(&mut self) {
+        let mut d = LibExportDialog { this_sheet: false, frames: true, rows: vec![] };
+        d.refresh(&self.project, &self.lib, self.cur_sheet);
+        self.lib_export = Some(d);
+    }
+
+    pub(crate) fn lib_export_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.lib_export.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Save Components to Library").open(&mut open).default_width(640.0).resizable(true).show(ctx, |ui| {
+            ui.label("Copies the project's components, with the symbols they draw with, into the component database so other projects can use them.");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let mut changed = ui.radio_value(&mut d.this_sheet, false, "Whole project").changed();
+                changed |= ui.radio_value(&mut d.this_sheet, true, "This sheet only").changed();
+                if changed {
+                    d.refresh(&self.project, &self.lib, self.cur_sheet);
+                }
+                ui.separator();
+                ui.checkbox(&mut d.frames, "Plot frames too");
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button("Pick new").clicked() {
+                    d.rows.iter_mut().for_each(|r| r.1 = r.0.state == LibState::New);
+                }
+                if ui.small_button("Pick all").clicked() {
+                    d.rows.iter_mut().for_each(|r| r.1 = r.0.state != LibState::Same);
+                }
+                if ui.small_button("Pick none").clicked() {
+                    d.rows.iter_mut().for_each(|r| r.1 = false);
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("lib_export_rows").striped(true).num_columns(5).show(ui, |ui| {
+                    for h in ["", "Component", "Description", "Devices", "In the library"] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for (r, on) in d.rows.iter_mut() {
+                        ui.add_enabled(r.state != LibState::Same, egui::Checkbox::without_text(on));
+                        ui.label(format!("{} v{}", r.name, r.version));
+                        ui.label(&r.description);
+                        ui.label(r.devices.to_string());
+                        let (txt, col) = match r.state {
+                            LibState::New => ("new", egui::Color32::from_rgb(0, 130, 0)),
+                            LibState::Same => ("already there", ui.visuals().weak_text_color()),
+                            LibState::Differs => ("differs: saving replaces it", egui::Color32::from_rgb(190, 90, 0)),
+                        };
+                        let t = if r.symbols_differ && r.state != LibState::Same { format!("{txt}; its symbols differ too") } else { txt.to_string() };
+                        ui.colored_label(col, t);
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.separator();
+            let n = d.rows.iter().filter(|r| r.1).count();
+            ui.label(format!("{n} of {} components picked", d.rows.len()));
+            answer = crate::dialog::buttons(ui, &[("Save to Library", n > 0 || d.frames), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                let picked: Vec<(String, u32)> = d.rows.iter().filter(|r| r.1).map(|r| (r.0.name.clone(), r.0.version)).collect();
+                let done = self.project.save_to_library(&mut self.lib, &picked, d.frames);
+                self.log(format!(
+                    "I - Library: {} components added, {} replaced, {} symbols and {} plot frames saved",
+                    done.components, done.replaced, done.symbols, done.frames
+                ));
+                if done != LibExportDone::default() {
+                    self.save_library();
+                }
+            }
+            Some(_) => {}
+            None if open => self.lib_export = Some(d),
+            None => {}
+        }
+    }
 }
+
+/// State of the "Save Components to Library" window.
+pub(crate) struct LibExportDialog {
+    pub this_sheet: bool,
+    pub frames: bool,
+    /// the components and whether each is picked
+    pub rows: Vec<(LibExportRow, bool)>,
+}
+
+impl LibExportDialog {
+    fn refresh(&mut self, p: &Project, lib: &Library, sheet: Id) {
+        let rows = p.library_export_rows(lib, if self.this_sheet { Some(sheet) } else { None });
+        self.rows = rows.into_iter().map(|r| {
+            let on = r.state == LibState::New;
+            (r, on)
+        }).collect();
+    }
+}
+
+/// State of the "Make Assembly" window.
+pub(crate) struct MakeAsmDialog {
+    /// the devices to group
+    pub members: Vec<Id>,
+    /// the device that becomes the assembly; None: a new device
+    pub head: Option<Id>,
+    pub name: String,
+    pub part_number: String,
+    pub supplier: String,
+    pub description: String,
+    /// the parts come with the assembly (off the bill of material)
+    pub supplied: bool,
+    /// the parts are named after the assembly and take its =HLA +location
+    pub follow: bool,
+}
+
+impl MakeAsmDialog {
+    pub fn new(members: Vec<Id>, head: Option<Id>) -> Self {
+        MakeAsmDialog { members, head, name: String::new(), part_number: String::new(), supplier: String::new(), description: String::new(), supplied: true, follow: true }
+    }
+}
+
+impl App {
+    pub(crate) fn strip_window(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.strip_edit.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        let n = self.project.devices.values().filter(|d| d.parent == Some(st.id)).count();
+        crate::dialog::Dialog::new("Strip Properties").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label(format!("Terminal strip with {n} terminals. Renaming or moving it renames or moves every terminal."));
+            ui.add_space(4.0);
+            egui::Grid::new("strip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                let sep = &self.project.settings;
+                for (label, v) in [(format!("Name ({})", sep.sep_dev), &mut st.name), (format!("Assignment ({})", sep.sep_hla), &mut st.hla), (format!("Location ({})", sep.sep_loc), &mut st.loc)] {
+                    ui.label(label);
+                    ui.text_edit_singleline(v);
+                    ui.end_row();
+                }
+                ui.label("Strip article number");
+                ui.text_edit_singleline(&mut st.part_number).on_hover_text("The strip's own part (rail, end plates, marker carrier): one line of the bill of material. Empty: only the terminals are listed.");
+                ui.end_row();
+                ui.label("Manufacturer");
+                ui.text_edit_singleline(&mut st.supplier);
+                ui.end_row();
+                ui.label("Description");
+                ui.text_edit_singleline(&mut st.description);
+                ui.end_row();
+            });
+            answer = crate::dialog::buttons(ui, &[("OK", !st.name.trim().is_empty()), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                let Some(old) = self.project.strips.get(&st.id).cloned() else { return };
+                self.checkpoint();
+                let (name, hla, loc) = (st.name.trim().to_string(), st.hla.trim().to_string(), st.loc.trim().to_string());
+                let taken = (name.as_str(), hla.as_str(), loc.as_str()) != (old.name.as_str(), old.hla.as_str(), old.loc.as_str()) && self.project.strip_at(&name, &hla, &loc).is_some();
+                if taken {
+                    self.log(format!("W - A strip {name} is already there: its terminals were not moved"));
+                } else {
+                    self.project.rename_strip(st.id, &name, &hla, &loc);
+                }
+                if let Some(s) = self.project.strips.get_mut(&st.id) {
+                    s.part_number = st.part_number.trim().to_string();
+                    s.supplier = st.supplier.trim().to_string();
+                    s.description = st.description.trim().to_string();
+                }
+                self.project.touch();
+            }
+            Some(_) => {}
+            None if open => self.strip_edit = Some(st),
+            None => {}
+        }
+    }
+
+    pub(crate) fn make_asm_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.make_asm.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Make Assembly").open(&mut open).default_width(480.0).show(ctx, |ui| {
+            ui.label("Groups the devices under one assembly: in the Devices tree they open under it, and parts that come with it leave the bill of material.");
+            ui.add_space(4.0);
+            ui.strong("Assembly");
+            let sep = self.project.settings.sep_dev.clone();
+            for &m in &d.members {
+                let Some(dev) = self.project.devices.get(&m) else { continue };
+                let c = self.project.device_comp(dev).map(|c| format!("  {}  {}", c.part_number, c.description)).unwrap_or_default();
+                ui.radio_value(&mut d.head, Some(m), format!("{sep}{}{c}", dev.name));
+            }
+            ui.radio_value(&mut d.head, None, "A new device for the assembly:");
+            ui.add_enabled_ui(d.head.is_none(), |ui| {
+                egui::Grid::new("asm_new").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut d.name);
+                    ui.end_row();
+                    ui.label("Article number");
+                    ui.text_edit_singleline(&mut d.part_number);
+                    ui.end_row();
+                    ui.label("Manufacturer");
+                    ui.text_edit_singleline(&mut d.supplier);
+                    ui.end_row();
+                    ui.label("Description");
+                    ui.text_edit_singleline(&mut d.description);
+                    ui.end_row();
+                });
+            });
+            ui.separator();
+            ui.checkbox(&mut d.supplied, "The parts come with the assembly (leave them out of the bill of material)");
+            ui.checkbox(&mut d.follow, "Name the parts after the assembly (Q1.F11) and give them its =HLA +location");
+            let parts = d.members.iter().filter(|&&m| Some(m) != d.head).count();
+            let ok = parts > 0 && (d.head.is_some() || !d.name.trim().is_empty());
+            answer = crate::dialog::buttons(ui, &[("Make Assembly", ok), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                self.checkpoint();
+                let head = match d.head {
+                    Some(h) => AsmHead::Device(h),
+                    None => AsmHead::New { name: d.name.trim().to_string(), part_number: d.part_number.trim().to_string(), supplier: d.supplier.trim().to_string(), description: d.description.trim().to_string() },
+                };
+                let parts: Vec<Id> = d.members.iter().copied().filter(|&m| Some(m) != d.head).collect();
+                if let Some(h) = self.project.make_assembly(head, &parts, d.supplied, d.follow) {
+                    let name = self.project.devices.get(&h).map(|x| x.name.clone()).unwrap_or_default();
+                    self.log(format!("I - Assembly {name}: {} parts grouped under it (Devices tree: right-click it to save it to the library)", parts.len()));
+                    self.dev_sel = [h].into_iter().collect();
+                    self.reveal_dev = Some(h);
+                }
+            }
+            Some(_) => {}
+            None if open => self.make_asm = Some(d),
+            None => {}
+        }
+    }
+}
+

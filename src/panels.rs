@@ -1140,6 +1140,13 @@ impl App {
             }
         }
         ui.separator();
+        // letter width: 0 keeps the project's text width
+        let mut wp = if st.width_pct > 0 { st.width_pct } else { (self.project.settings.text_width * 100.0).round() as u16 };
+        let wr = ui.add(egui::DragValue::new(&mut wp).range(30..=200).suffix(" %")).on_hover_text(format!("Letter width {tip} (narrow or widen)"));
+        if wr.changed() {
+            st.width_pct = wp;
+        }
+        ui.separator();
         let mut rgb = st.color.unwrap_or(crate::render::INK);
         if ui.color_edit_button_srgb(&mut rgb).on_hover_text(format!("Colour {tip}")).changed() {
             st.color = Some(rgb);
@@ -1172,6 +1179,9 @@ impl App {
                 }
                 if st.underline != st0.underline {
                     t.style.underline = st.underline;
+                }
+                if st.width_pct != st0.width_pct {
+                    t.style.width_pct = st.width_pct;
                 }
                 if st.color != st0.color {
                     t.style.color = st.color;

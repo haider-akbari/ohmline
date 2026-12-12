@@ -1083,6 +1083,7 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
             color,
             scope: FrameScope::All,
             bold: false,
+            width: 1.0,
         });
     }
 

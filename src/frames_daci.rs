@@ -48,11 +48,11 @@ impl B {
     /// text centred on y (suite frame convention), size = suite height
     fn tc(&mut self, x: f32, y: f32, h: f32, s: &str, a: Align, c: [u8; 3]) {
         let p = self.p(x, y);
-        self.t.push(FrameText { x: p[0], y: p[1], text: s.into(), size: h * self.k, align: a, vertical: false, color: Some(c), scope: self.scope, bold: false });
+        self.t.push(FrameText { x: p[0], y: p[1], text: s.into(), size: h * self.k, align: a, vertical: false, color: Some(c), scope: self.scope, bold: false, width: 1.0 });
     }
     fn tv(&mut self, x: f32, y: f32, h: f32, s: &str, c: [u8; 3]) {
         let p = self.p(x, y);
-        self.t.push(FrameText { x: p[0], y: p[1], text: s.into(), size: h * self.k, align: Align::Left, vertical: true, color: Some(c), scope: self.scope, bold: false });
+        self.t.push(FrameText { x: p[0], y: p[1], text: s.into(), size: h * self.k, align: Align::Left, vertical: true, color: Some(c), scope: self.scope, bold: false, width: 1.0 });
     }
     /// cover text: `bot` = baseline, `em` = font size (suite coverPage convention)
     fn te(&mut self, x: f32, bot: f32, em: f32, s: &str, a: Align, c: [u8; 3]) {
