@@ -2361,10 +2361,69 @@ pub(crate) fn c32(c: Rgb) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Is the closed outline convex (every turn the same way)?
+fn is_convex(v: &[Pos2]) -> bool {
+    let n = v.len();
+    if n < 4 {
+        return true;
+    }
+    let mut sign = 0.0f32;
+    for i in 0..n {
+        let (a, b, c) = (v[i], v[(i + 1) % n], v[(i + 2) % n]);
+        let z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if z.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = z.signum();
+        } else if z.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+/// A filled outline of any shape (nonzero winding, as the PDF's `B`), as one horizontal span
+/// per screen pixel row.
+fn scanline_fill(v: &[Pos2], col: Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let (y0, y1) = v.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    if v.len() < 3 || !(y1 > y0) || y1 - y0 > 8000.0 {
+        return mesh;
+    }
+    let n = v.len();
+    let mut xs: Vec<(f32, i32)> = vec![];
+    let mut y = y0.floor();
+    while y < y1 {
+        let yc = y + 0.5;
+        xs.clear();
+        for i in 0..n {
+            let (a, b) = (v[i], v[(i + 1) % n]);
+            if (a.y <= yc) != (b.y <= yc) {
+                let t = (yc - a.y) / (b.y - a.y);
+                xs.push((a.x + t * (b.x - a.x), if b.y > a.y { 1 } else { -1 }));
+            }
+        }
+        xs.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut wind = 0;
+        for k in 0..xs.len() {
+            let was = wind;
+            wind += xs[k].1;
+            if was == 0 && wind != 0 {
+                if let Some(end) = xs[k + 1..].iter().scan(wind, |w, e| { *w += e.1; Some((*w, e.0)) }).find(|(w, _)| *w == 0).map(|(_, x)| x) {
+                    mesh.add_colored_rect(Rect::from_min_max(pos2(xs[k].0, y), pos2(end, y + 1.0)), col);
+                }
+            }
+        }
+        y += 1.0;
+    }
+    mesh
+}
+
 fn canvas_stroke_width(width_mm: f32, zoom: f32) -> f32 {
-    // Keep sub-point engineering pen widths sub-point. A 1-point floor makes fine imported
-    // drawings much heavier on the canvas than they are in the PDF.
-    (width_mm * zoom).clamp(0.25, 6.0)
+    // at least one screen pixel: thinner lines are drawn faded (alpha), so a fit-to-view
+    // sheet of fine pens looks washed out
+    (width_mm * zoom).clamp(1.0, 6.0)
 }
 
 fn canvas_text_size(height_mm: f32, zoom: f32, em_scale: f32) -> f32 {
@@ -2401,14 +2460,44 @@ impl Pen for EguiPen {
         self.painter.circle_stroke(self.p(c), rr, Stroke::new(self.w(w), c32(col)));
     }
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>) {
-        let v: Vec<Pos2> = pts.iter().map(|q| self.p(*q)).collect();
-        if let Some(f) = fill {
-            self.painter.add(Shape::convex_polygon(v.clone(), c32(f), Stroke::NONE));
+        // repeated corners (an outline closed by repeating its first point) give egui's
+        // anti-aliasing a zero-length edge, whose normal shoots spikes across the sheet
+        let mut v: Vec<Pos2> = Vec::with_capacity(pts.len());
+        for q in pts {
+            let p = self.p(*q);
+            if v.last().map(|l: &Pos2| l.distance(p) > 0.01).unwrap_or(true) {
+                v.push(p);
+            }
         }
-        if closed {
-            self.painter.add(Shape::closed_line(v, Stroke::new(self.w(w), c32(c))));
-        } else {
-            self.painter.add(Shape::line(v, Stroke::new(self.w(w), c32(c))));
+        if (closed || fill.is_some()) && v.len() > 2 && v[0].distance(v[v.len() - 1]) <= 0.01 {
+            v.pop();
+        }
+        if v.len() < 2 {
+            return;
+        }
+        if let Some(f) = fill {
+            // no anti-aliasing fringe: egui's feathering pushes the corners of thin, sharp
+            // shapes (logos made of slivers) far out across the sheet
+            let mesh = if is_convex(&v) {
+                let mut m = egui::Mesh::default();
+                for q in &v {
+                    m.colored_vertex(*q, c32(f));
+                }
+                for i in 1..v.len() as u32 - 1 {
+                    m.add_triangle(0, i, i + 1);
+                }
+                m
+            } else {
+                scanline_fill(&v, c32(f))
+            };
+            self.painter.add(Shape::mesh(mesh));
+        }
+        // each edge on its own: a joined outline mitres sharp corners into long spikes
+        let stroke = Stroke::new(self.w(w), c32(c));
+        let n = v.len();
+        let edges = if closed || fill.is_some() { n } else { n - 1 };
+        for i in 0..edges {
+            self.painter.line_segment([v[i], v[(i + 1) % n]], stroke);
         }
     }
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
@@ -2519,10 +2608,15 @@ impl EguiPen {
             Align::Center => w / 2.0,
             Align::Right => w,
         };
+        // a galley's mesh has texel UVs: the tessellator divides them by the font atlas size,
+        // so a mesh drawn directly must do the same (or it samples outside the atlas: no text)
+        let [tw_px, th_px] = self.painter.ctx().fonts(|f| f.font_image_size());
+        let uvn = vec2(1.0 / tw_px.max(1) as f32, 1.0 / th_px.max(1) as f32);
         let mut mesh = egui::Mesh::default();
         for row in &galley.rows {
             let mut m = row.visuals.mesh.clone();
             for v in &mut m.vertices {
+                v.uv = pos2(v.uv.x * uvn.x, v.uv.y * uvn.y);
                 let (u, y) = ((v.pos.x + row.pos.x) * tw, v.pos.y + row.pos.y);
                 v.pos = if vertical {
                     // reading upwards: along the line is up the screen
@@ -3213,11 +3307,27 @@ mod tests {
     }
 
     #[test]
+    fn concave_outlines_fill_inside_only() {
+        use eframe::egui::{pos2, Color32};
+        // an L: the notch at the top right stays empty
+        let l = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 5.0), pos2(20.0, 5.0), pos2(20.0, 10.0), pos2(0.0, 10.0)];
+        assert!(!super::is_convex(&l));
+        assert!(super::is_convex(&[pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)]));
+        let m = super::scanline_fill(&l, Color32::BLACK);
+        let area: f32 = m.vertices.chunks(4).map(|q| {
+            let (lo, hi) = q.iter().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(a, b), v| (a.min(v.pos), b.max(v.pos)));
+            (hi.x - lo.x) * (hi.y - lo.y)
+        }).sum();
+        assert!((area - 150.0).abs() < 1.0, "{area}");
+        assert!(m.vertices.iter().all(|v| !(v.pos.x > 10.5 && v.pos.y < 4.5)));
+    }
+
+    #[test]
     fn fit_to_view_keeps_small_text_and_scales_fine_strokes() {
         assert_eq!(super::canvas_text_size(1.0, 0.5, 1.25), 1.0);
         assert_eq!(super::canvas_text_size(4.0, 0.5, 1.25), 2.5);
-        assert_eq!(super::canvas_stroke_width(0.25, 0.5), 0.25);
-        assert!(super::canvas_stroke_width(0.25, 0.5) < 1.0);
+        assert_eq!(super::canvas_stroke_width(0.25, 0.5), 1.0);
+        assert_eq!(super::canvas_stroke_width(0.5, 4.0), 2.0);
         assert_eq!(super::canvas_stroke_width(20.0, 1.0), 6.0);
     }
 
