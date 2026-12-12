@@ -17,6 +17,8 @@
 
 [Ohmline vs E3.series – gap log (fix later)](ohmline-gap-log.md) — the issue tracker for the original desktop observations and subsequent audit findings, with stable IDs, statuses and evidence.
 
+E³ export: [`.e3s` exporter and Save As design](e3s-export-design.md) — proposed format boundary, implementation phases, risks and acceptance gates.
+
 Engineering rules with their sources: [../MECHANICS.md](../MECHANICS.md).
 
 ## Phase-1 application (this build)

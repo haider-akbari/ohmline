@@ -36,6 +36,8 @@ mod revision;
 mod revision_ui;
 mod seed;
 mod e3s;
+#[allow(dead_code)] // E³ export scaffold remains internal until its file contract is verified.
+mod e3s_export;
 mod trees;
 #[cfg(target_arch = "wasm32")]
 mod web;
