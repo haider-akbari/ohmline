@@ -698,6 +698,9 @@ pub struct Settings {
     /// them 0.1 mm wide as E³ prints them.
     #[serde(default = "default_line_weight")]
     pub line_weight: f32,
+    /// Width of the letters of every drawing text, 1 = the font's own (E³ projects: 0.94).
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub text_width: f32,
 }
 
 fn default_line_weight() -> f32 {
@@ -805,6 +808,7 @@ impl Default for Settings {
             bom_layout: BomLayout::PerLocation,
             reports_per_hla: true,
             line_weight: default_line_weight(),
+            text_width: 1.0,
         }
     }
 }
@@ -1208,6 +1212,17 @@ pub struct FrameText {
     pub scope: FrameScope,
     #[serde(default, skip_serializing_if = "is_false")]
     pub bold: bool,
+    /// Width of the letters, 1 = the font's own (E³ draws frame texts narrower).
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub width: f32,
+}
+
+pub(crate) fn one_f32() -> f32 {
+    1.0
+}
+
+pub(crate) fn is_one_f32(v: &f32) -> bool {
+    (*v - 1.0).abs() < 1e-6
 }
 
 /// Embedded raster image (PNG/JPEG logo, stamp, diagram) placed directly on a plot frame (in sheet millimetres).
@@ -2010,6 +2025,9 @@ pub struct TextStyle {
     /// Vertical alignment of the lines in the text box
     #[serde(default, skip_serializing_if = "is_default")]
     pub valign: VAlign,
+    /// Width of the letters in percent; 0 = the project's text width
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub width_pct: u16,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {

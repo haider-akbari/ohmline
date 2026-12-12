@@ -683,6 +683,21 @@ impl App {
                         ui.label("Snap size (mm)");
                         changed |= ui.add(egui::DragValue::new(&mut p.settings.snap_mm).speed(0.25).range(0.25..=10.0)).changed();
                         ui.end_row();
+                        // drawing pen: line weight as the width in mm (0.25 mm × the weight)
+                        ui.label("Line width (mm)").on_hover_text("Width of symbol, wire and frame lines; E³ projects draw 0.1 mm");
+                        let mut lw = 0.25 * p.settings.line_weight;
+                        if ui.add(egui::DragValue::new(&mut lw).speed(0.01).range(0.05..=1.0).max_decimals(2)).changed() {
+                            p.settings.line_weight = lw / 0.25;
+                            changed = true;
+                        }
+                        ui.end_row();
+                        ui.label("Text width (%)").on_hover_text("Width of the letters of every drawing text: below 100 narrows them, above widens (E³ projects: 94 %)");
+                        let mut tw = p.settings.text_width * 100.0;
+                        if ui.add(egui::DragValue::new(&mut tw).speed(1.0).range(30.0..=200.0).max_decimals(0)).changed() {
+                            p.settings.text_width = tw / 100.0;
+                            changed = true;
+                        }
+                        ui.end_row();
                         ui.label("Active language");
                         ui.horizontal(|ui| {
                             let cur_lang = if p.settings.language.is_empty() { "Default (source)".to_string() } else { p.settings.language.clone() };

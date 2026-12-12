@@ -38,6 +38,11 @@ const T_PART: u16 = 2;
 const T_ITEM: u16 = 3;
 const T_ITEMPIN: u16 = 4;
 const T_FILL: u16 = 124;
+/// E³'s letter widths as its PDFs draw them, by the width class a text stores (t31 byte 44,
+/// t7 byte 42): normal 94 %, narrow 65 %, wide 127 %.
+const TEXT_W: f32 = 0.94;
+const FRAME_TEXT_W: f32 = 0.65;
+const WIDE_TEXT_W: f32 = 1.27;
 
 /// The records of an `.e3s` file.
 pub struct Db<'a> {
@@ -503,6 +508,15 @@ fn m_rot(m: [f64; 4]) -> u8 {
         .unwrap_or(0)
 }
 
+/// E³'s letter width class of a text (1 normal, 2 narrow, 3 wide) as its PDFs draw it.
+fn width_of_class(c: u8) -> f32 {
+    match c {
+        2 => FRAME_TEXT_W,
+        3 => WIDE_TEXT_W,
+        _ => TEXT_W,
+    }
+}
+
 /// Read an `.e3s` file into a new project. `lib` is the library the project starts with;
 /// the imported symbols and components are added to it.
 pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, Summary), String> {
@@ -514,6 +528,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     p.library = lib;
     // E³ draws every line 0.1 mm wide
     p.settings.line_weight = 0.4;
+    p.settings.text_width = TEXT_W;
 
     // attributes: owner → [(name, value)]
     let mut attrs: HashMap<u32, Vec<(String, String)>> = HashMap::new();
@@ -1117,6 +1132,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false };
         // the text's own colour (byte 46); E³'s default black leaves the style plain
         ft.style.color = color(db.byte(t, 46));
+        // narrowed or widened letters (byte 44), when they differ from the project's 94 %
+        ft.style.width_pct = match db.byte(t, 44) { 2 => 65, 3 => 127, _ => 0 };
         let lines = ft.text.lines().count().max(1) as f64;
         if rot.abs() > 1.0 {
             let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, ha, va, rot, &ft.text);
@@ -1505,7 +1522,8 @@ fn frame_placed_texts(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Ve
         }
         let h = db.f8(t, 32);
         let (at, al, vertical) = text_at(db, t, pg);
-        out.push(FrameText { x: at[0], y: at[1], text, size: (h / 10.0) as f32, align: al, vertical, color: None, scope: FrameScope::All, bold: false });
+        let width = width_of_class(db.byte(t, 44));
+        out.push(FrameText { x: at[0], y: at[1], text, size: (h / 10.0) as f32, align: al, vertical, color: None, scope: FrameScope::All, bold: false, width });
     }
     taken
 }
@@ -1553,7 +1571,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         if !vertical && s.len() <= 2 && s.chars().all(|c| c.is_ascii_digit()) {
             cols.push(at[0]);
         }
-        texts.push(FrameText { x: at[0], y: at[1], text: s, size: (h / 10.0) as f32, align: al, vertical, color: None, scope, bold: false });
+        texts.push(FrameText { x: at[0], y: at[1], text: s, size: (h / 10.0) as f32, align: al, vertical, color: None, scope, bold: false, width: width_of_class(db.byte(t, 42)) });
     }
     taken.extend(frame_placed_texts(db, all, pg, texts_of, &mut texts));
     // the grid labels are usually placed texts of the frame (types 0x441 columns, 0x442 rows)

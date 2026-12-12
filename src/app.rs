@@ -2432,8 +2432,12 @@ impl EguiPen {
         }
         let fam = crate::fonts::family(font, bold, italic);
         let galley = self.painter.layout_no_wrap(s.to_string(), FontId::new(size, fam), c32(c));
-        let gs = galley.size();
+        let tw = render::text_width();
         let at = self.p(p);
+        if (tw - 1.0).abs() > 1e-3 {
+            return self.text_galley_scaled(&galley, at, tw, align, vertical, c32(c));
+        }
+        let gs = galley.size();
         if vertical {
             let dx = match align {
                 Align::Left => 0.0,
@@ -2450,6 +2454,35 @@ impl EguiPen {
             };
             self.painter.galley(pos2(x, at.y - gs.y / 2.0), galley, c32(c));
         }
+    }
+    /// A laid-out text drawn with its letters `tw` times as wide (E³'s narrowed and widened
+    /// texts): the glyph mesh stretched along the line.
+    fn text_galley_scaled(&mut self, galley: &egui::Galley, at: Pos2, tw: f32, align: Align, vertical: bool, col: Color32) {
+        let gs = galley.size();
+        let w = gs.x * tw;
+        let off = match align {
+            Align::Left => 0.0,
+            Align::Center => w / 2.0,
+            Align::Right => w,
+        };
+        let mut mesh = egui::Mesh::default();
+        for row in &galley.rows {
+            let mut m = row.visuals.mesh.clone();
+            for v in &mut m.vertices {
+                let (u, y) = ((v.pos.x + row.pos.x) * tw, v.pos.y + row.pos.y);
+                v.pos = if vertical {
+                    // reading upwards: along the line is up the screen
+                    pos2(at.x - gs.y / 2.0 + y, at.y + off - u)
+                } else {
+                    pos2(at.x - off + u, at.y - gs.y / 2.0 + y)
+                };
+                if v.color == Color32::PLACEHOLDER {
+                    v.color = col;
+                }
+            }
+            mesh.append(m);
+        }
+        self.painter.add(Shape::mesh(mesh));
     }
     fn text_styled_fallback(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
         let size = h * self.z * 1.3;
@@ -3220,6 +3253,7 @@ mod tests {
             color: Some([10, 40, 120]),
             scope: FrameScope::SchematicOnly,
             bold: false,
+            width: 1.0,
         });
         app.frame_ed.draft.texts.push(FrameText {
             x: 60.0,
@@ -3231,6 +3265,7 @@ mod tests {
             color: None,
             scope: FrameScope::CoverOnly,
             bold: false,
+            width: 1.0,
         });
         app.frame_ed.draft.graphics.push(FrameGraphic::Rect {
             a: [38.0, 12.0],
