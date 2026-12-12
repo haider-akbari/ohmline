@@ -1394,14 +1394,20 @@ mod tests {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
         let d = compute(&p);
-        assert!(!crate::reports::sync_report_sheets(&mut p, &d), "demo report sheets start in sync");
+        assert!(crate::reports::stale_reports(&p, &d).is_empty(), "demo report sheets start in sync: {:?}", crate::reports::stale_reports(&p, &d));
+        let before = p.report_data.get(&ReportKind::Terminals).cloned();
         // grow -X1 to 41 terminals: it needs two pages, and -X2 must keep its own
         for _ in 0..38 {
             p.add_terminal("TB-2.5-GY", 1, "X1", "", "");
         }
         let d = compute(&p);
-        assert!(crate::reports::sync_report_sheets(&mut p, &d));
+        // nothing is redone by itself: the lists are only marked out of date
+        assert!(crate::reports::stale_reports(&p, &d).contains(&ReportKind::Terminals));
+        assert_eq!(p.report_data.get(&ReportKind::Terminals).cloned(), before, "the sheets keep what they showed");
+        let done = crate::reports::regenerate_reports(&mut p, &[]);
+        assert!(done.contains(&ReportKind::Terminals) && done.last() == Some(&ReportKind::Contents));
         let d = compute(&p);
+        assert!(crate::reports::stale_reports(&p, &d).is_empty(), "regenerated lists are up to date: {:?}", crate::reports::stale_reports(&p, &d));
         let pages = crate::listpages::terminal_pages(&p, &d);
         for s in p.sheets.iter().filter(|s| s.report == Some(ReportKind::Terminals)) {
             assert_eq!(s.title, pages[s.report_page as usize].strip, "sheet {} title vs body", s.name);

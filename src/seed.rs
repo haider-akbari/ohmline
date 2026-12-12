@@ -2183,6 +2183,8 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     }
     // first project release (revision management): the title blocks show index 1.0
     p.release(crate::revision::ReleaseKind::Project, "For Manuf.", "Engineer");
+    // generated last, so the lists (contents with the release index) start up to date
+    crate::reports::regenerate_reports(&mut p, &[]);
     p.touch();
     p
 }
@@ -2217,6 +2219,7 @@ pub fn new_project(t: ProjectTemplate) -> Project {
             for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
                 crate::reports::update_report_sheets(&mut p, &d, k);
             }
+            crate::reports::regenerate_reports(&mut p, &[]);
         }
     }
     p

@@ -481,6 +481,13 @@ impl App {
                     self.run_check();
                 }
                 planned(ui, "Calculation", "");
+                let n_stale = self.stale_reports.len();
+                if item(ui, &if n_stale > 0 { format!("Regenerate Reports ({n_stale} out of date)") } else { "Regenerate Reports".to_string() }, "", n_stale > 0) {
+                    self.regenerate_reports(false);
+                }
+                if item(ui, "Regenerate All Reports", "", self.project.sheets.iter().any(|s| s.report.is_some())) {
+                    self.regenerate_reports(true);
+                }
                 ui.menu_button("Reports", |ui| {
                     // Sheet: the lists as sheets of the project (inserted again = brought up to date)
                     ui.menu_button("Sheet", |ui| {

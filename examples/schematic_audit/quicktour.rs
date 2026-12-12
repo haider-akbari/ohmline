@@ -127,10 +127,11 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
     show_page_set(&p);
     write_pdf(&p, dir, "qt-before-update.pdf")?;
     let d = engine::compute(&p);
-    // Test the current automatic path separately from the historical manual workaround.
+    // Reports are regenerated on demand: the lists are only marked out of date until then.
     let mut auto = p.clone();
-    reports::sync_report_sheets(&mut auto, &d); // invoked by App::refresh before File → Export → PDF
-    println!("After automatic report sync (no manual Update):");
+    println!("Out of date: {:?}", reports::stale_reports(&auto, &d));
+    reports::regenerate_reports(&mut auto, &[]); // Tools → Regenerate Reports
+    println!("After Regenerate Reports:");
     show_page_set(&auto);
     write_pdf(&auto, dir, "qt-auto-refresh.pdf")?;
     reports::update_report_sheets(&mut p, &d, ReportKind::Terminals);

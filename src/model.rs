@@ -1915,6 +1915,10 @@ pub struct Project {
     /// Placed raster images on sheets (cover logo, photos, diagrams; G47).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<Id, SheetImage>,
+    /// What each generated report shows, frozen at its last generation (report sheets draw
+    /// this; Tools ▸ Regenerate Reports refreshes it on demand).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub report_data: BTreeMap<ReportKind, crate::listpages::ReportData>,
     /// Lines, rectangles, circles, curves, polygons and revision clouds drawn on sheets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shapes: BTreeMap<Id, SheetShape>,
@@ -1959,6 +1963,7 @@ impl Project {
             change_marks: vec![],
             images: BTreeMap::new(),
             shapes: BTreeMap::new(),
+            report_data: BTreeMap::new(),
             translations: BTreeMap::new(),
             options: vec![],
             cables: BTreeMap::new(),

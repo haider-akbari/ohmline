@@ -321,11 +321,14 @@ impl App {
         }
         let sheets = self.project.sheets.clone();
         let sheets_in = |h: &str, l: &str| -> Vec<&Sheet> { sheets.iter().filter(|s| s.hla == h && s.loc == l).collect() };
+        let stale = self.stale_reports.clone();
         let label = |s: &Sheet| {
-            if s.report == Some(ReportKind::Terminals) && !s.title.is_empty() {
-                format!("{} {}", s.name, s.title)
+            let base = if s.report == Some(ReportKind::Terminals) && !s.title.is_empty() { format!("{} {}", s.name, s.title) } else { s.name.clone() };
+            // a generated list that no longer matches the project
+            if s.report.map(|k| stale.contains(&k)).unwrap_or(false) {
+                format!("{base}  ⚠ out of date")
             } else {
-                s.name.clone()
+                base
             }
         };
         let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];

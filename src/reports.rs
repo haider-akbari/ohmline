@@ -450,7 +450,26 @@ pub fn report_sheet_name(p: &Project, kind: ReportKind, page: u32) -> String {
 }
 
 pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> Option<Id> {
-    let titles = page_titles(p, d, kind);
+    // the contents list themselves: adding a page can need another one (a few rounds at most)
+    for _ in 0..4 {
+        let data = crate::listpages::ReportData::new(p, d, kind);
+        let titles = data.page_titles(p, kind);
+        lay_out_report_pages(p, kind, &titles);
+        // frozen with the sheets as they are now (the contents include their own pages)
+        let data = if kind == ReportKind::Contents { crate::listpages::ReportData::new(p, d, kind) } else { data };
+        let settled = kind != ReportKind::Contents || data.page_titles(p, kind).len() == titles.len();
+        p.report_data.insert(kind, data);
+        if settled {
+            break;
+        }
+    }
+    p.touch();
+    p.sheets.iter().find(|s| s.report == Some(kind)).map(|s| s.id)
+}
+
+/// Make the sheets of `kind` the pages `titles` asks for: drop surplus pages, add missing ones,
+/// number and name them.
+fn lay_out_report_pages(p: &mut Project, kind: ReportKind, titles: &[String]) {
     let need = titles.len();
     let have: Vec<Id> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| s.id).collect();
     // a new table of contents goes right after the cover sheet, other lists at the end
@@ -468,8 +487,7 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
     let mut at = insert_at + have.len().min(need);
     for page in have.len()..need {
         let id = p.add_sheet("", kind.title(), DocType::Report);
-        let s = p.sheets.pop().unwrap();
-        let mut s = s;
+        let mut s = p.sheets.pop().unwrap();
         s.report = Some(kind);
         s.report_page = page as u32;
         s.id = id;
@@ -486,38 +504,51 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
         s.name = names.get(page as usize).cloned().unwrap_or_else(|| format!("{}.{}", kind.prefix(), page + 1));
         page += 1;
     }
-    p.touch();
-    p.sheets.iter().find(|s| s.report == Some(kind)).map(|s| s.id)
 }
 
-/// Bring every list that has report sheets up to date when its page set (count, titles or names)
-/// differs from what the data needs, so a page title never describes another page's body
-/// (G26 / G43). Returns true when sheets were changed.
-pub fn sync_report_sheets(p: &mut Project, d: &Derived) -> bool {
-    let mut changed = false;
-    // the contents list every sheet, so it goes last
-    let mut kinds = ReportKind::ALL.to_vec();
-    kinds.retain(|k| *k != ReportKind::Contents);
-    kinds.push(ReportKind::Contents);
-    for kind in kinds {
+/// Lists whose sheets no longer show what the project gives now (their data, page count, titles
+/// or names differ). Report sheets are not redone by themselves: they are marked out of date
+/// and the user regenerates them (Tools ▸ Regenerate Reports).
+pub fn stale_reports(p: &Project, d: &Derived) -> Vec<ReportKind> {
+    let mut out = vec![];
+    for kind in ReportKind::ALL {
         let have: Vec<(String, String)> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| (s.title.clone(), s.name.clone())).collect();
         if have.is_empty() {
             continue;
         }
-        // the contents list themselves: adding a page can need another one (at most a few rounds)
-        let rounds = if kind == ReportKind::Contents { 4 } else { 1 };
-        for _ in 0..rounds {
-            let have: Vec<(String, String)> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| (s.title.clone(), s.name.clone())).collect();
-            let want_titles = page_titles(p, d, kind);
-            let want: Vec<(String, String)> = want_titles.into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
-            if want == have {
-                break;
-            }
-            update_report_sheets(p, d, kind);
-            changed = true;
+        let live = crate::listpages::ReportData::new(p, d, kind);
+        let want: Vec<(String, String)> = live.page_titles(p, kind).into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
+        if want != have || p.report_data.get(&kind) != Some(&live) {
+            out.push(kind);
         }
     }
-    changed
+    out
+}
+
+/// An older project has report sheets but no frozen data: keep what they show now.
+pub fn freeze_missing_reports(p: &mut Project, d: &Derived) {
+    for kind in ReportKind::ALL {
+        if !p.report_data.contains_key(&kind) && p.sheets.iter().any(|s| s.report == Some(kind)) {
+            let data = crate::listpages::ReportData::new(p, d, kind);
+            p.report_data.insert(kind, data);
+        }
+    }
+}
+
+/// Regenerate the given lists (all lists with sheets when `kinds` is empty); the contents go
+/// last since they list every sheet. Returns the lists regenerated.
+pub fn regenerate_reports(p: &mut Project, kinds: &[ReportKind]) -> Vec<ReportKind> {
+    let mut todo: Vec<ReportKind> = ReportKind::ALL.into_iter().filter(|k| p.sheets.iter().any(|s| s.report == Some(*k))).filter(|k| kinds.is_empty() || kinds.contains(k)).collect();
+    // new or removed pages change the contents too
+    if todo.iter().any(|k| *k != ReportKind::Contents) && p.sheets.iter().any(|s| s.report == Some(ReportKind::Contents)) && !todo.contains(&ReportKind::Contents) {
+        todo.push(ReportKind::Contents);
+    }
+    todo.sort_by_key(|k| *k == ReportKind::Contents);
+    for kind in &todo {
+        let d = crate::engine::compute(p);
+        update_report_sheets(p, &d, *kind);
+    }
+    todo
 }
 
 /// Modification list: every change documented by the releases, newest release first.

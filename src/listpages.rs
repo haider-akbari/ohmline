@@ -114,6 +114,7 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
 }
 
 /// One terminal column of a terminal list page.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TermCol {
     pub placement: String,
     pub internal: Vec<String>,
@@ -125,6 +126,7 @@ pub struct TermCol {
 }
 
 /// One terminal list page: a strip (or part of a long strip).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TermPage {
     pub strip: String,
     pub cols: Vec<TermCol>,
@@ -245,20 +247,88 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
     pages
 }
 
+/// One row of the table of contents.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ContentsRow {
+    pub page: String,
+    pub description: String,
+    /// one entry per index column (the issue, or the releases that touched the sheet)
+    pub marks: Vec<String>,
+}
+
+/// What a report's pages show, frozen when the report is generated. Report sheets draw this,
+/// not the live project: when the live data no longer gives the same, the sheets are marked
+/// out of date and the user regenerates them on demand.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ReportData {
+    Contents { heads: Vec<String>, releases: bool, rows: Vec<ContentsRow> },
+    Bom { quantity: String, rows: Vec<Vec<String>> },
+    Terminals { pages: Vec<TermPage> },
+    Table { title: String, header: Vec<String>, rows: Vec<Vec<String>> },
+}
+
+impl ReportData {
+    /// The report as the project gives it now. The contents list the sheets as they are,
+    /// including the contents pages themselves (`extra_contents_pages` not yet inserted).
+    pub fn new(p: &Project, d: &Derived, kind: ReportKind) -> Self {
+        match kind {
+            ReportKind::Contents => {
+                let releases = !p.revisions.is_empty();
+                let heads: Vec<String> = if releases {
+                    let mut v: Vec<String> = p.revisions.iter().take(10).map(|r| r.index()).collect();
+                    v.resize(10, String::new());
+                    v
+                } else {
+                    (0..10).map(|i| ((b'A' + i as u8) as char).to_string()).collect()
+                };
+                let rows = p
+                    .sheets
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let dt = crate::render::doc_type_name(s);
+                        let dt_tr = p.tr(dt);
+                        let st_tr = p.tr(&s.title);
+                        let description = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt_tr } else { format!("{dt_tr} – {st_tr}") };
+                        let marks = if releases {
+                            p.revisions.iter().take(10).map(|r| if r.applies_to(s.id) { r.index() } else { String::new() }).collect()
+                        } else {
+                            vec![s.issue.clone()]
+                        };
+                        ContentsRow { page: (i + 1).to_string(), description, marks }
+                    })
+                    .collect();
+                ReportData::Contents { heads, releases, rows }
+            }
+            ReportKind::Bom => ReportData::Bom { quantity: p.attributes.get("Quantity").cloned().unwrap_or_else(|| "1".into()), rows: bom_sheet_rows(p) },
+            ReportKind::Terminals => ReportData::Terminals { pages: terminal_pages(p, d) },
+            _ => {
+                let t = table(p, d, kind);
+                ReportData::Table { title: t.title.to_string(), header: t.header.iter().map(|h| h.to_string()).collect(), rows: t.rows }
+            }
+        }
+    }
+
+    /// Title of each page (the strip designation for terminal lists).
+    pub fn page_titles(&self, p: &Project, kind: ReportKind) -> Vec<String> {
+        let n = match self {
+            ReportData::Terminals { pages } => {
+                let v: Vec<String> = pages.iter().map(|t| t.strip.clone()).collect();
+                return if v.is_empty() { vec![kind.title().to_string()] } else { v };
+            }
+            ReportData::Contents { rows, .. } => {
+                // the contents list their own pages too
+                let extra = if p.sheets.iter().any(|s| s.report == Some(ReportKind::Contents)) { 0 } else { 1 };
+                (rows.len() + extra).div_ceil(toc_rows_per_page(p))
+            }
+            ReportData::Bom { rows, .. } => rows.len().div_ceil(bom_rows_per_page(p)),
+            ReportData::Table { rows, .. } => rows.len().div_ceil(rows_per_page(p)),
+        };
+        vec![kind.title().to_string(); n.max(1)]
+    }
+}
+
 /// Title of each page a list needs now (the strip designation for terminal lists).
 pub fn page_titles(p: &Project, d: &Derived, kind: ReportKind) -> Vec<String> {
-    let n = match kind {
-        ReportKind::Terminals => {
-            let v: Vec<String> = terminal_pages(p, d).into_iter().map(|t| t.strip).collect();
-            return if v.is_empty() { vec![kind.title().to_string()] } else { v };
-        }
-        ReportKind::Contents => {
-            // the contents list their own pages too
-            let extra = if p.sheets.iter().any(|s| s.report == Some(ReportKind::Contents)) { 0 } else { 1 };
-            (p.sheets.len() + extra).div_ceil(toc_rows_per_page(p))
-        }
-        ReportKind::Bom => bom_sheet_rows(p).len().div_ceil(bom_rows_per_page(p)),
-        _ => table(p, d, kind).rows.len().div_ceil(rows_per_page(p)),
-    };
-    vec![kind.title().to_string(); n.max(1)]
+    ReportData::new(p, d, kind).page_titles(p, kind)
 }

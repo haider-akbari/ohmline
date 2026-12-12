@@ -604,17 +604,28 @@ fn fit(s: &str, width: f32, h: f32) -> String {
 }
 
 /// A page of a generated list.
+/// A report sheet draws the data frozen at its last generation (`Project::report_data`);
+/// a project without it (an older file) draws the live data.
 fn draw_report(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &mut dyn Pen) {
-    match kind {
-        ReportKind::Contents => draw_contents(p, sheet, pen),
-        ReportKind::Bom => draw_bom(p, sheet, pen),
-        ReportKind::Terminals => draw_terminal_page(p, d, sheet, pen),
-        _ => draw_table(p, d, sheet, kind, pen),
+    use crate::listpages::ReportData;
+    let live;
+    let data = match p.report_data.get(&kind) {
+        Some(data) => data,
+        None => {
+            live = ReportData::new(p, d, kind);
+            &live
+        }
+    };
+    match data {
+        ReportData::Contents { heads, releases, rows } => draw_contents(p, sheet, heads, *releases, rows, pen),
+        ReportData::Bom { quantity, rows } => draw_bom(p, sheet, quantity, rows, pen),
+        ReportData::Terminals { pages } => draw_terminal_page(p, sheet, pages, pen),
+        ReportData::Table { title, header, rows } => draw_table(p, sheet, title, header, rows, pen),
     }
 }
 
 /// Table of contents: page | description | index modification (one column per release).
-fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
+fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, rows: &[crate::listpages::ContentsRow], pen: &mut dyn Pen) {
     let (x0, x_desc, x_idx, x1) = (25.9, 46.0, 166.0, 326.0);
     let (y0, y1, y2) = (24.0, 33.0, 41.4);
     let rh = crate::listpages::TOC_ROW_H;
@@ -630,13 +641,6 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     pen.text([(x_desc + x_idx) / 2.0, (y0 + y1) / 2.0 + 0.4], 4.0, "DESCRIPTION", Align::Center, false, INK, false);
     pen.text([(x_idx + x1) / 2.0 - 20.0, (y0 + y1) / 2.0 + 0.4], 4.0, "INDEX MODIFICATION", Align::Center, false, INK, false);
     // index columns: the releases (or A..J before the first release)
-    let heads: Vec<String> = if p.revisions.is_empty() {
-        (0..10).map(|i| ((b'A' + i as u8) as char).to_string()).collect()
-    } else {
-        let mut v: Vec<String> = p.revisions.iter().take(10).map(|r| r.index()).collect();
-        v.resize(10, String::new());
-        v
-    };
     let cw = (x1 - x_idx) / 10.0;
     for (i, h) in heads.iter().enumerate() {
         let x = x_idx + cw * i as f32;
@@ -649,37 +653,26 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
         let y = y2 + rh * (r + 1) as f32;
         pen.line([x0, y], [x1, y], 0.12, INK);
     }
-    for (r, s) in p.sheets.iter().skip(page * per).take(per).enumerate() {
+    for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
         let yc = y2 + rh * r as f32 + rh / 2.0;
-        let i = p.sheet_index(s.id) + 1;
-        pen.text([x0 + 3.0, yc], 3.4, &i.to_string(), Align::Left, false, INK, false);
-        let dt = doc_type_name(s);
-        let dt_tr = p.tr(dt);
-        let st_tr = p.tr(&s.title);
-        let desc = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt_tr } else { format!("{dt_tr} – {st_tr}") };
-        pen.text([x_desc + 5.0, yc], 3.4, &fit(&desc, x_idx - x_desc - 5.0, 3.4), Align::Left, false, INK, false);
-        if p.revisions.is_empty() {
-            pen.text([x_idx + cw / 2.0, yc], 3.4, &s.issue, Align::Center, false, INK, false);
-        } else {
-            for (c, rev) in p.revisions.iter().take(10).enumerate() {
-                if rev.applies_to(s.id) {
-                    pen.text([x_idx + cw * c as f32 + cw / 2.0, yc], 3.0, &rev.index(), Align::Center, false, INK, false);
-                }
+        pen.text([x0 + 3.0, yc], 3.4, &row.page, Align::Left, false, INK, false);
+        pen.text([x_desc + 5.0, yc], 3.4, &fit(&row.description, x_idx - x_desc - 5.0, 3.4), Align::Left, false, INK, false);
+        for (c, m) in row.marks.iter().enumerate().take(10) {
+            if !m.is_empty() {
+                pen.text([x_idx + cw * c as f32 + cw / 2.0, yc], if releases { 3.0 } else { 3.4 }, m, Align::Center, false, INK, false);
             }
         }
     }
 }
 
 /// Bill of material: quantity line, then one row per article and location.
-fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
+fn draw_bom(p: &Project, sheet: &Sheet, qty: &str, rows: &[Vec<String>], pen: &mut dyn Pen) {
     let a = p.frame.area_lo();
     let hi = p.frame.frame_hi();
-    let qty = p.attributes.get("Quantity").cloned().unwrap_or_else(|| "1".into());
     pen.text([a[0] + 6.8, a[1] + 5.6], 3.8, &format!("Quantity:  {qty}    Nos."), Align::Left, false, INK, false);
     let top = a[1] + 12.0;
     let rh = crate::listpages::BOM_ROW_H;
     let per = crate::listpages::bom_rows_per_page(p);
-    let rows = crate::listpages::bom_sheet_rows(p);
     let page = sheet.report_page as usize;
     let template = p.settings.bom_layout == BomLayout::Template;
     let xs = if template { [a[0], a[0] + 14.0, a[0] + 28.0, a[0] + 78.0, a[0] + 218.0, a[0] + 268.0, hi[0]] } else { [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]] };
@@ -716,8 +709,7 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
 }
 
 /// Terminal list: one strip per page, one column per terminal (the reference's terminal plan).
-fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen) {
-    let pages = crate::listpages::terminal_pages(p, d);
+fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::TermPage], pen: &mut dyn Pen) {
     let Some(tp) = pages.get(sheet.report_page as usize) else { return };
     let x_left = p.frame.area_lo()[0];
     let (x_lab, x_cols) = (54.8, 88.9);
@@ -797,20 +789,19 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
 }
 
 /// Other lists: a plain table.
-fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &mut dyn Pen) {
-    let t = crate::reports::table(p, d, kind);
+fn draw_table(p: &Project, sheet: &Sheet, title: &str, header: &[String], rows: &[Vec<String>], pen: &mut dyn Pen) {
     let (lo, hi) = (p.frame.area_lo(), p.frame.frame_hi());
     let x0 = lo[0] + 5.0;
     let x1 = hi[0] - 5.0;
     let top = lo[1] + 14.0;
-    pen.text([x0, lo[1] + 7.0], 4.5, t.title, Align::Left, false, INK, false);
+    pen.text([x0, lo[1] + 7.0], 4.5, title, Align::Left, false, INK, false);
     let per = crate::reports::rows_per_page(p);
-    let pages = t.rows.len().div_ceil(per).max(1);
+    let pages = rows.len().div_ceil(per).max(1);
     let page = (sheet.report_page as usize).min(pages - 1);
     // column widths from the longest text, scaled to the table width
-    let ncol = t.header.len();
-    let mut want: Vec<f32> = t.header.iter().map(|h| h.chars().count() as f32).collect();
-    for r in &t.rows {
+    let ncol = header.len();
+    let mut want: Vec<f32> = header.iter().map(|h| h.chars().count() as f32).collect();
+    for r in rows {
         for (i, c) in r.iter().enumerate().take(ncol) {
             want[i] = want[i].max((c.chars().count() as f32).min(60.0));
         }
@@ -820,16 +811,16 @@ fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &m
     let rh = crate::reports::ROW_H;
     pen.rect([x0, top], [x1, top + rh], 0.3, INK, None);
     let mut x = x0;
-    for (i, h) in t.header.iter().enumerate() {
+    for (i, h) in header.iter().enumerate() {
         pen.text([x + 1.0, top + rh / 2.0], 2.6, h, Align::Left, false, INK, false);
         x += ws[i];
         if i + 1 < ncol {
             pen.line([x, top], [x, top + rh * (1.0 + per as f32)], 0.15, INK);
         }
     }
-    let rows = t.rows.iter().skip(page * per).take(per);
+    let page_rows = rows.iter().skip(page * per).take(per);
     let mut y = top + rh;
-    for r in rows {
+    for r in page_rows {
         let mut x = x0;
         for (i, c) in r.iter().enumerate().take(ncol) {
             pen.text([x + 1.0, y + rh / 2.0], 2.2, &fit(c, ws[i] - 1.0, 2.2), Align::Left, false, INK, false);

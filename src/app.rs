@@ -391,6 +391,8 @@ pub struct App {
     pub(crate) autosave_at: f64,
     /// a recovery copy waiting for Restore / Discard
     pub(crate) recover: Option<crate::autosave::Snapshot>,
+    /// generated lists that no longer match the project (marked, regenerated on demand)
+    pub(crate) stale_reports: Vec<ReportKind>,
     /// W2: library changes not yet written to its file
     pub(crate) lib_unsaved: bool,
     /// Web build: a file command waiting for the asynchronous save to finish.
@@ -621,6 +623,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
             lib_unsaved: false,
+            stale_reports: vec![],
             autosave_rev: None,
             autosave_at: 0.0,
             recover: None,
@@ -738,11 +741,20 @@ impl App {
             if engine::sync_signal_refs(&mut self.project, &self.derived) {
                 self.derived = engine::compute(&self.project);
             }
-            // report sheets follow the data: a page set that no longer matches is redone
-            // before anything draws or exports it (G26)
-            if crate::reports::sync_report_sheets(&mut self.project, &self.derived) {
-                self.derived = engine::compute(&self.project);
-                self.ensure_sheet();
+            // report sheets keep what they showed when generated: lists the data no longer
+            // matches are marked out of date and regenerated on demand
+            if self.project.report_data.len() < ReportKind::ALL.iter().filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k))).count() {
+                crate::reports::freeze_missing_reports(&mut self.project, &self.derived);
+            }
+            self.stale_reports = crate::reports::stale_reports(&self.project, &self.derived);
+            for k in &self.stale_reports {
+                let sheet = self.project.sheets.iter().find(|s| s.report == Some(*k)).map(|s| s.id);
+                self.derived.checks.push(engine::Check {
+                    severity: engine::Severity::Warning,
+                    text: format!("{} is out of date: Tools ▸ Regenerate Reports", k.title()),
+                    sheet,
+                    at: None,
+                });
             }
             if let Some(k) = self.hi_net {
                 if k >= self.derived.potentials.len() {
@@ -2203,6 +2215,30 @@ impl App {
         }
         self.draw_tool_preview(&mut pen, &clip, rect);
         self.draw_overlays(&mut pen, &clip, rect, mid_start);
+        drop(pen);
+        self.stale_report_mark(ui, rect);
+    }
+
+    /// A report sheet whose list no longer matches the project: a mark over the drawing
+    /// (screen only, never printed) with a button that regenerates the reports.
+    fn stale_report_mark(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(kind) = self.project.sheet(self.cur_sheet).and_then(|s| s.report) else { return };
+        if !self.stale_reports.contains(&kind) {
+            return;
+        }
+        let r = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(470.0, 30.0));
+        ui.painter().rect(r, 4.0, Color32::from_rgb(255, 236, 200), Stroke::new(1.0, Color32::from_rgb(214, 120, 0)), StrokeKind::Inside);
+        ui.painter().text(
+            r.left_center() + vec2(10.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            format!("⚠ {} is out of date", kind.title()),
+            FontId::proportional(13.0),
+            Color32::from_rgb(150, 60, 0),
+        );
+        let b = Rect::from_min_size(r.right_top() + vec2(-168.0, 4.0), vec2(160.0, 22.0));
+        if ui.put(b, egui::Button::new("Regenerate Reports")).on_hover_text("Bring every out-of-date list up to date (Tools ▸ Regenerate Reports)").clicked() {
+            self.regenerate_reports(false);
+        }
     }
 
 }
@@ -2449,6 +2485,25 @@ fn setup_style(ctx: &egui::Context) {
         s.visuals.striped = true;
         s.visuals.faint_bg_color = Color32::from_rgb(246, 246, 246);
     });
+}
+
+/// Reports regenerated on demand.
+impl App {
+    /// Tools ▸ Regenerate Reports: bring the out-of-date lists (all with `all`) up to date.
+    pub(crate) fn regenerate_reports(&mut self, all: bool) {
+        self.refresh();
+        let kinds = if all { vec![] } else { self.stale_reports.clone() };
+        if !all && kinds.is_empty() {
+            self.log("I - All reports are up to date");
+            return;
+        }
+        self.checkpoint();
+        let done = crate::reports::regenerate_reports(&mut self.project, &kinds);
+        self.ensure_sheet();
+        self.refresh();
+        let names: Vec<&str> = done.iter().map(|k| k.title()).collect();
+        self.log(format!("I - Reports regenerated: {}", names.join(", ")));
+    }
 }
 
 /// Recovery copies of unsaved work (see `autosave`).
