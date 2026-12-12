@@ -174,18 +174,25 @@ impl App {
             icons::sep(ui);
             ui.label("Wire numbers");
             let mut m = self.project.settings.numbering;
-            let label = match m {
-                WireNumbering::Number => "Number",
-                WireNumbering::SheetNumber => "Sheet.Number",
-                WireNumbering::Signal => "Signal",
-            };
-            egui::ComboBox::from_id_salt("numbering").width(110.0).selected_text(label).show_ui(ui, |ui| {
-                ui.selectable_value(&mut m, WireNumbering::Number, "Number");
-                ui.selectable_value(&mut m, WireNumbering::SheetNumber, "Sheet.Number");
-                ui.selectable_value(&mut m, WireNumbering::Signal, "Signal");
+            egui::ComboBox::from_id_salt("numbering").width(150.0).selected_text(m.label()).show_ui(ui, |ui| {
+                for v in WireNumbering::ALL {
+                    ui.selectable_value(&mut m, v, v.label());
+                }
             });
             if m != self.project.settings.numbering {
                 self.project.settings.numbering = m;
+                self.project.touch();
+            }
+            let mut wl = self.project.settings.wire_label;
+            egui::ComboBox::from_id_salt("wire_label").width(130.0).selected_text(wl.label()).show_ui(ui, |ui| {
+                for v in WireLabel::ALL {
+                    ui.selectable_value(&mut wl, v, v.label());
+                }
+            })
+            .response
+            .on_hover_text("What wires show on the drawing");
+            if wl != self.project.settings.wire_label {
+                self.project.settings.wire_label = wl;
                 self.project.touch();
             }
             let mut ti = self.project.settings.terminals_interrupt;

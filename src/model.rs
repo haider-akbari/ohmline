@@ -534,9 +534,54 @@ impl Library {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireNumbering {
+    /// 1, 2, 3 … through the project
     Number,
+    /// page.serial, restarting on every page: 3.1, 3.2 …
     SheetNumber,
+    /// page.column of the connection's start, a letter for more in one column: 3.4, 3.4a …
+    SheetColumn,
+    /// the device pin the connection starts from: -K1:13
+    DevicePin,
+    /// both ends of the connection: -K1:13/-X1:2
+    DevicePinBoth,
+    /// the signal name the connection carries
     Signal,
+}
+
+impl WireNumbering {
+    pub const ALL: [WireNumbering; 6] =
+        [WireNumbering::Number, WireNumbering::SheetNumber, WireNumbering::SheetColumn, WireNumbering::DevicePin, WireNumbering::DevicePinBoth, WireNumbering::Signal];
+    pub fn label(self) -> &'static str {
+        match self {
+            WireNumbering::Number => "Serial (1, 2, 3)",
+            WireNumbering::SheetNumber => "Page.serial (3.1)",
+            WireNumbering::SheetColumn => "Page.column (3.4)",
+            WireNumbering::DevicePin => "Device pin (-K1:13)",
+            WireNumbering::DevicePinBoth => "From/to pins (-K1:13/-X1:2)",
+            WireNumbering::Signal => "Signal name",
+        }
+    }
+}
+
+/// What a wire shows on the drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WireLabel {
+    #[default]
+    Number,
+    Signal,
+    /// wire number on one side of the wire, signal name on the other
+    Both,
+}
+
+impl WireLabel {
+    pub const ALL: [WireLabel; 3] = [WireLabel::Number, WireLabel::Signal, WireLabel::Both];
+    pub fn label(self) -> &'static str {
+        match self {
+            WireLabel::Number => "Wire number",
+            WireLabel::Signal => "Signal name",
+            WireLabel::Both => "Wire number + signal",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -551,6 +596,12 @@ pub struct Settings {
     pub terminals_interrupt: bool,
     /// Number user-named signals too (reference "All" option).
     pub number_all: bool,
+    /// What wires print on the drawing.
+    #[serde(default)]
+    pub wire_label: WireLabel,
+    /// Unnamed signals take the wire number of their first connection as their name.
+    #[serde(default)]
+    pub signal_from_wire: bool,
     pub sep_hla: String,
     pub sep_loc: String,
     pub sep_dev: String,
@@ -693,6 +744,8 @@ impl Default for Settings {
             number_start: 1,
             terminals_interrupt: true,
             number_all: false,
+            wire_label: WireLabel::Number,
+            signal_from_wire: false,
             sep_hla: "=".into(),
             sep_loc: "+".into(),
             sep_dev: "-".into(),

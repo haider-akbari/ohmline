@@ -648,11 +648,25 @@ impl App {
                     ui.strong("Connection");
                     egui::Grid::new("projp_con").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                         ui.label("Wire numbering");
-                        egui::ComboBox::from_id_salt("pnum").selected_text(format!("{:?}", p.settings.numbering)).show_ui(ui, |ui| {
-                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Number, "Number").changed();
-                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::SheetNumber, "Sheet.Number").changed();
-                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Signal, "Signal").changed();
+                        egui::ComboBox::from_id_salt("pnum").selected_text(p.settings.numbering.label()).show_ui(ui, |ui| {
+                            for v in WireNumbering::ALL {
+                                changed |= ui.selectable_value(&mut p.settings.numbering, v, v.label()).changed();
+                            }
                         });
+                        ui.end_row();
+                        ui.label("Wires show");
+                        egui::ComboBox::from_id_salt("pwlab").selected_text(p.settings.wire_label.label()).show_ui(ui, |ui| {
+                            for v in WireLabel::ALL {
+                                changed |= ui.selectable_value(&mut p.settings.wire_label, v, v.label()).changed();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Signal name = wire number");
+                        let can = p.settings.numbering != WireNumbering::Signal;
+                        changed |= ui
+                            .add_enabled(can, egui::Checkbox::new(&mut p.settings.signal_from_wire, ""))
+                            .on_hover_text("Signals without a name of their own are named after the wire number of their first connection")
+                            .changed();
                         ui.end_row();
                         ui.label("Start value");
                         changed |= ui.add(egui::DragValue::new(&mut p.settings.number_start).range(0..=99999)).changed();

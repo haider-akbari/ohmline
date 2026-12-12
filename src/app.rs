@@ -1445,11 +1445,7 @@ impl App {
     pub(crate) fn run_numbering(&mut self) {
         self.checkpoint();
         let n = engine::number_wires(&mut self.project);
-        let mode = match self.project.settings.numbering {
-            WireNumbering::Number => "Number",
-            WireNumbering::SheetNumber => "Sheet.Number",
-            WireNumbering::Signal => "Signal",
-        };
+        let mode = self.project.settings.numbering.label();
         self.log(format!("I - Wire numbering ({mode}) completed: {n} new numbers"));
     }
 

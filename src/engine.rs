@@ -283,6 +283,23 @@ pub fn compute(p: &Project) -> Derived {
         }
     }
 
+    // unnamed signals named after the wire number of their first connection
+    if p.settings.signal_from_wire && p.settings.numbering != WireNumbering::Signal {
+        let mut named = vec![false; potentials.len()];
+        let mut order: Vec<usize> = (0..wirenets.len()).collect();
+        order.sort_by_key(|&k| wirenets[k].pins.first().map(|&i| pin_sort_key(i)).unwrap_or((usize::MAX, 0, 0)));
+        for k in order {
+            let pi = wirenets[k].potential;
+            if named[pi] || potentials[pi].user {
+                continue;
+            }
+            if let Some(num) = wirenets[k].wires.iter().filter_map(|w| p.wires.get(w)).map(|w| &w.number).find(|n| !n.is_empty()) {
+                potentials[pi].signal = num.clone();
+                named[pi] = true;
+            }
+        }
+    }
+
     let pin_index = pins.iter().enumerate().map(|(i, pp)| ((pp.gate, pp.node_no), i)).collect();
     let mut d = Derived {
         rev: p.rev,
@@ -597,6 +614,12 @@ pub fn number_wires(p: &mut Project) -> usize {
     let d = compute(p);
     let sheet_order: HashMap<Id, usize> = p.sheets.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
     let mut used: BTreeSet<String> = p.wires.values().filter(|w| !w.number.is_empty()).map(|w| w.number.clone()).collect();
+    // pin-derived names are relative to the page's =HLA +location (as the designations are), so
+    // they only need to be unique within one
+    let areas: HashMap<Id, (String, String)> = p.sheets.iter().map(|s| (s.id, (s.hla.clone(), s.loc.clone()))).collect();
+    let area = |sheet: Id| areas.get(&sheet).cloned().unwrap_or_default();
+    let mut used_in_area: BTreeSet<(String, String, String)> =
+        p.wires.values().filter(|w| !w.number.is_empty()).map(|w| { let (h, l) = area(w.sheet); (h, l, w.number.clone()) }).collect();
     let mut order: Vec<usize> = (0..d.wirenets.len()).collect();
     let key = |k: usize| -> (usize, i64, i64) {
         let wnet = &d.wirenets[k];
@@ -630,20 +653,62 @@ pub fn number_wires(p: &mut Project) -> usize {
             e
         } else {
             assigned += 1;
-            if p.settings.numbering == WireNumbering::Signal || (pot.user && !p.settings.number_all) {
+            let scheme = p.settings.numbering;
+            if scheme == WireNumbering::Signal || (pot.user && !p.settings.number_all) {
                 pot.signal.clone()
             } else {
-                let sheet_name = p.sheet(first_sheet).map(|s| s.name.clone()).unwrap_or_default();
-                loop {
-                    let cand = match p.settings.numbering {
-                        WireNumbering::SheetNumber => format!("{sheet_name}.{counter}"),
-                        _ => counter.to_string(),
-                    };
-                    counter += 1;
-                    if !used.contains(&cand) {
-                        used.insert(cand.clone());
-                        break cand;
+                let sheet = p.sheet(first_sheet);
+                let sheet_name = sheet.map(|s| s.name.clone()).unwrap_or_default();
+                // a name of its own for the schemes that derive one; a serial count otherwise
+                let base = match scheme {
+                    WireNumbering::SheetColumn => {
+                        let x = wnet.pins.first().map(|&i| d.pins[i].pos[0]).or_else(|| {
+                            let w = &p.wires[&wnet.wires[0]];
+                            p.nodes.get(&w.a).map(|n| n.x)
+                        });
+                        x.map(|x| format!("{sheet_name}.{}", p.sheet_frame(first_sheet).column_of(x)))
                     }
+                    WireNumbering::DevicePin | WireNumbering::DevicePinBoth => {
+                        let (hla, loc) = sheet.map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+                        let ends: Vec<String> = wire_end_pins(p, &d, wnet)
+                            .into_iter()
+                            .map(|i| crate::listpages::relative_to(p, &crate::reports::pin_label(p, &d, i), &hla, &loc))
+                            .collect();
+                        match (scheme, ends.as_slice()) {
+                            (_, []) => None,
+                            (WireNumbering::DevicePinBoth, [a, .., b]) => Some(format!("{a}/{b}")),
+                            (_, [a, ..]) => Some(a.clone()),
+                        }
+                    }
+                    _ => None,
+                };
+                match base {
+                    Some(b) => {
+                        // the same column or pin twice: a, b, c … after it
+                        let (h, l) = area(first_sheet);
+                        let pinned = matches!(scheme, WireNumbering::DevicePin | WireNumbering::DevicePinBoth);
+                        let taken = |c: &String| if pinned { used_in_area.contains(&(h.clone(), l.clone(), c.clone())) } else { used.contains(c) };
+                        let mut cand = b.clone();
+                        let mut k = 0u32;
+                        while taken(&cand) {
+                            cand = format!("{b}{}", suffix_letters(k));
+                            k += 1;
+                        }
+                        used.insert(cand.clone());
+                        used_in_area.insert((h, l, cand.clone()));
+                        cand
+                    }
+                    None => loop {
+                        let cand = match scheme {
+                            WireNumbering::SheetNumber => format!("{sheet_name}.{counter}"),
+                            _ => counter.to_string(),
+                        };
+                        counter += 1;
+                        if !used.contains(&cand) {
+                            used.insert(cand.clone());
+                            break cand;
+                        }
+                    },
                 }
             }
         };
@@ -655,6 +720,29 @@ pub fn number_wires(p: &mut Project) -> usize {
     }
     p.touch();
     assigned
+}
+
+/// a, b, …, z, aa, ab, …
+fn suffix_letters(mut k: u32) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.push((b'a' + (k % 26) as u8) as char);
+        if k < 26 {
+            break;
+        }
+        k = k / 26 - 1;
+    }
+    out.iter().rev().collect()
+}
+
+/// The device pins a connection runs between, in drawing order (signal references left out:
+/// they are where it continues, not where it ends).
+fn wire_end_pins(p: &Project, d: &Derived, wnet: &WireNet) -> Vec<usize> {
+    wnet.pins
+        .iter()
+        .copied()
+        .filter(|&i| p.devices.get(&d.pins[i].device).and_then(|dev| p.device_comp(dev)).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false))
+        .collect()
 }
 
 pub fn clear_wire_numbers(p: &mut Project) {
@@ -1921,6 +2009,72 @@ mod tests {
         let rc = reloaded.device_comp(&reloaded.devices[&dev]).unwrap();
         assert_eq!(rc.picture.as_ref().unwrap().to_rgba().unwrap().len(), 16);
         assert_eq!(reloaded.library.symbol("VALVE_COIL").unwrap().nodes[0].dir, PinDir::Up);
+    }
+
+    #[test]
+    fn wire_numbering_schemes_name_every_connection_uniquely() {
+        let lib = crate::seed::library();
+        let base = crate::seed::starters_project(&lib);
+        for scheme in WireNumbering::ALL {
+            let mut p = base.clone();
+            p.settings.numbering = scheme;
+            clear_wire_numbers(&mut p);
+            number_wires(&mut p);
+            let d = compute(&p);
+            let mut seen = BTreeSet::new();
+            let mut seen_area = BTreeSet::new();
+            for (k, wn) in d.wirenets.iter().enumerate() {
+                let nums: BTreeSet<&str> = wn.wires.iter().map(|w| p.wires[w].number.as_str()).collect();
+                assert_eq!(nums.len(), 1, "{scheme:?}: one number per connection");
+                let n = nums.into_iter().next().unwrap();
+                assert!(!n.is_empty(), "{scheme:?}: connection {k} numbered");
+                if scheme != WireNumbering::Signal && !d.potentials[wn.potential].user {
+                    let sh = p.sheet(p.wires[&wn.wires[0]].sheet).unwrap();
+                    assert!(seen_area.insert((sh.hla.clone(), sh.loc.clone(), n.to_string())), "{scheme:?}: {n} twice in ={}", sh.hla);
+                    seen.insert(n.to_string());
+                }
+            }
+            match scheme {
+                WireNumbering::DevicePin => {
+                    assert!(seen.iter().all(|n| (n.starts_with('-') || n.starts_with('+')) && n.contains(':')), "{seen:?}");
+                    assert!(!seen.iter().any(|n| n.ends_with(":2a")), "{seen:?}");
+                }
+                WireNumbering::DevicePinBoth => assert!(seen.iter().any(|n| n.contains('/')), "{seen:?}"),
+                WireNumbering::SheetColumn => assert!(seen.iter().all(|n| n.contains('.')), "{seen:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn signal_takes_wire_number_and_wires_can_show_both() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::starters_project(&lib);
+        p.settings.signal_from_wire = true;
+        p.touch();
+        let d = compute(&p);
+        let mut checked = 0;
+        for wn in &d.wirenets {
+            let pot = &d.potentials[wn.potential];
+            if pot.user {
+                continue;
+            }
+            // the signal is the number of one of its connections
+            let nums: BTreeSet<String> =
+                d.wirenets.iter().filter(|x| x.potential == wn.potential).flat_map(|x| x.wires.iter().map(|w| p.wires[w].number.clone())).collect();
+            assert!(nums.contains(&pot.signal), "{} not in {nums:?}", pot.signal);
+            checked += 1;
+        }
+        assert!(checked > 5);
+        // a user signal (0V) prints next to its wire number
+        p.settings.signal_from_wire = false;
+        p.settings.number_all = true;
+        p.settings.wire_label = WireLabel::Both;
+        clear_wire_numbers(&mut p);
+        number_wires(&mut p);
+        let d = compute(&p);
+        let both = p.wires.values().map(|w| crate::render::wire_texts(&p, &d, w)).find(|t| t.len() == 2).expect("a wire with number and signal");
+        assert!(both[0].chars().all(|c| c.is_ascii_digit()), "{both:?}");
     }
 
     #[test]

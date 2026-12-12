@@ -874,9 +874,27 @@ fn draw_table(p: &Project, sheet: &Sheet, title: &str, header: &[String], rows: 
 /// The wire segments that carry the wire number on a sheet: one per connection (wire net) and
 /// number, on its longest segment (vertical ones preferred), at least 2 × grid long. Numbering
 /// every segment repeats the same number all over the drawing.
+/// What a wire prints, by the project's "wires show" setting: its number, its signal name, or
+/// both (number first). Generated signal names (#n) and a signal equal to the number are left out.
+pub fn wire_texts(p: &Project, d: &Derived, w: &Wire) -> Vec<String> {
+    let signal = d
+        .wirenet_of_wire
+        .get(&w.id)
+        .and_then(|&k| d.wirenets.get(k))
+        .and_then(|n| d.potentials.get(n.potential))
+        .map(|pot| pot.signal.clone())
+        .filter(|s| !s.is_empty() && !s.starts_with('#') && *s != w.number);
+    let number = Some(w.number.clone()).filter(|n| !n.is_empty());
+    match p.settings.wire_label {
+        WireLabel::Number => number.into_iter().collect(),
+        WireLabel::Signal => signal.or(number).into_iter().collect(),
+        WireLabel::Both => number.into_iter().chain(signal).collect(),
+    }
+}
+
 pub fn wire_number_segments(p: &Project, d: &Derived, sheet_id: Id) -> std::collections::HashSet<Id> {
     let mut best: std::collections::HashMap<(usize, String), (f32, Id)> = std::collections::HashMap::new();
-    for w in p.wires.values().filter(|w| w.sheet == sheet_id && !w.number.is_empty()) {
+    for w in p.wires.values().filter(|w| w.sheet == sheet_id && !wire_texts(p, d, w).is_empty()) {
         let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
         let len = (dx * dx + dy * dy).sqrt();
@@ -885,7 +903,7 @@ pub fn wire_number_segments(p: &Project, d: &Derived, sheet_id: Id) -> std::coll
         }
         let score = if dx < 0.01 { len * 1.5 } else { len };
         let net = d.wirenet_of_wire.get(&w.id).copied().unwrap_or(usize::MAX - w.id as usize);
-        let e = best.entry((net, w.number.clone())).or_insert((score, w.id));
+        let e = best.entry((net, wire_texts(p, d, w).join("\u{1}"))).or_insert((score, w.id));
         if score > e.0 || (score == e.0 && w.id < e.1) {
             *e = (score, w.id);
         }
@@ -928,13 +946,19 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
         pen.line(pa, pb, LW, WIRE);
         let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
-        if !w.number.is_empty() && labelled.contains(&w.id) {
-            // one label per connection, at the middle of its chosen segment
+        if labelled.contains(&w.id) {
+            // one label per connection, at the middle of its chosen segment: the first text left
+            // of / above the wire, a second (the signal) on the other side
             let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
-            if (pa[0] - pb[0]).abs() < 0.01 {
-                pen.text([m[0] - 1.2, m[1]], 2.0, &w.number, Align::Center, true, NUM_INK, false);
-            } else {
-                pen.text([m[0], m[1] - 1.4], 2.0, &w.number, Align::Center, false, NUM_INK, false);
+            let vert = (pa[0] - pb[0]).abs() < 0.01;
+            for (k, t) in wire_texts(p, d, w).iter().enumerate().take(2) {
+                let off = if k == 0 { -1.0 } else { 1.0 };
+                if vert {
+                    // a vertical text's glyphs sit left of its point: keep both clear of the line
+                    pen.text([m[0] + if k == 0 { -1.8 } else { 2.2 }, m[1]], 2.0, t, Align::Center, true, NUM_INK, false);
+                } else {
+                    pen.text([m[0], m[1] + off * 1.4 + if k == 0 { 0.0 } else { 0.8 }], 2.0, t, Align::Center, false, NUM_INK, false);
+                }
             }
         }
         // G5 / G23: mid-wire wire-type marker when "connect and use default wire" is enabled
