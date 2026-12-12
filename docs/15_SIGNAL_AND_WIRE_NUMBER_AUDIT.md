@@ -4,6 +4,16 @@
 **Branch:** `arena/85855458-ohmline`
 **Scope:** automatic signal-reference naming, derived potential names, physical-conductor inference, wire-number generation and editing, schematic label placement, and the connection/panel wire-list outputs.
 
+## Status
+
+| Finding | Status |
+|---|---|
+| N1 | **Fixed.** Every conductor gets a number of its own, unique in the whole project; the signal name is never used as a wire number (the "Signal name" scheme and "Number user signals too" are gone — show signals with *Wires show*). Pin-based numbers use the full designation when the short one is taken in another area. Verify reports a repeated number as an error, Wire Properties refuses one, and *Number Wires* keeps it on the first wire and renumbers the others. |
+| N2 | Open — confirmable wiring order (next). |
+| N3 | **Fixed.** New automatic signal names also avoid names in switched-off options. |
+| N4 | **Fixed.** A reference follows the wire ending at it, or drawn on the segment touching it, not the first number of the connection. |
+| N5, N6 | Open. |
+
 ## Verdict
 
 **The current implementation does not guarantee unique, manufacturer-ready wire numbers.** Some modes intentionally reuse the signal name for several physical conductors; manually entered duplicates are accepted and preserved; pin-derived modes are unique only within an area; and panel endpoints are inferred from schematic connectivity rather than always being an explicitly authored point-to-point wiring plan. The renderer places labels using a heuristic but does not check text collisions or prove every physical conductor has a visible, unambiguous label.
