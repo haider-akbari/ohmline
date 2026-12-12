@@ -20,6 +20,7 @@ impl App {
         self.panel_window(ctx);
         self.revision_windows(ctx);
         self.translations_window(ctx);
+        self.attr_defs_window(ctx);
         self.lib_export_window(ctx);
         self.strip_window(ctx);
         self.make_asm_window(ctx);
@@ -972,6 +973,93 @@ impl App {
         }
     }
 
+    /// The project's attribute catalogue: its own definitions (editable) and the built-in ones.
+    pub(crate) fn attr_defs_window(&mut self, ctx: &egui::Context) {
+        if !self.show_attr_defs {
+            return;
+        }
+        let mut open = true;
+        let mut defs = self.project.attr_defs.clone();
+        let mut drop = None;
+        let mut add = false;
+        crate::dialog::Dialog::new("Attribute Definitions").open(&mut open).default_width(760.0).resizable(true).show(ctx, |ui| {
+            ui.label("What an attribute holds, its unit, what it can be set on and the values it may take. Verify reports values that don't fit.");
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                egui::Grid::new("attrdefs").striped(true).num_columns(8).show(ui, |ui| {
+                    for h in ["Name", "Type", "Unit", "Set on", "Pick list (a, b, c)", "Min", "Max", ""] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for (i, d) in defs.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
+                        egui::ComboBox::from_id_salt(("ad_kind", i)).selected_text(d.kind.label()).show_ui(ui, |ui| {
+                            for k in AttrKind::ALL {
+                                ui.selectable_value(&mut d.kind, k, k.label());
+                            }
+                        });
+                        ui.add(egui::TextEdit::singleline(&mut d.unit).desired_width(40.0));
+                        ui.horizontal(|ui| {
+                            for o in AttrOwner::ALL {
+                                let mut on = d.owners.contains(&o);
+                                if ui.checkbox(&mut on, format!("{o:?}")).changed() {
+                                    if on {
+                                        d.owners.push(o);
+                                        d.owners.sort();
+                                    } else {
+                                        d.owners.retain(|x| *x != o);
+                                    }
+                                }
+                            }
+                        });
+                        let mut list = d.choices.join(", ");
+                        if ui.add_enabled(d.kind == AttrKind::Choice, egui::TextEdit::singleline(&mut list).desired_width(150.0)).changed() {
+                            d.choices = list.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+                        }
+                        let num = matches!(d.kind, AttrKind::Number | AttrKind::Integer);
+                        for (k, lim) in [("min", &mut d.min), ("max", &mut d.max)] {
+                            let mut t = lim.map(|x| x.to_string()).unwrap_or_default();
+                            if ui.add_enabled(num, egui::TextEdit::singleline(&mut t).hint_text(k).desired_width(50.0)).changed() {
+                                *lim = t.trim().replace(',', ".").parse().ok();
+                            }
+                        }
+                        if ui.small_button("✕").clicked() {
+                            drop = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if ui.button("Add definition").clicked() {
+                    add = true;
+                }
+                ui.add_space(6.0);
+                ui.collapsing("Built-in definitions", |ui| {
+                    egui::Grid::new("attrdefs_builtin").striped(true).num_columns(4).show(ui, |ui| {
+                        for d in builtin_attr_defs() {
+                            ui.label(&d.name);
+                            ui.label(d.kind.label());
+                            ui.label(&d.unit);
+                            ui.label(&d.description);
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(egui::RichText::new("A definition of your own with the same name replaces the built-in one.").small());
+                });
+            });
+        });
+        if let Some(i) = drop {
+            defs.remove(i);
+        }
+        if add {
+            defs.push(AttrDef { name: format!("Attribute {}", defs.len() + 1), owners: vec![AttrOwner::Device, AttrOwner::Component], ..Default::default() });
+        }
+        if defs != self.project.attr_defs {
+            self.checkpoint();
+            self.project.attr_defs = defs;
+            self.project.touch();
+        }
+        self.show_attr_defs = open;
+    }
+
     pub(crate) fn translations_window(&mut self, ctx: &egui::Context) {
         if !self.show_translations {
             return;
@@ -1311,3 +1399,46 @@ impl App {
     }
 }
 
+/// The input for an attribute's value, by its definition: a pick list, a tick box, or text with
+/// the unit after it (shown red with the reason when the value doesn't fit). True when changed.
+pub(crate) fn attr_value_ui(ui: &mut egui::Ui, def: Option<&AttrDef>, v: &mut String, width: f32) -> bool {
+    let Some(def) = def else {
+        return ui.add(egui::TextEdit::singleline(v).hint_text("<no entry>").desired_width(width)).changed();
+    };
+    let mut changed = false;
+    ui.horizontal(|ui| match def.kind {
+        AttrKind::Choice if !def.choices.is_empty() => {
+            egui::ComboBox::from_id_salt(ui.next_auto_id()).selected_text(if v.is_empty() { "<no entry>" } else { v.as_str() }).width(width).show_ui(ui, |ui| {
+                changed |= ui.selectable_value(v, String::new(), "<no entry>").changed();
+                for c in &def.choices {
+                    changed |= ui.selectable_value(v, c.clone(), c).changed();
+                }
+            });
+        }
+        AttrKind::YesNo => {
+            let mut on = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "yes" | "true" | "y");
+            if ui.checkbox(&mut on, "").changed() {
+                *v = if on { "1".into() } else { "0".into() };
+                changed = true;
+            }
+        }
+        _ => {
+            let bad = def.check(v).err();
+            let mut te = egui::TextEdit::singleline(v).hint_text("<no entry>").desired_width(width - if def.unit.is_empty() { 0.0 } else { 34.0 });
+            if bad.is_some() {
+                te = te.text_color(egui::Color32::from_rgb(200, 40, 40));
+            }
+            let r = ui.add(te);
+            changed |= r.changed();
+            if !def.unit.is_empty() {
+                ui.label(&def.unit);
+            }
+            if let Some(b) = bad {
+                r.on_hover_text(b);
+            } else if !def.description.is_empty() {
+                r.on_hover_text(&def.description);
+            }
+        }
+    });
+    changed
+}

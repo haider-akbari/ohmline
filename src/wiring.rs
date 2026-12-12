@@ -543,5 +543,8 @@ pub fn checks(p: &Project, d: &Derived) -> Vec<Check> {
     cable_checks(p, d, &mut v);
     panel_checks(p, d, &mut v);
     fit_checks(p, d, &mut v);
+    for (sheet, text) in p.attr_problems() {
+        v.push(Check { severity: Severity::Warning, text, sheet, at: None });
+    }
     v
 }

@@ -227,7 +227,7 @@ impl CompEditor {
                     if let Some(l) = drop {
                         d.descriptions.remove(&l);
                     }
-                    let key = ui.id().with("ce_new_lang");
+                    let key = ui.make_persistent_id("ce_new_lang");
                     let mut nl: String = ui.data_mut(|m| m.get_temp(key).unwrap_or_default());
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut nl).hint_text("language code, e.g. de").desired_width(150.0));

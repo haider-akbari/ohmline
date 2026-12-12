@@ -2839,6 +2839,34 @@ mod tests {
     }
 
     #[test]
+    fn attribute_definitions_check_values() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        assert!(p.attr_problems().is_empty(), "{:?}", p.attr_problems());
+        let d = p.attr_def("Rated current").unwrap();
+        assert_eq!(d.number("16 A"), Some(16.0));
+        assert_eq!(d.number("500 mA"), Some(0.5));
+        assert_eq!(p.attr_def("Power").unwrap().number("1.5 kW"), Some(1500.0));
+        assert!(d.check("16A").is_ok() && d.check("-1").is_err() && d.check("lots").is_err());
+        let mut colour = AttrDef::new("Housing", AttrKind::Choice, "", &[AttrOwner::Device], "");
+        colour.choices = vec!["grey".into(), "black".into()];
+        p.attr_defs.push(colour);
+        let id = *p.devices.keys().next().unwrap();
+        let a = &mut p.devices.get_mut(&id).unwrap().attributes;
+        a.insert("Housing".into(), "pink".into());
+        a.insert("Max wires".into(), "1.5".into());
+        p.attributes.insert("Rated current".into(), "10".into());
+        let probs: Vec<String> = p.attr_problems().into_iter().map(|x| x.1).collect();
+        assert_eq!(probs.len(), 3, "{probs:?}");
+        assert!(probs.iter().any(|x| x.contains("not one of grey, black")));
+        assert!(probs.iter().any(|x| x.contains("not a whole number")));
+        assert!(probs.iter().any(|x| x.contains("not for a Project")));
+        // the project's definition replaces the built-in one
+        p.attr_defs.push(AttrDef::new("Max wires", AttrKind::Number, "", &[], ""));
+        assert_eq!(p.attr_problems().len(), 2);
+        assert!(crate::wiring::checks(&p, &compute(&p)).iter().any(|c| c.text.contains("pink")));
+    }
+
+    #[test]
     fn macros_keep_their_id_and_insertions_are_traced() {
         let mut lib = Library::default();
         lib.save_macro(MacroDef { name: "DOL".into(), ..Default::default() });

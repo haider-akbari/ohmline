@@ -2193,6 +2193,152 @@ pub struct Device {
     pub origin: Option<MacroOrigin>,
 }
 
+/// The type of an attribute's value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttrKind {
+    #[default]
+    Text,
+    Number,
+    Integer,
+    YesNo,
+    /// one of the definition's choices
+    Choice,
+}
+
+impl AttrKind {
+    pub const ALL: [AttrKind; 5] = [AttrKind::Text, AttrKind::Number, AttrKind::Integer, AttrKind::YesNo, AttrKind::Choice];
+    pub fn label(self) -> &'static str {
+        match self {
+            AttrKind::Text => "Text",
+            AttrKind::Number => "Number",
+            AttrKind::Integer => "Whole number",
+            AttrKind::YesNo => "Yes / no",
+            AttrKind::Choice => "Pick list",
+        }
+    }
+}
+
+/// What an attribute can be set on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AttrOwner {
+    Device,
+    Component,
+    Sheet,
+    Project,
+}
+
+impl AttrOwner {
+    pub const ALL: [AttrOwner; 4] = [AttrOwner::Device, AttrOwner::Component, AttrOwner::Sheet, AttrOwner::Project];
+}
+
+/// An attribute definition (E³'s attribute catalogue): its name, the type of its value, the
+/// unit, what it can be set on, the values it may take.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AttrDef {
+    pub name: String,
+    #[serde(default)]
+    pub kind: AttrKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    /// empty: anything
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<AttrOwner>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl AttrDef {
+    pub fn new(name: &str, kind: AttrKind, unit: &str, owners: &[AttrOwner], description: &str) -> AttrDef {
+        AttrDef { name: name.into(), kind, unit: unit.into(), owners: owners.to_vec(), description: description.into(), ..Default::default() }
+    }
+    pub fn owned_by(&self, o: AttrOwner) -> bool {
+        self.owners.is_empty() || self.owners.contains(&o)
+    }
+    /// The value as a number in the unit, with or without the unit written after it, and with
+    /// a prefix (1.5 kW, 500 mA).
+    pub fn number(&self, v: &str) -> Option<f64> {
+        let t = v.trim();
+        let t = t.strip_suffix(self.unit.as_str()).filter(|_| !self.unit.is_empty()).unwrap_or(t).trim_end();
+        let (t, k) = match t.chars().last() {
+            Some('k') => (&t[..t.len() - 1], 1e3),
+            Some('M') => (&t[..t.len() - 1], 1e6),
+            Some('m') => (&t[..t.len() - 1], 1e-3),
+            Some('µ') => (&t[..t.len() - 'µ'.len_utf8()], 1e-6),
+            Some('u') => (&t[..t.len() - 1], 1e-6),
+            _ => (t, 1.0),
+        };
+        t.trim().replace(',', ".").parse::<f64>().ok().map(|x| x * k)
+    }
+    /// Why a value doesn't fit the definition (an empty value always fits).
+    pub fn check(&self, v: &str) -> Result<(), String> {
+        let t = v.trim();
+        if t.is_empty() {
+            return Ok(());
+        }
+        match self.kind {
+            AttrKind::Text => Ok(()),
+            AttrKind::YesNo => match t.to_ascii_lowercase().as_str() {
+                "1" | "0" | "yes" | "no" | "true" | "false" | "y" | "n" => Ok(()),
+                _ => Err(format!("\"{t}\" is not yes or no")),
+            },
+            AttrKind::Choice => {
+                if self.choices.is_empty() || self.choices.iter().any(|c| c == t) {
+                    Ok(())
+                } else {
+                    Err(format!("\"{t}\" is not one of {}", self.choices.join(", ")))
+                }
+            }
+            AttrKind::Number | AttrKind::Integer => {
+                let Some(x) = self.number(t) else { return Err(format!("\"{t}\" is not a number")) };
+                if self.kind == AttrKind::Integer && x.fract() != 0.0 {
+                    return Err(format!("{t} is not a whole number"));
+                }
+                if let Some(m) = self.min.filter(|m| x < *m) {
+                    return Err(format!("{t} is below {m}{}", self.unit));
+                }
+                if let Some(m) = self.max.filter(|m| x > *m) {
+                    return Err(format!("{t} is above {m}{}", self.unit));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The attribute definitions Ohmline knows without being told: the wire-fit limits and the
+/// electrical ratings its checks read.
+pub fn builtin_attr_defs() -> Vec<AttrDef> {
+    use AttrKind::*;
+    use AttrOwner::*;
+    let dc = [Device, Component];
+    let mut v = vec![
+        AttrDef::new("Min cross-section", Number, "mm²", &dc, "Thinnest wire a connection point clamps"),
+        AttrDef::new("Max cross-section", Number, "mm²", &dc, "Thickest wire a connection point takes"),
+        AttrDef::new("Max wires", Integer, "", &dc, "Wires one connection point takes"),
+        AttrDef::new("Max total cross-section", Number, "mm²", &dc, "All wires of one connection point together"),
+        AttrDef::new("Rated current", Number, "A", &dc, "Nominal current"),
+        AttrDef::new("Max current", Number, "A", &dc, "Highest current allowed"),
+        AttrDef::new("Rated voltage", Number, "V", &dc, "Nominal voltage"),
+        AttrDef::new("Max voltage", Number, "V", &dc, "Highest voltage allowed"),
+        AttrDef::new("Power", Number, "W", &dc, "Power drawn or dissipated"),
+        AttrDef::new("Resistance", Number, "Ω", &dc, "Resistance"),
+        AttrDef::new("Max temperature", Number, "°C", &dc, "Highest operating temperature"),
+        AttrDef::new("Don't purge", YesNo, "", &[Device], "Purge leaves the device alone when it is unused"),
+    ];
+    for d in &mut v {
+        if d.kind == Number || d.kind == Integer {
+            d.min = Some(0.0);
+        }
+    }
+    v
+}
+
 /// Where a device came from: a macro (by its GUID, as it was at that revision) and the one
 /// insertion it was part of, so every reuse of a circuit can be found and compared.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -2567,6 +2713,10 @@ pub struct Project {
     /// Project attributes (Company, Customer...), usable in the title block as {attr:Name}.
     #[serde(default)]
     pub attributes: BTreeMap<String, String>,
+    /// The project's own attribute definitions (type, unit, owners, pick list); they add to
+    /// and override the built-in ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attr_defs: Vec<AttrDef>,
     /// U14: logos for the frame ({logo:Company}, {logo:Client}), set in Project Settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logos: BTreeMap<String, EmbeddedImage>,
@@ -2632,6 +2782,7 @@ impl Project {
             fields: BTreeMap::new(),
             frame: FrameDef::default(),
             attributes: default_project_attributes(),
+            attr_defs: vec![],
             logos: BTreeMap::new(),
             revisions: vec![],
             change_marks: vec![],
@@ -2659,6 +2810,41 @@ impl Project {
         let mut l: BTreeSet<String> = self.translations.values().flat_map(|m| m.keys().cloned()).collect();
         l.extend(self.library.components.iter().flat_map(|c| c.descriptions.keys().cloned()));
         l
+    }
+
+    /// The attribute definition of a name: the project's own, else the built-in one.
+    pub fn attr_def(&self, name: &str) -> Option<AttrDef> {
+        self.attr_defs.iter().find(|d| d.name == name).cloned().or_else(|| builtin_attr_defs().into_iter().find(|d| d.name == name))
+    }
+    /// All definitions that apply (the project's replace built-ins of the same name).
+    pub fn all_attr_defs(&self) -> Vec<AttrDef> {
+        let mut v = self.attr_defs.clone();
+        v.extend(builtin_attr_defs().into_iter().filter(|b| !self.attr_defs.iter().any(|d| d.name == b.name)));
+        v
+    }
+    /// Attribute values that don't fit their definition, or sit on something they aren't for.
+    pub fn attr_problems(&self) -> Vec<(Option<Id>, String)> {
+        let defs: HashMap<String, AttrDef> = self.all_attr_defs().into_iter().map(|d| (d.name.clone(), d)).collect();
+        let mut out = vec![];
+        let mut look = |owner: AttrOwner, what: &str, sheet: Option<Id>, attrs: &BTreeMap<String, String>| {
+            for (k, v) in attrs {
+                let Some(d) = defs.get(k) else { continue };
+                if !d.owned_by(owner) {
+                    out.push((sheet, format!("{what}: attribute {k} is not for a {owner:?}")));
+                } else if let Err(e) = d.check(v) {
+                    out.push((sheet, format!("{what}: {k} {e}")));
+                }
+            }
+        };
+        look(AttrOwner::Project, "Project", None, &self.attributes);
+        for c in &self.library.components {
+            look(AttrOwner::Component, &format!("Component {}", c.name), None, &c.attributes);
+        }
+        for d in self.devices.values() {
+            let sheet = self.gates.values().find(|g| g.device == d.id).and_then(|g| g.sheet);
+            look(AttrOwner::Device, &self.designation(d), sheet, &d.attributes);
+        }
+        out
     }
 
     /// Every insertion of a macro in the project: instance GUID → (revision, devices).

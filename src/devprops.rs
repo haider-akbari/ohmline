@@ -92,6 +92,7 @@ impl App {
                     .collect();
                 let mut change_to: Option<(String, u32)> = None;
                 let mut open_editor = false;
+                let attr_defs = self.project.all_attr_defs();
                 let d = self.project.devices.get_mut(&id).unwrap();
                 egui::Grid::new("devp_main").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                     let label = match comp.kind {
@@ -232,7 +233,8 @@ impl App {
                         });
                         let default = comp.attributes.get(&k).cloned().unwrap_or_default();
                         let mut v = d.attributes.get(&k).cloned().unwrap_or_else(|| default.clone());
-                        if ui.add(egui::TextEdit::singleline(&mut v).hint_text("<no entry>").desired_width(240.0)).changed() {
+                        // a defined attribute: its own kind of input, its unit, its rule
+                        if crate::dialogs::attr_value_ui(ui, attr_defs.iter().find(|a| a.name == k), &mut v, 240.0) {
                             if v == default {
                                 d.attributes.remove(&k);
                             } else {
@@ -246,6 +248,15 @@ impl App {
                 let key_id = ui.make_persistent_id(("devp_newattr", id));
                 let mut new_attr: (String, String) = ui.data_mut(|m| m.get_temp(key_id).unwrap_or_default());
                 ui.horizontal(|ui| {
+                    // the defined device attributes to pick from
+                    egui::ComboBox::from_id_salt(("devp_defattr", id)).selected_text("Defined…").width(90.0).show_ui(ui, |ui| {
+                        for a in attr_defs.iter().filter(|a| a.owned_by(AttrOwner::Device) && !d.attributes.contains_key(&a.name)) {
+                            let label = if a.unit.is_empty() { a.name.clone() } else { format!("{} [{}]", a.name, a.unit) };
+                            if ui.selectable_label(false, label).on_hover_text(&a.description).clicked() {
+                                new_attr.0 = a.name.clone();
+                            }
+                        }
+                    });
                     ui.add(egui::TextEdit::singleline(&mut new_attr.0).hint_text("new attribute").desired_width(140.0));
                     ui.add(egui::TextEdit::singleline(&mut new_attr.1).hint_text("value").desired_width(160.0));
                     if ui.button("Add").clicked() && !new_attr.0.trim().is_empty() {

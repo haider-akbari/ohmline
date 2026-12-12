@@ -378,6 +378,7 @@ pub struct App {
     pub(crate) term_plan_dialog: Option<TermPlanDialog>,
     /// Translations dictionary editor window (G45) + draft `(lang, key, val)` inputs.
     pub(crate) show_translations: bool,
+    pub(crate) show_attr_defs: bool,
     /// "Save Components to Library" window: its rows (picked or not), this sheet only, frames too.
     pub(crate) lib_export: Option<crate::dialogs::LibExportDialog>,
     /// Strip Properties: the strip being edited (its id names the original).
@@ -625,6 +626,7 @@ impl App {
             pending_pin_warn: None,
             term_plan_dialog: None,
             show_translations: false,
+            show_attr_defs: false,
             lib_export: None,
             strip_edit: None,
             make_asm: None,
