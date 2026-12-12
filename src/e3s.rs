@@ -1183,6 +1183,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         ft.style.color = color(db.byte(t, 46));
         // narrowed or widened letters (byte 44), when they differ from the project's 94 %
         ft.style.width_pct = match db.byte(t, 44) { 2 => 65, 3 => 127, _ => 0 };
+        // the text's font by name (@76)
+        ft.style.font = TextFont::from_name(&db.s(t, 76));
         let lines = ft.text.lines().count().max(1) as f64;
         if rot.abs() > 1.0 {
             let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, ha, va, rot, &ft.text);

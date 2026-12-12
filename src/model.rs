@@ -2455,6 +2455,20 @@ pub enum TextFont {
 
 impl TextFont {
     pub const ALL: [TextFont; 4] = [TextFont::Sans, TextFont::Serif, TextFont::Calibri, TextFont::Mono];
+    /// The drawing font for a font name from another program: the family it looks like
+    /// (fixed-width, serif, Calibri), Arial for every other sans and unknown name.
+    pub fn from_name(name: &str) -> TextFont {
+        let n = name.to_ascii_lowercase();
+        if ["courier", "mono", "consol", "lucida console", "fixed"].iter().any(|k| n.contains(k)) {
+            TextFont::Mono
+        } else if n.contains("calibri") || n.contains("carlito") {
+            TextFont::Calibri
+        } else if ["times", "serif", "roman", "georgia", "garamond", "cambria", "book"].iter().any(|k| n.contains(k)) && !n.contains("sans") {
+            TextFont::Serif
+        } else {
+            TextFont::Sans
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             TextFont::Sans => "Arial",

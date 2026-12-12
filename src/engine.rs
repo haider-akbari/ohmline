@@ -2838,6 +2838,13 @@ mod tests {
     }
 
     #[test]
+    fn font_names_pick_the_drawing_font() {
+        for (n, f) in [("Courier New", TextFont::Mono), ("Arial Unicode MS", TextFont::Sans), ("AkzidenzGroteskBQ-MedExt", TextFont::Sans), ("Times New Roman", TextFont::Serif), ("Calibri", TextFont::Calibri), ("DejaVu Sans Mono", TextFont::Mono), ("Microsoft Sans Serif", TextFont::Sans), ("", TextFont::Sans)] {
+            assert_eq!(TextFont::from_name(n), f, "{n}");
+        }
+    }
+
+    #[test]
     fn placements_hide_texts_and_scale() {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let gid = p.gates.values().find(|g| g.sheet.is_some() && !crate::render::gate_texts(&p, &compute(&p), g).is_empty()).unwrap().id;
