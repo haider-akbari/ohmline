@@ -1864,6 +1864,13 @@ pub struct WireNo {
     pub number: String,
 }
 
+/// A wiring order the designer confirmed for one connection: its device pins in the order the
+/// wires run from pin to pin. It holds while the connection joins exactly these pins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireOrder {
+    pub pins: Vec<WireEnd>,
+}
+
 impl WireNo {
     pub fn key(a: WireEnd, b: WireEnd) -> [WireEnd; 2] {
         if a <= b { [a, b] } else { [b, a] }
@@ -2011,6 +2018,9 @@ pub struct Project {
     /// Wire numbers, one per conductor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wire_numbers: Vec<WireNo>,
+    /// Confirmed wiring orders (the others are proposed from the drawing).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wire_orders: Vec<WireOrder>,
     /// Mounting plates with rails, ducts and device placements, one per location (G42).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plates: Vec<Plate>,
@@ -2050,6 +2060,7 @@ impl Project {
             options: vec![],
             cables: BTreeMap::new(),
             wire_numbers: vec![],
+            wire_orders: vec![],
             plates: vec![],
             next_id: 1,
             rev: 1,

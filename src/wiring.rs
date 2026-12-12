@@ -410,6 +410,7 @@ pub fn route(plate: &Plate, a: [f32; 2], b: [f32; 2], power: bool) -> Option<(Ve
 /// One wire of the panel wire list.
 #[derive(Clone, Debug)]
 pub struct PanelWire {
+    pub number: String,
     pub from: String,
     pub to: String,
     pub color: String,
@@ -432,8 +433,7 @@ pub fn panel_wires(p: &Project, d: &Derived, k: usize) -> (Vec<PanelWire>, BTree
             continue;
         }
         {
-            let w = c.wires.iter().filter_map(|w| p.wires.get(w)).next();
-            let (color, section) = w.map(|w| (w.color.clone(), w.section.clone())).unwrap_or_default();
+            let (color, section, _) = crate::engine::conductor_material(p, c);
             let s = section_mm2(&section);
             let (pa, pb) = (centre[&d.pins[a].device], centre[&d.pins[b].device]);
             let (fa, fb) = (pin_label(p, d, a), pin_label(p, d, b));
@@ -445,7 +445,7 @@ pub fn panel_wires(p: &Project, d: &Derived, k: usize) -> (Vec<PanelWire>, BTree
                         }
                     }
                     let cut = ((len + 2.0 * plate.end_allowance) / 10.0).ceil() * 10.0;
-                    out.push(PanelWire { from: fa, to: fb, color, section, route: r, length: cut });
+                    out.push(PanelWire { number: c.number.clone(), from: fa, to: fb, color, section, route: r, length: cut });
                 }
                 None => failed.push(format!("{fa} – {fb}")),
             }

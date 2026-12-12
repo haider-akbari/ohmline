@@ -2207,15 +2207,7 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     let mut p = d.p;
     p.settings = Settings::default();
     engine::number_wires(&mut p);
-    for w in p.wires.values_mut() {
-        if w.sheet == s1 {
-            w.section = "1.5".into();
-            w.color = "BK".into();
-        } else {
-            w.section = "0.75".into();
-            w.color = "BU".into();
-        }
-    }
+    wire_materials(&mut p, &[s1]);
     // fields: the motor sits in the field (+FIELD), the stop lamp on the operator desk (+DESK)
     for (sheet, lo, hi, loc, text) in [(s1, [92.0, 152.0], [152.0, 196.0], "FIELD", "Conveyor"), (s2, [180.0, 156.0], [236.0, 196.0], "DESK", "Operator desk")] {
         let id = p.alloc();
@@ -2241,6 +2233,25 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
 /// higher-level assignment (=DOL direct-on-line, =RDOL reversing direct-on-line, =SD star-delta),
 /// a power and a control sheet each, then contents, parts list and terminal plan. All data is
 /// fictional.
+/// Power wiring black 1.5 mm², control wiring blue 0.75 mm². A wire belongs to the control
+/// circuit when either end is on a control page (the supply lead from the power page's
+/// power supply to the first control contact is one blue wire), so no wire changes material.
+fn wire_materials(p: &mut Project, power: &[Id]) {
+    let d = engine::compute(p);
+    let mut control: std::collections::HashSet<Id> = std::collections::HashSet::new();
+    for c in &d.conductors {
+        if c.ends.iter().flatten().any(|&i| !power.contains(&d.pins[i].sheet)) {
+            control.extend(c.wires.iter().copied());
+        }
+    }
+    for w in p.wires.values_mut() {
+        let ctl = control.contains(&w.id) || !power.contains(&w.sheet);
+        w.section = if ctl { "0.75" } else { "1.5" }.into();
+        w.color = if ctl { "BU" } else { "BK" }.into();
+    }
+    p.touch();
+}
+
 pub fn starters_project(lib: &Library) -> Project {
     let mut p = Project::new("Motor Starters");
     p.order_no = "2026-0512".into();
@@ -2304,15 +2315,7 @@ pub fn starters_project(lib: &Library) -> Project {
     p.settings.wire_label = WireLabel::Both;
     engine::number_wires(&mut p);
     let power: Vec<Id> = sheets.iter().map(|s| s.0).collect();
-    for w in p.wires.values_mut() {
-        if power.contains(&w.sheet) {
-            w.section = "1.5".into();
-            w.color = "BK".into();
-        } else {
-            w.section = "0.75".into();
-            w.color = "BU".into();
-        }
-    }
+    wire_materials(&mut p, &power);
     p.touch();
     for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
         let d = engine::compute(&p);

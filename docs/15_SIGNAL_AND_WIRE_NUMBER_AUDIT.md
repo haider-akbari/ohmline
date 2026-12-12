@@ -9,10 +9,11 @@
 | Finding | Status |
 |---|---|
 | N1 | **Fixed.** Every conductor gets a number of its own, unique in the whole project; the signal name is never used as a wire number (the "Signal name" scheme and "Number user signals too" are gone — show signals with *Wires show*). Pin-based numbers use the full designation when the short one is taken in another area. Verify reports a repeated number as an error, Wire Properties refuses one, and *Number Wires* keeps it on the first wire and renumbers the others. |
-| N2 | Open — confirmable wiring order (next). |
+| N2 | **Fixed.** Each connection's wiring order is *proposed* from the drawing until the designer confirms or changes it in Wire Properties (▲/▼, Confirm order, Use proposed order). Verify lists how many connections of three or more pins are still proposed; the panel builder list has an *Order* column (confirmed / proposed). |
 | N3 | **Fixed.** New automatic signal names also avoid names in switched-off options. |
 | N4 | **Fixed.** A reference follows the wire ending at it, or drawn on the segment touching it, not the first number of the connection. |
-| N5, N6 | Open. |
+| N5 | **Fixed.** Each conductor's label is tried at several points of each of its segments and placed where it clears symbols, their texts, free texts, other wires and other labels; a test checks the samples have no overlaps. With unique numbers, only a repeated *signal name* is drawn once per connection. |
+| N6 | **Fixed.** Colour and cross-section are taken over the whole conductor; where they differ the lists show "mixed: BK / BU" and Verify warns. The panel layout's wire table shows the wire number. The samples' supply leads are now one control wire end to end. |
 
 ## Verdict
 
