@@ -1257,24 +1257,41 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
     // the first one placed when the device has no master); they move like other texts
     let first_placed = p.device_gates(dev.id).into_iter().filter(|x| x.sheet.is_some()).min_by_key(|x| (!comp.is_master(x.gate_no), x.id)).map(|x| x.id);
     if !dev.shown_attrs.is_empty() && first_placed == Some(g.id) {
-        let tag = sym.texts.iter().find(|t| t.ttype == TextType::DeviceTag);
-        let (base, h, align) = match tag {
-            Some(t) => (xform([t.x, t.y], g.rot, at), t.h * 0.85, t.align),
-            None => ([g.x, g.y + 4.0], 2.0, Align::Left),
+        let tag = sym.texts.iter().enumerate().find(|(_, t)| t.ttype == TextType::DeviceTag);
+        // laid out from where the texts sit before the user moved them; a moved designation
+        // then carries the attributes along
+        let (base, shift, h, align) = match tag {
+            Some((i, t)) => {
+                let m = g.text_moves.get(&(i as u32)).copied().unwrap_or([0.0, 0.0]);
+                (xform([t.x, t.y], g.rot, at), m, t.h * 0.85, out.iter().find(|x| x.slot == i as u32).map(|x| x.align).unwrap_or(t.align))
+            }
+            None => ([g.x, g.y + 4.0], [0.0, 0.0], 2.0, Align::Left),
         };
-        let mut row = 1.0;
-        for (i, k) in dev.shown_attrs.iter().enumerate() {
+        // start under the lowest text in the designation's column (function, reference,
+        // part number), so nothing is written over them
+        let mut y = base[1];
+        let mut prev_h = h;
+        for t in out.iter().filter(|t| t.ttype != TextType::PinName && t.ttype != TextType::SignalName) {
+            let m = g.text_moves.get(&t.slot).copied().unwrap_or([0.0, 0.0]);
+            let (x0, y0) = (t.pos[0] - m[0], t.pos[1] - m[1]);
+            if (x0 - base[0]).abs() < 1.0 && y0 >= y {
+                y = y0;
+                prev_h = t.h;
+            }
+        }
+        for k in &dev.shown_attrs {
             let v = dev.attributes.get(k).cloned().or_else(|| comp.attributes.get(k).cloned()).unwrap_or_default();
             if v.is_empty() {
                 continue;
             }
-            let slot = ATTR_SLOT + i as u32;
-            let mut pos = [base[0], base[1] + row * h * 1.5];
+            y += (prev_h + h) * 0.7;
+            prev_h = h;
+            let slot = attr_slot(k);
+            let mut pos = [base[0] + shift[0], y + shift[1]];
             if let Some(m) = g.text_moves.get(&slot) {
                 pos = [pos[0] + m[0], pos[1] + m[1]];
             }
             out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align });
-            row += 1.0;
         }
     }
     out
@@ -1282,6 +1299,16 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
 
 /// Text slots from here on are a device's shown attributes (U4), not symbol texts.
 pub const ATTR_SLOT: u32 = 1000;
+
+/// The text slot of a shown attribute: fixed by its name, so a move the user gave it stays
+/// with it when other attributes are shown or hidden.
+pub fn attr_slot(name: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in name.bytes() {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    ATTR_SLOT + h % 1_000_000_000
+}
 
 fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
     let Some((_, _, sym)) = p.gate_def(g) else { return };

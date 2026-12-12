@@ -2926,3 +2926,46 @@ mod tests {
         assert!(!d.checks.iter().any(|c| c.text.contains("is not connected") && c.text.contains("-S")), "no unconnected-pin warnings for a bare symbol");
     }
 }
+#[cfg(test)]
+mod shown_attr_tests {
+    /// Shown attributes stack under the designation column without covering each other or
+    /// the function text, follow a moved designation, and keep their own moves by name.
+    #[test]
+    fn shown_attributes_do_not_overlap_and_keep_their_moves() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let id = p.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let dev = p.devices.get_mut(&id).unwrap();
+        dev.function = "Main contactor".into();
+        for (k, v) in [("Rating", "16 A"), ("Supplier", "ACME"), ("Note", "spare")] {
+            dev.attributes.insert(k.into(), v.into());
+            dev.shown_attrs.insert(k.into());
+        }
+        let gid = p.gates.values().find(|g| g.device == id && g.gate_no == 1).unwrap().id;
+        let texts = |p: &crate::model::Project| crate::render::gate_texts(p, &super::compute(p), &p.gates[&gid]);
+        let t = texts(&p);
+        let boxes: Vec<_> = t.iter().filter(|x| x.ttype != crate::model::TextType::PinName).map(|x| (x.text.clone(), x.bbox())).collect();
+        for (i, (a, (alo, ahi))) in boxes.iter().enumerate() {
+            for (b, (blo, bhi)) in &boxes[i + 1..] {
+                let apart = ahi[0] <= blo[0] || bhi[0] <= alo[0] || ahi[1] <= blo[1] || bhi[1] <= alo[1];
+                assert!(apart, "{a} overlaps {b}");
+            }
+        }
+        // moving the designation carries the attributes along
+        let tag = t.iter().find(|x| x.ttype == crate::model::TextType::DeviceTag).unwrap().slot;
+        let before = t.iter().find(|x| x.text == "ACME").unwrap().pos;
+        p.gates.get_mut(&gid).unwrap().text_moves.insert(tag, [-5.0, 3.0]);
+        let after = texts(&p).into_iter().find(|x| x.text == "ACME").unwrap().pos;
+        assert!((after[0] - before[0] + 5.0).abs() < 0.01 && (after[1] - before[1] - 3.0).abs() < 0.01);
+        // a moved attribute keeps its move when another attribute is shown before it
+        let slot = crate::render::attr_slot("Supplier");
+        p.gates.get_mut(&gid).unwrap().text_moves.insert(slot, [10.0, 0.0]);
+        let x1 = texts(&p).into_iter().find(|x| x.text == "ACME").unwrap().pos[0];
+        let dev = p.devices.get_mut(&id).unwrap();
+        dev.attributes.insert("Colour".into(), "grey".into());
+        dev.shown_attrs.insert("Colour".into());
+        let t2 = texts(&p);
+        assert_eq!(t2.iter().find(|x| x.text == "ACME").unwrap().pos[0], x1);
+        assert!(t2.iter().find(|x| x.text == "grey").unwrap().pos[0] != x1);
+    }
+}
