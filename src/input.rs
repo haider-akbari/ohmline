@@ -1848,7 +1848,7 @@ impl App {
             if let Some(gi) = self.project.gates.get(gid) {
                 if gi.sheet == Some(self.cur_sheet) {
                     if let Some((_, _, sym)) = self.project.gate_def(gi) {
-                        render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], pen, SEL);
+                        render::draw_symbol_graphics(&sym, gi.rot, [gi.x, gi.y], pen, SEL);
                     }
                     if let Some((lo, hi)) = self.gate_bbox(gi) {
                         let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));
@@ -1961,13 +1961,13 @@ impl App {
                     .and_then(|gd| self.lib.symbol(&gd.symbol))
                     .or_else(|| self.project.library.component(name, *version).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
-                    render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
+                    render::draw_symbol_graphics(&sym, *rot, at, pen, BLUE);
                 }
             }
             Tool::PlaceGate { gate, rot } => {
                 if let Some(gi) = self.project.gates.get(gate) {
                     if let Some((_, _, sym)) = self.project.gate_def(gi) {
-                        render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
+                        render::draw_symbol_graphics(&sym, *rot, at, pen, BLUE);
                     }
                 }
             }
@@ -1983,14 +1983,14 @@ impl App {
                         .and_then(|c| c.gate(it.gate_no))
                         .and_then(|gd| self.project.library.symbol(&gd.symbol));
                     if let Some(sym) = sym {
-                        render::draw_symbol_graphics(sym, it.rot, [at[0] + it.dx, at[1] + it.dy], pen, BLUE);
+                        render::draw_symbol_graphics(&sym, it.rot, [at[0] + it.dx, at[1] + it.dy], pen, BLUE);
                     }
                 }
             }
             Tool::PlaceTerminal { strip, hla, loc, comp, version, rot } => {
                 let sym = self.project.library.component(comp, *version).or_else(|| self.lib.component(comp, *version)).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol).or_else(|| self.lib.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
-                    render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
+                    render::draw_symbol_graphics(&sym, *rot, at, pen, BLUE);
                 }
                 let no = self.project.next_terminal_no_at(strip, hla, loc);
                 let s = self.project.settings.clone();

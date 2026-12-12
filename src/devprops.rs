@@ -48,7 +48,7 @@ impl App {
         for g in &comp.gates {
             if !have.contains(&g.no) {
                 let gid = self.project.alloc();
-                self.project.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
+                self.project.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 });
             }
         }
         // drop unplaced symbol slots the new component does not have
@@ -286,11 +286,14 @@ impl App {
             }
             1 => {
                 ui.label("Symbols of this device, their role and where they are placed (reference format /sheet.RowColumn).");
-                egui::Grid::new("devp_gates").striped(true).num_columns(4).show(ui, |ui| {
+                let mut gate_edit: Vec<(Id, Option<f32>, bool)> = Vec::new();
+                egui::Grid::new("devp_gates").striped(true).num_columns(6).show(ui, |ui| {
                     ui.strong("Symbol");
                     ui.strong("Pins");
                     ui.strong("Role");
                     ui.strong("Placement");
+                    ui.strong("Scale");
+                    ui.strong("Texts");
                     ui.end_row();
                     for g in self.project.device_gates(id) {
                         let Some(gd) = comp.gate(g.gate_no) else { continue };
@@ -304,9 +307,37 @@ impl App {
                             "-"
                         });
                         ui.label(if g.sheet.is_some() { engine::gate_ref(&self.project, g, None) } else { "not placed".into() });
+                        // drawn bigger or smaller than the symbol (legends, overviews)
+                        let mut sc = g.scale;
+                        let r = ui.add(egui::DragValue::new(&mut sc).range(0.1..=10.0).speed(0.05).max_decimals(2)).on_hover_text("Drawn this many times the symbol's size");
+                        let new_scale = (r.changed() && sc > 0.0).then_some(sc);
+                        let mut show = false;
+                        if g.hidden.is_empty() {
+                            ui.label("-");
+                        } else if ui.button(format!("Show {} hidden", g.hidden.len())).on_hover_text("Bring back the texts deleted from this symbol").clicked() {
+                            show = true;
+                        }
+                        if new_scale.is_some() || show {
+                            gate_edit.push((g.id, new_scale, show));
+                        }
                         ui.end_row();
                     }
                 });
+                if !gate_edit.is_empty() {
+                    self.checkpoint();
+                    for (gid, sc, show) in gate_edit {
+                        if let Some(gi) = self.project.gates.get_mut(&gid) {
+                            if let Some(sc) = sc {
+                                gi.scale = sc;
+                            }
+                            if show {
+                                gi.hidden.clear();
+                            }
+                        }
+                    }
+                    self.project.touch();
+                    changed = true;
+                }
                 // the cross-references as the named attributes the original shows (G16); they are
                 // worked out from the placements, so they are read-only here
                 ui.add_space(8.0);

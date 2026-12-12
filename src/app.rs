@@ -1480,7 +1480,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -1822,8 +1822,12 @@ impl App {
             Sel::Text(tid) => {
                 self.project.texts.remove(&tid);
             }
-            Sel::Label(..) => {
-                self.log("I - A designation belongs to its device: select the symbol to delete it");
+            // a symbol text: left out of this placement (Device Properties shows it again)
+            Sel::Label(g, slot) => {
+                if let Some(gi) = self.project.gates.get_mut(&g) {
+                    gi.hidden.insert(slot);
+                    self.log("I - Text hidden on this symbol (Device Properties ▸ Show hidden texts brings it back)");
+                }
             }
             Sel::Field(fid) => {
                 self.project.fields.remove(&fid);
@@ -2237,7 +2241,7 @@ impl App {
                 if let Some(gi) = self.project.gates.get(&g).cloned() {
                     if gi.sheet == Some(self.cur_sheet) {
                         if let Some((_, _, sym)) = self.project.gate_def(&gi) {
-                            render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], &mut pen, SEL);
+                            render::draw_symbol_graphics(&sym, gi.rot, [gi.x, gi.y], &mut pen, SEL);
                         }
                         if let Some((lo, hi)) = self.gate_bbox(&gi) {
                             let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));

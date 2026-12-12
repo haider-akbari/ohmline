@@ -1191,7 +1191,7 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     for g in &new_comp.gates {
         if !have.contains(&g.no) {
             let gid = p_sim.alloc();
-            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 });
         }
     }
     if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
@@ -2835,6 +2835,27 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "off the 4 mm grid: {off:?}");
+    }
+
+    #[test]
+    fn placements_hide_texts_and_scale() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let gid = p.gates.values().find(|g| g.sheet.is_some() && !crate::render::gate_texts(&p, &compute(&p), g).is_empty()).unwrap().id;
+        let d = compute(&p);
+        let before = crate::render::gate_texts(&p, &d, &p.gates[&gid]);
+        let slot = before[0].slot;
+        p.gates.get_mut(&gid).unwrap().hidden.insert(slot);
+        let d = compute(&p);
+        let after = crate::render::gate_texts(&p, &d, &p.gates[&gid]);
+        assert!(after.iter().all(|t| t.slot != slot));
+        // twice the size: the box doubles about the placement point
+        let (lo, hi) = p.gate_box(&p.gates[&gid]).unwrap();
+        p.gates.get_mut(&gid).unwrap().scale = 2.0;
+        let (lo2, hi2) = p.gate_box(&p.gates[&gid]).unwrap();
+        assert!(((hi2[0] - lo2[0]) - 2.0 * (hi[0] - lo[0])).abs() < 1e-3);
+        // and the setting survives saving
+        let back: GateInst = serde_json::from_str(&serde_json::to_string(&p.gates[&gid]).unwrap()).unwrap();
+        assert_eq!((back.scale, back.hidden.len()), (2.0, 1));
     }
 
     #[test]

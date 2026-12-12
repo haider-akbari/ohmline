@@ -143,6 +143,39 @@ pub struct SymbolDef {
 }
 
 impl SymbolDef {
+    /// The symbol drawn `k` times its size about its origin (graphics, pins and texts).
+    pub fn scaled(&self, k: f32) -> SymbolDef {
+        let sp = |p: [f32; 2]| [p[0] * k, p[1] * k];
+        let mut s = self.clone();
+        for g in &mut s.graphics {
+            match g {
+                Graphic::Line { a, b } | Graphic::Dashed { a, b } | Graphic::Rect { a, b, .. } => {
+                    *a = sp(*a);
+                    *b = sp(*b);
+                }
+                Graphic::Circle { c, r, .. } => {
+                    *c = sp(*c);
+                    *r *= k;
+                }
+                Graphic::Poly { pts, .. } | Graphic::Path { pts, .. } => pts.iter_mut().for_each(|p| *p = sp(*p)),
+                Graphic::Label { p, h, .. } => {
+                    *p = sp(*p);
+                    *h *= k;
+                }
+            }
+        }
+        for n in &mut s.nodes {
+            n.x *= k;
+            n.y *= k;
+        }
+        for t in &mut s.texts {
+            t.x *= k;
+            t.y *= k;
+            t.h *= k;
+        }
+        s.bounds = s.bounds.map(|(a, b)| (sp(a), sp(b)));
+        s
+    }
     pub fn node(&self, no: u32) -> Option<&SymNode> {
         self.nodes.iter().find(|n| n.no == no)
     }
@@ -2317,6 +2350,12 @@ pub struct GateInst {
     /// text that differs per symbol, or an empty text the drawing leaves out here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<u32, String>,
+    /// Texts of this placement left out of the drawing (text slot indexes).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<u32>,
+    /// Drawn this many times the symbol's size (legends, overviews); 1 = as drawn.
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub scale: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3210,12 +3249,17 @@ impl Project {
         self.touch();
     }
 
-    pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, &SymbolDef)> {
+    /// A placement's component, gate and symbol; a scaled placement gets its symbol scaled.
+    pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, std::borrow::Cow<'_, SymbolDef>)> {
         let dev = self.devices.get(&g.device)?;
         let comp = self.device_comp(dev)?;
         let gd = comp.gate(g.gate_no)?;
         let sym = self.library.symbol(&gd.symbol)?;
-        Some((comp, gd, sym))
+        if g.scale > 0.0 && (g.scale - 1.0).abs() > 1e-4 {
+            Some((comp, gd, std::borrow::Cow::Owned(sym.scaled(g.scale))))
+        } else {
+            Some((comp, gd, std::borrow::Cow::Borrowed(sym)))
+        }
     }
 
     /// Outline of a placed symbol's graphics on its sheet (min, max corners).
@@ -3436,7 +3480,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 },
             );
         }
         self.touch();

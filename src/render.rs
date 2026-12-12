@@ -1295,6 +1295,13 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
     let own_hla = sym.texts.iter().any(|t| t.ttype == TextType::Hla);
     let (d_hla, d_loc, d_name) = p.designation_parts_drawn(dev, g.sheet, at);
     for (i, t) in sym.texts.iter().enumerate() {
+        // a text this placement leaves out
+        if g.hidden.contains(&(i as u32)) {
+            if t.ttype == TextType::RefToSlave {
+                slave_i += 1;
+            }
+            continue;
+        }
         let mut pos = xform([t.x, t.y], g.rot, at);
         if let Some(m) = g.text_moves.get(&(i as u32)) {
             pos = [pos[0] + m[0], pos[1] + m[1]];
@@ -1413,7 +1420,7 @@ pub fn attr_slot(name: &str) -> u32 {
 fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
     let Some((_, _, sym)) = p.gate_def(g) else { return };
     let at = [g.x, g.y];
-    draw_symbol_graphics(sym, g.rot, at, pen, INK);
+    draw_symbol_graphics(&sym, g.rot, at, pen, INK);
     for (i, t) in sym.texts.iter().enumerate() {
         if t.ttype == TextType::ContactMirror {
             let mut pos = xform([t.x, t.y], g.rot, at);

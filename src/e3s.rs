@@ -13,7 +13,7 @@
 //! Symbols are taken over as drawn (their graphics, fixed texts and connection points).
 
 use crate::model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // record types
 const T_DEV: u16 = 10;
@@ -952,7 +952,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
             let Some(y) = y else {
-                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0 });
                 continue;
             };
             let sheet = sheet_id[&db.u(y, 56)];
@@ -965,6 +965,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             let sym = p.library.symbol(&si.name).cloned();
             let mut text_moves = BTreeMap::new();
             let mut texts = BTreeMap::new();
+            let mut hidden = BTreeSet::new();
             if let Some(sym) = &sym {
                 for &t in texts_of.get(&y).into_iter().flatten() {
                     let tt = ttype(t);
@@ -977,7 +978,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     match tt {
                         // a text this placement hides (flag 4 of byte 2)
                         _ if db.byte(t, 2) & 4 != 0 => {
-                            texts.insert(slot_i as u32, String::new());
+                            hidden.insert(slot_i as u32);
                         }
                         // a tag or master reference E³ shows nowhere (an empty stored string)
                         12 | 16 if value.is_empty() => {
@@ -996,7 +997,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     }
                 }
             }
-            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts });
+            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0 });
             // pictures in the symbol (logos): sheet images at the placement
             let pics: Vec<Prim> = prims(&db, db.u(y, 60)).into_iter().filter(|q| matches!(q, Prim::Image { .. })).collect();
             add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &pics);
@@ -1081,7 +1082,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let gid = p.alloc();
         let [x, yy] = pg.p(db.f8(y, 32), db.f8(y, 40));
         let rot = m_rot(placement_m(&db, y));
-        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0 });
         sum.gates += 1;
     }
     let _ = gate_nodes;

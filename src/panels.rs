@@ -915,7 +915,7 @@ impl App {
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let origin = area.center() - vec2(c[0] * z, c[1] * z);
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-        render::draw_symbol_graphics(sym, 0, [0.0, 0.0], &mut pen, render::INK);
+        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
         let sep = &self.project.settings;
         let mut lines: Vec<String> = vec![];
         if !dev.hla.is_empty() {
@@ -999,7 +999,7 @@ impl App {
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
             let origin = rect.center() - vec2(c[0] * z, c[1] * z);
             let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-            render::draw_symbol_graphics(sym, 0, [0.0, 0.0], &mut pen, render::INK);
+            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
             for n in &sym.nodes {
                 pen.circle([n.x, n.y], 0.5, 0.1, [0, 100, 220], Some([0, 100, 220]));
             }
