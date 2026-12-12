@@ -1450,7 +1450,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0 });
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));

@@ -17,7 +17,7 @@ fn circ(x: f32, y: f32, r: f32) -> Graphic {
     Graphic::Circle { c: [x, y], r, fill: false }
 }
 fn label(x: f32, y: f32, h: f32, t: &str) -> Graphic {
-    Graphic::Label { p: [x, y], h, text: t.into(), align: Align::Center }
+    Graphic::Label { p: [x, y], h, text: t.into(), align: Align::Center, vertical: false }
 }
 fn node(no: u32, x: f32, y: f32) -> SymNode {
     SymNode { no, x, y, dir: PinDir::Any }

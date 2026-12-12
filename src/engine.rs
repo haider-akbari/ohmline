@@ -2686,7 +2686,7 @@ mod tests {
         p.settings.language = "de".into();
         assert_eq!(p.tr("#400"), "Einspeisung 400V");
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0 });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
 
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();

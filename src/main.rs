@@ -35,6 +35,7 @@ mod wiring;
 mod revision;
 mod revision_ui;
 mod seed;
+mod e3s;
 mod trees;
 #[cfg(target_arch = "wasm32")]
 mod web;

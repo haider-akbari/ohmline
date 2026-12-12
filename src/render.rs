@@ -1135,7 +1135,11 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
         let lay = free_text_layout(t, &p.tr(&t.text));
         for (at, line) in &lay.lines {
-            pen.text_styled(*at, t.h, line, t.style.align, t.style.color.unwrap_or(INK), &t.style);
+            if t.vertical {
+                pen.text(*at, t.h, line, Align::Left, true, t.style.color.unwrap_or(INK), false);
+            } else {
+                pen.text_styled(*at, t.h, line, t.style.align, t.style.color.unwrap_or(INK), &t.style);
+            }
         }
     }
     // change marks of the last modification release: a triangle with the index
@@ -1166,7 +1170,7 @@ pub fn draw_symbol_graphics(sym: &SymbolDef, rot: u8, at: [f32; 2], pen: &mut dy
                 let v: Vec<[f32; 2]> = pts.iter().map(|p| x(*p)).collect();
                 pen.poly(&v, *closed, LW, col, if *fill { Some(col) } else { None })
             }
-            Graphic::Label { p, h, text, align } => pen.text(x(*p), *h, text, *align, false, col, false),
+            Graphic::Label { p, h, text, align, vertical } => pen.text(x(*p), *h, text, *align, *vertical, col, false),
         }
     }
 }
@@ -1605,6 +1609,15 @@ fn wrap_para(para: &str, h: f32, st: &TextStyle, max: f32, out: &mut Vec<String>
 pub fn free_text_layout(t: &FreeText, s: &str) -> TextLayout {
     let (h, st) = (t.h.max(0.1), &t.style);
     let pitch = h * 1.4;
+    if t.vertical {
+        // written upwards: lines run up the sheet from (x, y), each next line to the right
+        let lines: Vec<String> = s.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+        let len = lines.iter().map(|l| styled_text_width(l, h, st)).fold(0.0f32, f32::max).max(h);
+        let lo = [t.x - pitch / 2.0, t.y - len - TEXT_PAD];
+        let hi = [t.x - pitch / 2.0 + pitch * lines.len().max(1) as f32, t.y + TEXT_PAD];
+        let lines = lines.into_iter().enumerate().map(|(i, l)| ([t.x + pitch * i as f32, t.y], l)).collect();
+        return TextLayout { lo, hi, lines };
+    }
     let slant = if st.italic { h * 0.25 } else { 0.0 };
     let mut lines = Vec::new();
     for para in s.split('\n') {

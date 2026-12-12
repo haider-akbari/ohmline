@@ -52,4 +52,4 @@ readable PDF output without external libraries.
 | Item | Note |
 |---|---|
 | Embedded documents on sheets (gap G47) | Images, DXF drawings and printing the sheet set already work. Wanted: attach any file (PDF, Word, Excel) to a sheet as an icon or preview that opens in its own program. Desktop can do this on every OS; live in-place OLE editing would be Windows-only. The web build can store the file in the project and offer it as a download. |
-| E³ project import (gap G36) | Depends on a sample `.e3s` file or an E³ export (XML or a COM script); see the gap log. |
+| E³ project import (gap G36) | Partial: File ▸ Import reads `.e3s` (E³ 2021) into a new project; remaining differences are listed in the gap log. |

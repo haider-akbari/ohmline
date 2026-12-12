@@ -39,7 +39,15 @@ pub enum Graphic {
     Rect { a: [f32; 2], b: [f32; 2], fill: bool },
     Circle { c: [f32; 2], r: f32, fill: bool },
     Poly { pts: Vec<[f32; 2]>, closed: bool, fill: bool },
-    Label { p: [f32; 2], h: f32, text: String, align: Align },
+    Label {
+        p: [f32; 2],
+        h: f32,
+        text: String,
+        align: Align,
+        /// written upwards (turned 90° anticlockwise)
+        #[serde(default, skip_serializing_if = "is_false")]
+        vertical: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1894,6 +1902,9 @@ pub struct FreeText {
     /// Text box height in mm (0 = fits the lines)
     #[serde(default, skip_serializing_if = "is_zero")]
     pub bh: f32,
+    /// Written upwards (turned 90° anticlockwise): (x, y) is where the first line starts
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical: bool,
 }
 
 fn is_zero(v: &f32) -> bool {
