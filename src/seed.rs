@@ -1979,7 +1979,7 @@ fn macro_chain(name: &str, desc: &str, parts: &[(&str, u32)], lead: f32) -> Macr
         top.sort_by(|a, b| a[0].total_cmp(&b[0]));
         bot.sort_by(|a, b| a[0].total_cmp(&b[0]));
         let (dx, dy) = (-top[0][0], if i == 0 { -ymin } else { y + 8.0 - ymin });
-        m.items.push(MacroItem { dev: i as u32 + 1, comp: c.name.clone(), version: c.version, gate_no: *gno, dx, dy, rot: 0, function: String::new() });
+        m.items.push(MacroItem { dev: i as u32 + 1, comp: c.name.clone(), version: c.version, gate_no: *gno, dx, dy, rot: 0, function: String::new(), hidden: Default::default(), scale: 1.0 });
         let top: Vec<[f32; 2]> = top.iter().map(|p| [p[0] + dx, p[1] + dy]).collect();
         if i == 0 {
             // staggered legs: the leftmost pin reaches the top line, the rightmost the lowest

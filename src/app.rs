@@ -86,6 +86,9 @@ pub(crate) struct ClipItem {
     pub function: String,
     pub hla: String,
     pub loc: String,
+    /// Placement-local state that goes with the symbol: texts left out, and its scale.
+    pub hidden: std::collections::BTreeSet<u32>,
+    pub scale: f32,
     /// For a cut: the symbol taken off the sheet; pasting puts this same symbol back (same device)
     pub cut_gate: Option<Id>,
 }
@@ -1755,6 +1758,33 @@ impl App {
         let grid = self.project.settings.grid_mm;
         self.project.orthogonalize(&moved, grid);
         self.settle_symbols(&[gid], "Rotating/mirroring");
+    }
+
+    /// Draw a placed symbol `scale` times its size. Its pins move with the scale, so the wires
+    /// attached to them follow (orthogonally), as when the symbol is turned.
+    pub(crate) fn rescale_gate(&mut self, gid: Id, scale: f32) {
+        if !(scale > 0.0) || !self.project.gates.contains_key(&gid) {
+            return;
+        }
+        let att = self.attached_nodes(gid);
+        if let Some(g) = self.project.gates.get_mut(&gid) {
+            g.scale = scale;
+        }
+        let g = self.project.gates[&gid].clone();
+        let pos = self.gate_pin_positions(&g);
+        let mut moved = vec![];
+        for (nid, no) in att {
+            if let Some(p) = pos.iter().find(|x| x.0 == no) {
+                if let Some(n) = self.project.nodes.get_mut(&nid) {
+                    moved.push((nid, [n.x, n.y]));
+                    n.x = p.1[0];
+                    n.y = p.1[1];
+                }
+            }
+        }
+        let grid = self.project.settings.grid_mm;
+        self.project.orthogonalize(&moved, grid);
+        self.settle_symbols(&[gid], "Scaling");
     }
 
     pub(crate) fn delete_selected(&mut self) {
@@ -4069,6 +4099,56 @@ mod tests {
             assert!(app.net_at(*a).is_some() && app.net_at(*a) == app.net_at(*b));
         }
         assert_ne!(app.net_at(outs[0]), app.net_at(outs[1]));
+    }
+    #[test]
+    fn scaling_a_wired_symbol_keeps_its_connections() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        // the first placed symbol with wires on its pins
+        let gid = app.project.gates.values().filter(|g| g.sheet.is_some()).map(|g| g.id).find(|g| app.attached_nodes(*g).len() >= 2).expect("a wired symbol");
+        let size = |app: &super::App| -> Vec<usize> {
+            let mut v: Vec<usize> = app.derived.pins.iter().enumerate().filter(|(_, p)| p.gate == gid).map(|(i, _)| app.derived.potentials[app.derived.pot_of_pin[i]].pins.len()).collect();
+            v.sort();
+            v
+        };
+        let before = size(&app);
+        assert!(before.iter().any(|n| *n > 1), "its pins are connected: {before:?}");
+        app.rescale_gate(gid, 1.5);
+        app.refresh();
+        assert_eq!(app.project.gates[&gid].scale, 1.5);
+        assert_eq!(size(&app), before);
+    }
+    #[test]
+    fn copies_and_macros_keep_hidden_texts_and_scale() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let gid = app.project.gates.values().find(|g| g.sheet.is_some()).unwrap().id;
+        app.cur_sheet = app.project.gates[&gid].sheet.unwrap();
+        {
+            let g = app.project.gates.get_mut(&gid).unwrap();
+            g.hidden.insert(0);
+            g.scale = 2.0;
+        }
+        app.sel = Some(super::Sel::Gate(gid));
+        app.extra_sel.clear();
+        // as a macro
+        let m = app.macro_from_selection("M", "").expect("macro");
+        assert_eq!((m.items[0].hidden.iter().copied().collect::<Vec<_>>(), m.items[0].scale), (vec![0], 2.0));
+        // as a copy, pasted elsewhere
+        app.sel = Some(super::Sel::Gate(gid));
+        assert!(app.copy_selection());
+        assert_eq!((app.clipboard[0].hidden.len(), app.clipboard[0].scale), (1, 2.0));
+        let n = app.project.gates.len();
+        let items = app.clipboard.clone();
+        app.paste_at([200.0, 150.0], &items);
+        let new = app.project.gates.values().find(|g| g.id != gid && g.x == 200.0 + items[0].dx && g.y == 150.0 + items[0].dy).or_else(|| app.project.gates.values().filter(|g| g.id != gid).max_by_key(|g| g.id));
+        assert!(app.project.gates.len() >= n);
+        let new = new.unwrap();
+        assert!(new.scale == 2.0 && new.hidden.contains(&0), "{:?} {}", new.hidden, new.scale);
     }
     #[test]
     fn signal_references_take_the_signal_and_connect_to_each_other() {

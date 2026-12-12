@@ -597,6 +597,8 @@ impl App {
                 function: d.function.clone(),
                 hla: d.hla.clone(),
                 loc: d.loc.clone(),
+                hidden: g.hidden.clone(),
+                scale: g.scale,
                 cut_gate: None,
             });
         }
@@ -731,6 +733,8 @@ impl App {
                 g.x = at[0] + it.dx;
                 g.y = at[1] + it.dy;
                 g.rot = it.rot;
+                g.hidden = it.hidden.clone();
+                g.scale = it.scale;
                 self.project.orient_gate(gid, it.rot);
                 first.get_or_insert(gid);
                 placed.push(gid);

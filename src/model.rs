@@ -485,6 +485,11 @@ pub struct MacroItem {
     pub rot: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub function: String,
+    /// Texts left out of this symbol, and its scale (1 = as drawn).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<u32>,
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub scale: f32,
 }
 
 /// One wire segment of a macro, relative to the macro origin. Ends that land on an existing

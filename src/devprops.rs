@@ -340,13 +340,13 @@ impl App {
                 if !gate_edit.is_empty() {
                     self.checkpoint();
                     for (gid, sc, show) in gate_edit {
-                        if let Some(gi) = self.project.gates.get_mut(&gid) {
-                            if let Some(sc) = sc {
-                                gi.scale = sc;
-                            }
-                            if show {
+                        if show {
+                            if let Some(gi) = self.project.gates.get_mut(&gid) {
                                 gi.hidden.clear();
                             }
+                        }
+                        if let Some(sc) = sc {
+                            self.rescale_gate(gid, sc);
                         }
                     }
                     self.project.touch();

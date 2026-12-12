@@ -46,6 +46,8 @@ impl App {
                     dy: c.dy,
                     rot: c.rot,
                     function: c.function.clone(),
+                    hidden: c.hidden.clone(),
+                    scale: c.scale,
                 }
             })
             .collect();
@@ -114,6 +116,8 @@ impl App {
                 function: it.function.clone(),
                 hla: String::new(),
                 loc: String::new(),
+                hidden: it.hidden.clone(),
+                scale: it.scale,
                 cut_gate: None,
             })
             .collect();

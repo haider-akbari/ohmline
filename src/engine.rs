@@ -2887,6 +2887,29 @@ mod tests {
     }
 
     #[test]
+    fn wire_fit_does_not_assume_an_unknown_section() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let d = compute(&p);
+        let c = d.conductors.iter().find(|c| c.ends.iter().all(|e| e.is_some())).unwrap();
+        let pin = c.ends[0].unwrap();
+        let dev = d.pins[pin].device;
+        // no section recorded on any wire
+        for w in p.wires.values_mut() {
+            w.section.clear();
+        }
+        let a = &mut p.devices.get_mut(&dev).unwrap().attributes;
+        a.insert("Min cross-section".into(), "50".into());
+        a.insert("Max cross-section".into(), "0.1".into());
+        a.insert("Max total cross-section".into(), "0.1".into());
+        let fit = |p: &Project| crate::wiring::checks(p, &compute(p)).into_iter().filter(|c| c.text.contains("clamps") || c.text.contains("takes")).map(|c| c.text).collect::<Vec<_>>();
+        assert!(fit(&p).is_empty(), "{:?}", fit(&p));
+        // the wire count is still known
+        p.devices.get_mut(&dev).unwrap().attributes.insert("Max wires".into(), "0".into());
+        p.devices.get_mut(&dev).unwrap().attributes.insert("Max wires".into(), "0.5".into());
+        assert!(fit(&p).iter().any(|t| t.contains("wires, it takes")));
+    }
+
+    #[test]
     fn wires_must_fit_their_terminal() {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let d = compute(&p);

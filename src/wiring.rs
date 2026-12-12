@@ -502,9 +502,12 @@ fn fit_limit(p: &Project, dev: &Device, names: &[&str]) -> Option<f32> {
 /// Wires that don't fit the connection point they land on: thinner or thicker than it takes,
 /// more of them than it clamps, or more copper in all than it holds.
 fn fit_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
-    let mut at_pin: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
+    // per connection point: the section of each wire (None = not recorded) — an unknown
+    // section is never assumed; it still counts as a wire
+    let mut at_pin: BTreeMap<usize, Vec<Option<f32>>> = BTreeMap::new();
     for c in &d.conductors {
-        let s = section_mm2(&crate::engine::conductor_material(p, c).1);
+        let sec = crate::engine::conductor_material(p, c).1;
+        let s = if sec.is_empty() || sec.starts_with("mixed") { None } else { first_number(&sec).filter(|x| *x > 0.0) };
         for e in c.ends.into_iter().flatten() {
             at_pin.entry(e).or_default().push(s);
         }
@@ -517,21 +520,23 @@ fn fit_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
         if min.is_none() && max.is_none() && wires.is_none() && total.is_none() {
             continue;
         }
+        let known: Vec<f32> = secs.iter().flatten().copied().collect();
         let label = pin_label(p, d, pin);
         let mut warn = |text: String| out.push(Check { severity: Severity::Warning, text, sheet: Some(pp.sheet), at: Some(pp.pos) });
-        let lo = secs.iter().cloned().fold(f32::MAX, f32::min);
-        let hi = secs.iter().cloned().fold(0.0, f32::max);
-        if let Some(m) = min.filter(|m| lo < *m - 1e-4) {
+        let lo = known.iter().cloned().fold(f32::MAX, f32::min);
+        let hi = known.iter().cloned().fold(0.0, f32::max);
+        if let Some(m) = min.filter(|m| !known.is_empty() && lo < *m - 1e-4) {
             warn(format!("{label}: a {lo} mm² wire is thinner than the {m} mm² it clamps"));
         }
-        if let Some(m) = max.filter(|m| hi > *m + 1e-4) {
+        if let Some(m) = max.filter(|m| !known.is_empty() && hi > *m + 1e-4) {
             warn(format!("{label}: a {hi} mm² wire is thicker than the {m} mm² it takes"));
         }
         if let Some(m) = wires.filter(|m| secs.len() as f32 > *m + 1e-4) {
             warn(format!("{label}: {} wires, it takes {m}", secs.len()));
         }
-        let sum: f32 = secs.iter().sum();
-        if let Some(m) = total.filter(|m| secs.len() > 1 && sum > *m + 1e-4) {
+        // the total only means something when every wire's section is recorded
+        let sum: f32 = known.iter().sum();
+        if let Some(m) = total.filter(|m| secs.len() > 1 && known.len() == secs.len() && sum > *m + 1e-4) {
             warn(format!("{label}: {sum} mm² of wire in all, it takes {m} mm²"));
         }
     }
