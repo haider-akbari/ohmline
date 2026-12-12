@@ -108,7 +108,9 @@ impl App {
                     if item(ui, "Image (PNG / JPEG, onto the sheet)...", "", has_sheet) {
                         self.insert_image_from_file();
                     }
-                    planned(ui, "Schematic", "");
+                    if item(ui, "E3 Project (.e3s) as a new project...", "", true) {
+                        self.file_cmd(crate::app::FileAct::ImportE3, &ui.ctx().clone());
+                    }
                 });
                 ui.menu_button("Export", |ui| {
                     planned(ui, "Drawing...", "");

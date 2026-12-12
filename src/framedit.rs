@@ -775,6 +775,7 @@ impl App {
                 self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
             }
         }
+        self.project.add_frame_attributes(&f);
         self.project.library.save_frame(f.clone());
         self.project.frame = f.clone();
         self.project.touch();

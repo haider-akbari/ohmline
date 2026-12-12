@@ -98,10 +98,10 @@ impl CompEditor {
                 SymNode { no: 2, x: 0.0, y: 12.0, dir: PinDir::Down },
             ],
             texts: vec![
-                TextSlot { ttype: TextType::DeviceTag, x: -5.5, y: 5.0, h: 2.5, align: Align::Right, node: None, text: String::new() },
-                TextSlot { ttype: TextType::Function, x: -5.5, y: 8.5, h: 2.0, align: Align::Right, node: None, text: String::new() },
-                TextSlot { ttype: TextType::PinName, x: 1.2, y: 1.8, h: 2.0, align: Align::Left, node: Some(1), text: String::new() },
-                TextSlot { ttype: TextType::PinName, x: 1.2, y: 10.6, h: 2.0, align: Align::Left, node: Some(2), text: String::new() },
+                TextSlot { ttype: TextType::DeviceTag, x: -5.5, y: 5.0, h: 2.5, align: Align::Right, node: None, text: String::new(), vertical: false },
+                TextSlot { ttype: TextType::Function, x: -5.5, y: 8.5, h: 2.0, align: Align::Right, node: None, text: String::new(), vertical: false },
+                TextSlot { ttype: TextType::PinName, x: 1.2, y: 1.8, h: 2.0, align: Align::Left, node: Some(1), text: String::new(), vertical: false },
+                TextSlot { ttype: TextType::PinName, x: 1.2, y: 10.6, h: 2.0, align: Align::Left, node: Some(2), text: String::new(), vertical: false },
             ],
             bounds: None,
         });
@@ -150,7 +150,7 @@ impl CompEditor {
                     price: 0.0,
                     attributes: Default::default(),
                     pins: vec![PinDef { no: 1, name: "1".into() }, PinDef { no: 2, name: "2".into() }],
-                    gates: vec![GateDef { no: 1, symbol: "FUSE".into(), map: vec![(1, 1), (2, 2)], slaves: vec![] }],
+                    gates: vec![GateDef { no: 1, symbol: "FUSE".into(), map: vec![(1, 1), (2, 2)], slaves: vec![], text_pins: Default::default() }],
                     image_path: String::new(),
                     picture: None,
                 });
@@ -367,7 +367,7 @@ impl CompEditor {
                 }
                 if ui.button("+ gate").clicked() {
                     let no = d.gates.iter().map(|g| g.no).max().unwrap_or(0) + 1;
-                    d.gates.push(GateDef { no, symbol: "CONTACT_NO".into(), map: vec![], slaves: vec![] });
+                    d.gates.push(GateDef { no, symbol: "CONTACT_NO".into(), map: vec![], slaves: vec![], text_pins: Default::default() });
                 }
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -597,7 +597,7 @@ impl CompEditor {
                             }
                             SymTool::Text => {
                                 let ttype = self.sym_text_type.unwrap_or(TextType::DeviceTag);
-                                sym.texts.push(TextSlot { ttype, x: pt[0], y: pt[1], h: 2.2, align: Align::Left, node: None, text: String::new() });
+                                sym.texts.push(TextSlot { ttype, x: pt[0], y: pt[1], h: 2.2, align: Align::Left, node: None, text: String::new(), vertical: false });
                             }
                             SymTool::Origin => {
                                 shift_symbol_origin(sym, pt);
@@ -688,6 +688,7 @@ impl CompEditor {
                                 Graphic::Circle { c, r, fill } => format!("Circle ({:.1},{:.1}) r={:.1}{}", c[0], c[1], r, if *fill { " fill" } else { "" }),
                                 Graphic::Poly { pts, .. } => format!("Poly ({} pts)", pts.len()),
                                 Graphic::Label { p, text, .. } => format!("Label '{}' @({:.1},{:.1})", text, p[0], p[1]),
+                                Graphic::Path { pts, line, fill, .. } => format!("Path ({} pts, {}){}", pts.len(), line.label(), if fill.is_some() { " fill" } else { "" }),
                             };
                             ui.label(desc);
                             if ui.small_button("✕").clicked() {
@@ -723,7 +724,7 @@ pub fn shift_symbol_origin(sym: &mut SymbolDef, new_origin: [f32; 2]) {
                 c[0] -= dx;
                 c[1] -= dy;
             }
-            Graphic::Poly { pts, .. } => {
+            Graphic::Poly { pts, .. } | Graphic::Path { pts, .. } => {
                 for p in pts {
                     p[0] -= dx;
                     p[1] -= dy;

@@ -33,6 +33,8 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn ohm_pick_dxf() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
+    async fn ohm_pick_e3s() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
     async fn ohm_pick_frames() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn ohm_write_folder(files: String) -> Result<JsValue, JsValue>;
@@ -80,6 +82,8 @@ pub enum Incoming {
     FrameDxf { name: String, text: String },
     /// A DXF drawing to place on the current sheet (G47).
     SheetDxf { name: String, text: String },
+    /// An E³ project file to import as a new project (G36).
+    E3s { name: String, bytes: Vec<u8> },
     /// The recovery copy left by the last visit (JSON), if any — answered once on start.
     Autosave(Option<String>),
     Info(String),
@@ -243,6 +247,14 @@ pub fn pick_frames() {
     run("Loading the frames", ohm_pick_frames(), move |v| {
         let Some(v) = v else { return };
         push(Incoming::Frames { name: get_str(&v, "name"), text: get_str(&v, "text") });
+    });
+}
+
+pub fn pick_e3s() {
+    run("Importing the E3 project", ohm_pick_e3s(), move |v| {
+        let Some(v) = v else { return };
+        let bytes = js_sys::Reflect::get(&v, &"bytes".into()).ok().map(|b| js_sys::Uint8Array::new(&b).to_vec()).unwrap_or_default();
+        push(Incoming::E3s { name: get_str(&v, "name"), bytes });
     });
 }
 

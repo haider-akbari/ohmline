@@ -811,6 +811,7 @@ impl App {
         match act {
             FileAct::New | FileAct::Close => self.new_project(),
             FileAct::Open => self.open(),
+            FileAct::ImportE3 => self.import_e3s(),
             FileAct::Exit => {
                 self.close_ok = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -876,6 +877,50 @@ impl App {
             let Some(path) = rfd::FileDialog::new().add_filter("Ohmline project", &["ohm"]).pick_file() else { return };
             let text = std::fs::read_to_string(&path).map_err(|e| e.to_string());
             self.load_project_text(path, text);
+        }
+    }
+
+    /// File ▸ Import ▸ E³ project: pick an `.e3s` file and make a new project of it (G36).
+    pub(crate) fn import_e3s(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::pick_e3s();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new().add_filter("E3.series project", &["e3s", "E3S"]).pick_file() else { return };
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("project.e3s").to_string();
+            match std::fs::read(&path) {
+                Ok(bytes) => self.import_e3s_bytes(&name, &bytes),
+                Err(e) => self.log(format!("E - Could not read {}: {e}", path.display())),
+            }
+        }
+    }
+
+    /// Replace the project with the one imported from the E³ file `bytes`; it is a new,
+    /// unsaved project (saving asks where).
+    pub(crate) fn import_e3s_bytes(&mut self, name: &str, bytes: &[u8]) {
+        match crate::e3s::import(name, bytes, Library::default()) {
+            Ok((p, sum)) => {
+                self.project = p;
+                self.bump_rev();
+                self.saved_rev = 0;
+                self.path = None;
+                #[cfg(target_arch = "wasm32")]
+                crate::web::project_forget();
+                self.undo.clear();
+                self.redo.clear();
+                self.clear_selection();
+                self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).or(self.project.sheets.first()).map(|s| s.id).unwrap_or(0);
+                self.open_sheets = if self.cur_sheet != 0 { vec![self.cur_sheet] } else { vec![] };
+                self.need_fit = true;
+                self.log(format!(
+                    "I - E3 project imported from {name}: {} sheets, {} devices, {} symbols placed, {} wire segments, {} texts",
+                    sum.sheets, sum.devices, sum.gates, sum.wires, sum.texts
+                ));
+                if sum.unmapped_nodes > 0 {
+                    self.log(format!("W - {} connection points could not be matched to a device pin", sum.unmapped_nodes));
+                }
+            }
+            Err(e) => self.log(format!("E - Could not import {name}: {e}")),
         }
     }
 
@@ -1423,7 +1468,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -2708,6 +2753,7 @@ impl App {
                     }
                 },
                 Incoming::SheetDxf { name, text } => self.place_dxf(&name, &text),
+                Incoming::E3s { name, bytes } => self.import_e3s_bytes(&name, &bytes),
                 Incoming::Frames { name, text } => self.import_frames_text(&name, &text),
                 Incoming::FrameDxf { name, text } => {
                     if let Err(e) = self.frame_ed.add_dxf_str(&name, &text) {
@@ -2968,6 +3014,8 @@ impl App {
 pub(crate) enum FileAct {
     New,
     Open,
+    /// File ▸ Import ▸ E³ project (G36): a new project from an `.e3s` file
+    ImportE3,
     Close,
     Exit,
 }
@@ -3652,7 +3700,7 @@ mod tests {
         // a text: eight handles; dragging the right edge sets a box the text wraps in
         let id = app.project.alloc();
         let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]), ..Default::default() };
-        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0 });
+        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false });
         app.clear_selection();
         app.sel = Some(Sel::Text(id));
         let hs = app.selection_handles();

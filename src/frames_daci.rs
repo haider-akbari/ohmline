@@ -364,3 +364,18 @@ pub fn frames() -> Vec<FrameDef> {
     })
     .clone()
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn daci_frame_attributes_are_listed_and_seeded() {
+        let f = super::frames().into_iter().find(|f| f.name == "DACI A3").unwrap();
+        let names = crate::model::frame_attr_names(&f);
+        for k in ["DACI no.", "Set title", "Drawing set", "Suitability", "Client ref."] {
+            assert!(names.iter().any(|n| n == k), "{k} missing from {names:?}");
+        }
+        let mut p = crate::model::Project::new("t");
+        p.add_frame_attributes(&f);
+        assert!(p.attributes.contains_key("DACI no."));
+    }
+}

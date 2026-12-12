@@ -495,6 +495,7 @@ impl App {
                                 self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
                             }
                         }
+                        self.project.add_frame_attributes(&fdef);
                         self.project.library.save_frame(fdef);
                     }
                     self.need_fit = true;
@@ -799,6 +800,31 @@ impl App {
                         changed |= ui.checkbox(&mut p.settings.rename_with_sheet_area, "").changed();
                         ui.end_row();
                     });
+                    ui.separator();
+                    // the texts the plot frame and its cover sheet fill in ({attr:Name})
+                    ui.strong("Title block & cover sheet");
+                    let names = p.frame_attribute_names();
+                    if names.is_empty() {
+                        ui.label(egui::RichText::new("The plot frame shows no project attributes.").weak());
+                    }
+                    egui::Grid::new("projp_attr").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                        for k in names {
+                            ui.label(&k);
+                            let mut v = p.attributes.get(&k).cloned().unwrap_or_default();
+                            let multi = v.contains('\n') || k.contains("notes") || k.contains("address");
+                            let r = if multi {
+                                ui.add(egui::TextEdit::multiline(&mut v).desired_rows(2).desired_width(260.0))
+                            } else {
+                                ui.add(egui::TextEdit::singleline(&mut v).desired_width(260.0))
+                            };
+                            if r.changed() {
+                                p.attributes.insert(k, v);
+                                changed = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(egui::RichText::new("Other attributes, and placing new ones: Sheet Properties ▸ Edit Plot Frame.").weak());
                 });
             }
         }

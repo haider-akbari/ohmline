@@ -17,16 +17,16 @@ fn circ(x: f32, y: f32, r: f32) -> Graphic {
     Graphic::Circle { c: [x, y], r, fill: false }
 }
 fn label(x: f32, y: f32, h: f32, t: &str) -> Graphic {
-    Graphic::Label { p: [x, y], h, text: t.into(), align: Align::Center }
+    Graphic::Label { p: [x, y], h, text: t.into(), align: Align::Center, vertical: false }
 }
 fn node(no: u32, x: f32, y: f32) -> SymNode {
     SymNode { no, x, y, dir: PinDir::Any }
 }
 fn txt(tt: TextType, x: f32, y: f32, h: f32, align: Align) -> TextSlot {
-    TextSlot { ttype: tt, x, y, h, align, node: None, text: String::new() }
+    TextSlot { ttype: tt, x, y, h, align, node: None, text: String::new(), vertical: false }
 }
 fn pin_txt(node: u32, x: f32, y: f32) -> TextSlot {
-    TextSlot { ttype: TextType::PinName, x, y, h: 2.0, align: Align::Left, node: Some(node), text: String::new() }
+    TextSlot { ttype: TextType::PinName, x, y, h: 2.0, align: Align::Left, node: Some(node), text: String::new(), vertical: false }
 }
 
 fn sym(name: &str, class: &str, desc: &str, kind: SymKind, graphics: Vec<Graphic>, nodes: Vec<SymNode>, texts: Vec<TextSlot>) -> SymbolDef {
@@ -165,7 +165,7 @@ pub fn symbols() -> Vec<SymbolDef> {
         SymKind::Terminal,
         vec![l(0.0, 0.0, 0.0, 2.6), circ(0.0, 4.0, 1.4), l(0.0, 5.4, 0.0, 8.0)],
         vec![node(1, 0.0, 0.0), node(2, 0.0, 8.0)],
-        vec![txt(DeviceTag, -2.4, 4.0, 2.0, Right), TextSlot { ttype: PinName, x: 2.2, y: 4.0, h: 2.0, align: Left, node: Some(1), text: String::new() }],
+        vec![txt(DeviceTag, -2.4, 4.0, 2.0, Right), TextSlot { ttype: PinName, x: 2.2, y: 4.0, h: 2.0, align: Left, node: Some(1), text: String::new(), vertical: false }],
     ));
     let mut pbn = no_contact(0.0);
     pbn.extend([dash(-1.3, 6.0, -6.0, 6.0), l(-6.0, 4.0, -6.0, 8.0), l(-6.0, 4.0, -5.0, 4.0), l(-6.0, 8.0, -5.0, 8.0)]);
@@ -1075,7 +1075,7 @@ fn legend_symbols(v: &mut Vec<SymbolDef>) {
             SymKind::Terminal,
             g,
             vec![node(1, 0.0, 0.0), node(2, 0.0, 12.0)],
-            vec![txt(TextType::DeviceTag, -2.6, 6.0, 2.0, Align::Right), TextSlot { ttype: TextType::PinName, x: 2.6, y: 6.0, h: 2.0, align: Align::Left, node: Some(1), text: String::new() }],
+            vec![txt(TextType::DeviceTag, -2.6, 6.0, 2.0, Align::Right), TextSlot { ttype: TextType::PinName, x: 2.6, y: 6.0, h: 2.0, align: Align::Left, node: Some(1), text: String::new(), vertical: false }],
         ));
     };
     tsym(v, "TERMINAL_FUSE", "Fuse terminal", vec![l(0.0, 0.0, 0.0, 1.6), circ(0.0, 2.6, 1.0), rect(-1.2, 4.0, 1.2, 8.0), l(0.0, 3.6, 0.0, 10.4), circ(0.0, 9.4, 1.0), l(0.0, 10.4, 0.0, 12.0)]);
@@ -1248,7 +1248,7 @@ fn comp(
 }
 
 fn gate(no: u32, symbol: &str, map: &[(u32, u32)], slaves: &[u32]) -> GateDef {
-    GateDef { no, symbol: symbol.into(), map: map.to_vec(), slaves: slaves.to_vec() }
+    GateDef { no, symbol: symbol.into(), map: map.to_vec(), slaves: slaves.to_vec(), text_pins: Default::default() }
 }
 
 pub fn components() -> Vec<ComponentDef> {
