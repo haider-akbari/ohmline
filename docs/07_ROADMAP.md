@@ -46,3 +46,10 @@ readable PDF output without external libraries.
 | Library data volume | seed with generic parts; importer for supplier CSV in phase 3 |
 | Connectivity regressions | engines are pure functions → unit-testable with small fixture projects |
 | IP | own symbols, own names, own file formats; behaviour inspired only |
+
+## Wishlist (not scheduled)
+
+| Item | Note |
+|---|---|
+| Embedded documents on sheets (gap G47) | Images, DXF drawings and printing the sheet set already work. Wanted: attach any file (PDF, Word, Excel) to a sheet as an icon or preview that opens in its own program. Desktop can do this on every OS; live in-place OLE editing would be Windows-only. The web build can store the file in the project and offer it as a download. |
+| E³ project import (gap G36) | Depends on a sample `.e3s` file or an E³ export (XML or a COM script); see the gap log. |
