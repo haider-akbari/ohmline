@@ -25,6 +25,9 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn ohm_proj_save(text: String, as_new: bool, suggested: String) -> Result<JsValue, JsValue>;
     fn ohm_proj_forget();
+    fn ohm_proj_accept(ok: bool);
+    #[wasm_bindgen(catch)]
+    async fn ohm_lib_accept(ok: bool) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn ohm_pick_png() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
@@ -37,6 +40,12 @@ extern "C" {
     fn ohm_print_pdf(bytes: &[u8]);
     fn ohm_set_state(title: &str, dirty: bool);
     fn ohm_today_ms() -> f64;
+    #[wasm_bindgen(catch)]
+    async fn ohm_autosave_get() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_autosave_put(json: String) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_autosave_clear() -> Result<JsValue, JsValue>;
 }
 
 /// Where a picked PNG/JPEG goes.
@@ -60,6 +69,8 @@ pub enum Incoming {
     /// No library is linked yet (first visit).
     LibNone,
     LibSaved { name: String },
+    /// W2: a library save was cancelled or failed.
+    LibSaveAborted,
     ProjectOpened { name: String, text: String },
     /// The project at revision `rev` was written to `name`.
     ProjectSaved { name: String, rev: u64 },
@@ -69,6 +80,8 @@ pub enum Incoming {
     FrameDxf { name: String, text: String },
     /// A DXF drawing to place on the current sheet (G47).
     SheetDxf { name: String, text: String },
+    /// The recovery copy left by the last visit (JSON), if any — answered once on start.
+    Autosave(Option<String>),
     Info(String),
     Error(String),
 }
@@ -121,6 +134,7 @@ where
 /// Called once at start-up: remember the context and re-link the library on load.
 pub fn start(ctx: &egui::Context) {
     CTX.with(|c| *c.borrow_mut() = Some(ctx.clone()));
+    run("Reading the recovery copy", ohm_autosave_get(), |v| push(Incoming::Autosave(v.and_then(|v| v.as_string()))));
     if !ohm_supported() {
         push(Incoming::Error(
             "This browser has no File System Access API: use Chrome or Edge to link the local component database".into(),
@@ -153,10 +167,29 @@ pub fn lib_pick() {
 
 pub fn lib_save(text: String, as_new: bool) {
     run("Saving the component database", ohm_lib_save(text, as_new), |v| {
-        if let Some(name) = v.and_then(|v| v.as_string()) {
-            push(Incoming::LibSaved { name });
+        match v.and_then(|v| v.as_string()) {
+            Some(name) => push(Incoming::LibSaved { name }),
+            None => push(Incoming::LibSaveAborted),
         }
     });
+}
+
+pub fn autosave_put(json: String) {
+    run("Keeping a recovery copy", ohm_autosave_put(json), |_| {});
+}
+
+pub fn autosave_clear() {
+    run("Removing the recovery copy", ohm_autosave_clear(), |_| {});
+}
+
+/// W1: link the library just picked only if it was read successfully.
+pub fn lib_accept(ok: bool) {
+    run("Linking the component database", ohm_lib_accept(ok), |_| {});
+}
+
+/// W1: make the project just opened the save target only if it was read successfully.
+pub fn project_accept(ok: bool) {
+    ohm_proj_accept(ok);
 }
 
 pub fn lib_forget() {

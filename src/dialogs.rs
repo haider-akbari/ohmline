@@ -41,10 +41,16 @@ impl App {
                 Props::Field(_) => "Field Properties",
                 Props::Image(_) => "Image Properties",
             };
-            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(420.0).show(ctx, |ui| {
-                changed = self.props_ui(ui, pr);
+            let mut clicked = None;
+            crate::dialog::Dialog::new(title).open(&mut open).resizable(true).scroll(true).default_width(420.0).show_with_footer(
+                ctx,
+                |ui| changed = self.props_ui(ui, pr),
+                // W6: OK / Cancel stay below the scrolling fields
+                |ui| clicked = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]),
+            );
+            {
                 // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
-                match crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]) {
+                match clicked {
                     Some(0) => {
                         self.sheet_area_follow(pr);
                         self.props = None;
@@ -57,10 +63,14 @@ impl App {
                     }
                     _ => {}
                 }
-            });
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 cancel = true;
             }
+        }
+        // W5: the × of the title bar discards the edits, as Cancel and Esc do
+        if !open && self.props.is_some() {
+            cancel = true;
         }
         if changed {
             self.project.touch();
@@ -278,10 +288,20 @@ impl App {
                 let net_wires: Vec<Id> = k.map(|k| self.derived.wirenets[k].wires.clone()).unwrap_or_default();
                 let Some(w) = self.project.wires.get(&id).cloned() else { return false };
                 let mut w2 = w.clone();
+                // the conductors along this line: each its own wire, pin to pin
+                let conds: Vec<usize> = self.derived.conductors_of_wire.get(&id).cloned().unwrap_or_default();
+                let mut renumber: Vec<(usize, String)> = vec![];
                 egui::Grid::new("wirep").num_columns(2).show(ui, |ui| {
-                    ui.label("Wire number");
-                    ui.text_edit_singleline(&mut w2.number);
-                    ui.end_row();
+                    for &k in &conds {
+                        let c = &self.derived.conductors[k];
+                        let end = |e: Option<usize>| e.map(|i| crate::reports::pin_label(&self.project, &self.derived, i)).unwrap_or_else(|| "open".into());
+                        ui.label(format!("Wire {} → {}", end(c.ends[0]), end(c.ends[1])));
+                        let mut n = c.number.clone();
+                        if ui.add(egui::TextEdit::singleline(&mut n).desired_width(90.0).hint_text("number")).changed() {
+                            renumber.push((k, n));
+                        }
+                        ui.end_row();
+                    }
                     ui.label("Colour");
                     ui.text_edit_singleline(&mut w2.color);
                     ui.end_row();
@@ -295,11 +315,14 @@ impl App {
                     ui.label(net_wires.len().to_string());
                     ui.end_row();
                 });
-                ui.label("Changes apply to every segment of this connection.");
+                ui.label("Colour and cross-section apply to every segment of this connection.");
+                for (k, n) in renumber {
+                    crate::engine::set_conductor_number(&mut self.project, &self.derived, k, &n);
+                    changed = true;
+                }
                 if w2 != w {
                     for wid in net_wires {
                         if let Some(x) = self.project.wires.get_mut(&wid) {
-                            x.number = w2.number.clone();
                             x.color = w2.color.clone();
                             x.section = w2.section.clone();
                         }
@@ -621,6 +644,12 @@ impl App {
                             changed |= ui.radio_value(&mut p.settings.bom_layout, BomLayout::Template, "BOM_1 (Pos, No., Article, Description, Manufacturer, Devices)").changed();
                         });
                         ui.end_row();
+                        ui.label("Lists per =HLA");
+                        changed |= ui
+                            .checkbox(&mut p.settings.reports_per_hla, "Parts list and terminal plans per higher-level assignment, after its sheets")
+                            .on_hover_text("Takes effect when the reports are regenerated (Tools ▸ Regenerate Reports)")
+                            .changed();
+                        ui.end_row();
                         ui.label("Tree layout");
                         ui.horizontal(|ui| {
                             changed |= ui.radio_value(&mut p.settings.tree_layout, TreeLayout::Structure, "Structure folders (= / +)").changed();
@@ -632,11 +661,25 @@ impl App {
                     ui.strong("Connection");
                     egui::Grid::new("projp_con").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                         ui.label("Wire numbering");
-                        egui::ComboBox::from_id_salt("pnum").selected_text(format!("{:?}", p.settings.numbering)).show_ui(ui, |ui| {
-                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Number, "Number").changed();
-                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::SheetNumber, "Sheet.Number").changed();
-                            changed |= ui.selectable_value(&mut p.settings.numbering, WireNumbering::Signal, "Signal").changed();
+                        egui::ComboBox::from_id_salt("pnum").selected_text(p.settings.numbering.label()).show_ui(ui, |ui| {
+                            for v in WireNumbering::ALL {
+                                changed |= ui.selectable_value(&mut p.settings.numbering, v, v.label()).changed();
+                            }
                         });
+                        ui.end_row();
+                        ui.label("Wires show");
+                        egui::ComboBox::from_id_salt("pwlab").selected_text(p.settings.wire_label.label()).show_ui(ui, |ui| {
+                            for v in WireLabel::ALL {
+                                changed |= ui.selectable_value(&mut p.settings.wire_label, v, v.label()).changed();
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Signal name = wire number");
+                        let can = p.settings.numbering != WireNumbering::Signal;
+                        changed |= ui
+                            .add_enabled(can, egui::Checkbox::new(&mut p.settings.signal_from_wire, ""))
+                            .on_hover_text("Signals without a name of their own are named after the wire number of their first connection")
+                            .changed();
                         ui.end_row();
                         ui.label("Start value");
                         changed |= ui.add(egui::DragValue::new(&mut p.settings.number_start).range(0..=99999)).changed();

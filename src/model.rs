@@ -2,7 +2,7 @@
 //! Units: millimetres, sheet origin top-left, Y grows downward.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Id = u64;
 
@@ -534,9 +534,54 @@ impl Library {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WireNumbering {
+    /// 1, 2, 3 … through the project
     Number,
+    /// page.serial, restarting on every page: 3.1, 3.2 …
     SheetNumber,
+    /// page.column of the connection's start, a letter for more in one column: 3.4, 3.4a …
+    SheetColumn,
+    /// the device pin the connection starts from: -K1:13
+    DevicePin,
+    /// both ends of the connection: -K1:13/-X1:2
+    DevicePinBoth,
+    /// the signal name the connection carries
     Signal,
+}
+
+impl WireNumbering {
+    pub const ALL: [WireNumbering; 6] =
+        [WireNumbering::Number, WireNumbering::SheetNumber, WireNumbering::SheetColumn, WireNumbering::DevicePin, WireNumbering::DevicePinBoth, WireNumbering::Signal];
+    pub fn label(self) -> &'static str {
+        match self {
+            WireNumbering::Number => "Serial (1, 2, 3)",
+            WireNumbering::SheetNumber => "Page.serial (3.1)",
+            WireNumbering::SheetColumn => "Page.column (3.4)",
+            WireNumbering::DevicePin => "Device pin (-K1:13)",
+            WireNumbering::DevicePinBoth => "From/to pins (-K1:13/-X1:2)",
+            WireNumbering::Signal => "Signal name",
+        }
+    }
+}
+
+/// What a wire shows on the drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WireLabel {
+    #[default]
+    Number,
+    Signal,
+    /// wire number on one side of the wire, signal name on the other
+    Both,
+}
+
+impl WireLabel {
+    pub const ALL: [WireLabel; 3] = [WireLabel::Number, WireLabel::Signal, WireLabel::Both];
+    pub fn label(self) -> &'static str {
+        match self {
+            WireLabel::Number => "Wire number",
+            WireLabel::Signal => "Signal name",
+            WireLabel::Both => "Wire number + signal",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -551,6 +596,12 @@ pub struct Settings {
     pub terminals_interrupt: bool,
     /// Number user-named signals too (reference "All" option).
     pub number_all: bool,
+    /// What wires print on the drawing.
+    #[serde(default)]
+    pub wire_label: WireLabel,
+    /// Unnamed signals take the wire number of their first connection as their name.
+    #[serde(default)]
+    pub signal_from_wire: bool,
     pub sep_hla: String,
     pub sep_loc: String,
     pub sep_dev: String,
@@ -600,12 +651,21 @@ pub struct Settings {
     pub terminal_plan_start: u32,
     #[serde(default = "default_true")]
     pub terminal_plan_jumpers: bool,
+    /// Lists whose report sheets are numbered with the sheets, continuing the page serial
+    /// (set by Sheet Renumber), instead of BOM.1, TP.1, …
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serial_reports: Vec<ReportKind>,
     /// G17: how the Sheets and Devices trees are laid out (Tree Control Properties).
     #[serde(default)]
     pub tree_layout: TreeLayout,
     /// G18: layout of the generated bill-of-material sheets.
     #[serde(default)]
     pub bom_layout: BomLayout,
+    /// Parts lists and terminal plans per higher-level assignment: each =HLA gets its own parts
+    /// list pages and its strips' terminal plans, placed after that =HLA's sheets and grouped
+    /// with them.
+    #[serde(default = "default_true")]
+    pub reports_per_hla: bool,
 }
 
 /// Tree layout (G17): by structure folders (=/+) like the reference project, or flat like the
@@ -638,15 +698,19 @@ pub enum ProjectTemplate {
     IecA3,
     /// Cover, table of contents, circuit diagram, BOM and terminal list on the utility frame.
     UtilitySet,
+    /// Sample: DOL, reversing DOL and star-delta starters, each under its own =HLA, on the DACI
+    /// A3 frame with its cover.
+    StartersSample,
 }
 
 impl ProjectTemplate {
-    pub const ALL: [ProjectTemplate; 3] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet];
+    pub const ALL: [ProjectTemplate; 4] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet, ProjectTemplate::StartersSample];
     pub fn label(self) -> &'static str {
         match self {
             ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
             ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
             ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
+            ProjectTemplate::StartersSample => "Sample – DOL, reversing DOL and star-delta starters (DACI A3)",
         }
     }
 }
@@ -680,6 +744,8 @@ impl Default for Settings {
             number_start: 1,
             terminals_interrupt: true,
             number_all: false,
+            wire_label: WireLabel::Number,
+            signal_from_wire: false,
             sep_hla: "=".into(),
             sep_loc: "+".into(),
             sep_dev: "-".into(),
@@ -698,9 +764,11 @@ impl Default for Settings {
             terminal_plan_strips: vec![],
             terminal_plan_prefix: default_tp_prefix(),
             terminal_plan_start: 1,
+            serial_reports: vec![],
             terminal_plan_jumpers: true,
             tree_layout: TreeLayout::Structure,
             bom_layout: BomLayout::PerLocation,
+            reports_per_hla: true,
         }
     }
 }
@@ -1784,11 +1852,28 @@ pub struct Wire {
     pub a: Id,
     pub b: Id,
     #[serde(default)]
-    pub number: String,
-    #[serde(default)]
     pub color: String,
     #[serde(default)]
     pub section: String,
+}
+
+/// One end of a conductor: a device pin (device, pin number); (0, 0) is an open end, and a
+/// connection with no device at all is named by its first wire segment (segment id, u32::MAX).
+pub type WireEnd = (Id, u32);
+
+/// The number of one conductor, the physical wire between two device pins. A drawn connection
+/// joining several pins is several conductors, daisy-chained from pin to pin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireNo {
+    /// both ends, the smaller first
+    pub ends: [WireEnd; 2],
+    pub number: String,
+}
+
+impl WireNo {
+    pub fn key(a: WireEnd, b: WireEnd) -> [WireEnd; 2] {
+        if a <= b { [a, b] } else { [b, a] }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1915,6 +2000,10 @@ pub struct Project {
     /// Placed raster images on sheets (cover logo, photos, diagrams; G47).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub images: BTreeMap<Id, SheetImage>,
+    /// What each generated report shows, frozen at its last generation (report sheets draw
+    /// this; Tools ▸ Regenerate Reports refreshes it on demand).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub report_data: BTreeMap<ReportKind, crate::listpages::ReportData>,
     /// Lines, rectangles, circles, curves, polygons and revision clouds drawn on sheets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shapes: BTreeMap<Id, SheetShape>,
@@ -1925,6 +2014,9 @@ pub struct Project {
     /// Cables with numbered cores assigned to device pins (G41).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cables: BTreeMap<Id, Cable>,
+    /// Wire numbers, one per conductor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wire_numbers: Vec<WireNo>,
     /// Mounting plates with rails, ducts and device placements, one per location (G42).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plates: Vec<Plate>,
@@ -1959,9 +2051,11 @@ impl Project {
             change_marks: vec![],
             images: BTreeMap::new(),
             shapes: BTreeMap::new(),
+            report_data: BTreeMap::new(),
             translations: BTreeMap::new(),
             options: vec![],
             cables: BTreeMap::new(),
+            wire_numbers: vec![],
             plates: vec![],
             next_id: 1,
             rev: 1,
@@ -2217,19 +2311,51 @@ impl Project {
 
     /// New names for renumbering `ids` from `start` in project order (Sheet Renumber, guide
     /// p. 3406): (sheet, current name, new name). An error names a new name another sheet uses.
+    /// Report sheets (contents, BOM, terminal plan …) after the first renumbered sheet continue
+    /// the page serial: each takes the number after the sheet before it.
     pub fn renumber_plan(&self, ids: &[Id], start: u32) -> Result<Vec<(Id, String, String)>, String> {
         let mut out = vec![];
         let mut n = start;
-        for s in self.sheets.iter().filter(|s| ids.contains(&s.id)) {
-            out.push((s.id, s.name.clone(), n.to_string()));
-            n += 1;
+        // the report sheets among and after the chosen ones (parts lists and terminal plans
+        // per =HLA sit between the schematics) take the next number in turn
+        let first = self.sheets.iter().position(|s| ids.contains(&s.id));
+        for (i, s) in self.sheets.iter().enumerate() {
+            let report_after = first.map(|f| i > f).unwrap_or(false) && s.report.is_some();
+            if ids.contains(&s.id) || report_after {
+                out.push((s.id, s.name.clone(), n.to_string()));
+                n += 1;
+            }
         }
+        let changing: Vec<Id> = out.iter().map(|x| x.0).collect();
         for (_, _, new) in &out {
-            if let Some(o) = self.sheets.iter().find(|s| !ids.contains(&s.id) && &s.name == new) {
+            if let Some(o) = self.sheets.iter().find(|s| !changing.contains(&s.id) && &s.name == new) {
                 return Err(format!("sheet name {} is already used by another sheet ({})", new, o.title));
+            }
+            if out.iter().filter(|x| &x.2 == new).count() > 1 {
+                return Err(format!("sheet name {new} would be given twice"));
             }
         }
         Ok(out)
+    }
+
+    /// Serial names for the report sheets of `kind` (Settings::serial_reports): each takes the
+    /// number after the numbered sheet before it.
+    pub fn serial_report_names(&self, kind: ReportKind) -> Vec<String> {
+        let mut last: Option<u32> = None;
+        let mut out = vec![];
+        for s in &self.sheets {
+            let name = if s.report == Some(kind) {
+                let n = last.map(|l| l + 1).unwrap_or(1).to_string();
+                out.push(n.clone());
+                n
+            } else {
+                s.name.clone()
+            };
+            if let Ok(v) = name.parse::<u32>() {
+                last = Some(v);
+            }
+        }
+        out
     }
 
     pub fn renumber_sheets(&mut self, ids: &[Id], start: u32) -> Result<usize, String> {
@@ -2237,6 +2363,14 @@ impl Project {
         for (id, _, new) in &plan {
             if let Some(s) = self.sheets.iter_mut().find(|s| s.id == *id) {
                 s.name = new.clone();
+            }
+        }
+        // from now on regenerated pages of these lists keep continuing the serial
+        for (id, _, _) in &plan {
+            if let Some(k) = self.sheet(*id).and_then(|s| s.report) {
+                if !self.settings.serial_reports.contains(&k) {
+                    self.settings.serial_reports.push(k);
+                }
             }
         }
         self.touch();
@@ -3043,7 +3177,7 @@ impl Project {
                 let id = self.alloc();
                 self.wires.insert(
                     id,
-                    Wire { id, sheet, a: pair[0], b: pair[1], number: String::new(), color: String::new(), section: String::new() },
+                    Wire { id, sheet, a: pair[0], b: pair[1], color: String::new(), section: String::new() },
                 );
                 out.push(id);
             }
@@ -3456,7 +3590,7 @@ impl Project {
                     return None;
                 }
                 let (w1, w2) = (self.wires.get(&ws[0])?, self.wires.get(&ws[1])?);
-                if w1.number != w2.number || w1.color != w2.color || w1.section != w2.section {
+                if w1.color != w2.color || w1.section != w2.section {
                     return None;
                 }
                 let far = |w: &Wire| if w.a == *nid { w.b } else { w.a };
@@ -3767,6 +3901,43 @@ impl Project {
     }
 
     /// Terminals of the strip identified by its full designation (e.g. `"-X1"` or `"=A1+FIELD-X1"`).
+    /// Every terminal strip: designation → terminals in strip order (as
+    /// `strip_terminals_by_designation`), found in one pass over the devices.
+    pub fn terminal_strips(&self) -> HashMap<String, Vec<Id>> {
+        let mut by: HashMap<String, Vec<(u8, u32, (String, u64, String), Id)>> = HashMap::new();
+        for d in self.devices.values() {
+            if !self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                continue;
+            }
+            let tno = d.pin_names.values().next().cloned().unwrap_or_default();
+            let (has, ord) = match d.strip_order {
+                Some(o) => (0, o),
+                None => (1, u32::MAX),
+            };
+            by.entry(self.designation(d)).or_default().push((has, ord, terminal_natural_key(&tno), d.id));
+        }
+        by.into_iter()
+            .map(|(k, mut v)| {
+                v.sort();
+                (k, v.into_iter().map(|x| x.3).collect())
+            })
+            .collect()
+    }
+
+    /// Placed gates of every device, by device (one pass; for lists over many devices).
+    pub fn placed_gates_by_device(&self) -> HashMap<Id, Vec<&GateInst>> {
+        let mut m: HashMap<Id, Vec<&GateInst>> = HashMap::new();
+        for g in self.gates.values() {
+            if g.sheet.is_some() {
+                m.entry(g.device).or_default().push(g);
+            }
+        }
+        for v in m.values_mut() {
+            v.sort_by_key(|g| g.gate_no);
+        }
+        m
+    }
+
     pub fn strip_terminals_by_designation(&self, designation: &str) -> Vec<Id> {
         let mut v: Vec<(u8, u32, (String, u64, String), Id)> = self
             .devices

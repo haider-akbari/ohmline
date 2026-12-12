@@ -1,6 +1,6 @@
 //! Main menu bar laid out like the reference product's menus (same menus, order and
-//! shortcuts). Commands Ohmline does not have yet are shown greyed out, as the reference
-//! greys out commands that do not apply.
+//! shortcuts). Commands Ohmline does not have yet are hidden (`planned`); View ▸ Show
+//! Planned Commands lists them greyed out.
 
 use crate::app::*;
 use crate::engine;
@@ -20,6 +20,29 @@ pub(crate) fn item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool
         true
     } else {
         false
+    }
+}
+
+static SHOW_PLANNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether commands Ohmline does not have yet are listed (greyed) in the menus.
+pub(crate) fn show_planned() -> bool {
+    SHOW_PLANNED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_show_planned(on: bool) {
+    SHOW_PLANNED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A command of the reference product Ohmline does not have yet: hidden, unless View ▸
+/// Show Planned Commands lists them greyed out.
+pub(crate) fn planned(ui: &mut egui::Ui, label: &str, shortcut: &str) {
+    if show_planned() {
+        let mut b = egui::Button::new(label);
+        if !shortcut.is_empty() {
+            b = b.shortcut_text(shortcut);
+        }
+        ui.add_enabled(false, b).on_disabled_hover_text("Not available yet (planned)");
     }
 }
 
@@ -77,29 +100,37 @@ impl App {
                 });
                 ui.separator();
                 ui.menu_button("Import", |ui| {
-                    item(ui, "Drawing...", "", false);
-                    item(ui, "DXF/DWG...", "", false);
-                    item(ui, "Image...", "", false);
-                    item(ui, "Schematic", "", false);
+                    planned(ui, "Drawing...", "");
+                    let has_sheet = self.project.sheet(self.cur_sheet).is_some();
+                    if item(ui, "DXF Drawing (onto the sheet)...", "", has_sheet) {
+                        self.insert_dxf_from_file();
+                    }
+                    if item(ui, "Image (PNG / JPEG, onto the sheet)...", "", has_sheet) {
+                        self.insert_image_from_file();
+                    }
+                    planned(ui, "Schematic", "");
                 });
                 ui.menu_button("Export", |ui| {
-                    item(ui, "Drawing...", "", false);
-                    item(ui, "DXF/DWG...", "", false);
+                    planned(ui, "Drawing...", "");
+                    planned(ui, "DXF/DWG...", "");
                     if item(ui, "PDF...", "", true) {
                         self.export_pdf();
                     }
                     if item(ui, "Lists as CSV...", "", true) {
                         self.export_csv();
                     }
-                    item(ui, "As Image...", "", false);
+                    if item(ui, "Wire List for Panel Builder (CSV)...", "", true) {
+                        self.export_panel_wiring();
+                    }
+                    planned(ui, "As Image...", "");
                 });
                 ui.separator();
                 if item(ui, "Print...", &crate::keymap::label(crate::keymap::Cmd::Print), true) {
                     self.print_dialog();
                 }
-                item(ui, "Print Setup...", "", false);
+                planned(ui, "Print Setup...", "");
                 ui.separator();
-                item(ui, "<Recent Files>", "", false);
+                planned(ui, "<Recent Files>", "");
                 #[cfg(not(target_arch = "wasm32"))]
                 ui.separator();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -124,7 +155,7 @@ impl App {
                 if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                     self.start_paste();
                 }
-                item(ui, "Paste Extended", "Ctrl+Shift+V", false);
+                planned(ui, "Paste Extended", "Ctrl+Shift+V");
                 if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gate) && self.copy_selection() {
                     self.start_paste();
                 }
@@ -144,12 +175,12 @@ impl App {
                 if item(ui, "Unconnect Delete Signals", "", gate) {
                     self.unconnect_selected();
                 }
-                item(ui, "Unconnect Conductors/Hoses/Tubes", "", false);
+                planned(ui, "Unconnect Conductors/Hoses/Tubes", "");
                 ui.add_enabled_ui(false, |ui| {
                     ui.menu_button("Node", |_ui| {});
                 });
-                item(ui, "Adjust Segment Length", "", false);
-                item(ui, "Rotate Branch", "", false);
+                planned(ui, "Adjust Segment Length", "");
+                planned(ui, "Rotate Branch", "");
                 ui.separator();
                 if item(ui, "Rotate", "R", gate) {
                     self.rotate_selected();
@@ -163,10 +194,10 @@ impl App {
                 if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), gate) {
                     self.show_rotdlg = true;
                 }
-                item(ui, "Change Signals on Selected Pins", "Ctrl+W", false);
-                item(ui, "Assign Options...", "", false);
+                planned(ui, "Change Signals on Selected Pins", "Ctrl+W");
+                planned(ui, "Assign Options...", "");
                 ui.separator();
-                item(ui, "Contour...", "", false);
+                planned(ui, "Contour...", "");
                 ui.separator();
                 if item(ui, "Select all", &crate::keymap::label(crate::keymap::Cmd::SelectAll), has_sheet) {
                     self.select_all();
@@ -175,9 +206,9 @@ impl App {
                     self.select_next();
                 }
                 ui.separator();
-                item(ui, "Group Objects", "", false);
-                item(ui, "Ungroup Objects", "", false);
-                item(ui, "Select Group", "", false);
+                planned(ui, "Group Objects", "");
+                planned(ui, "Ungroup Objects", "");
+                planned(ui, "Select Group", "");
                 ui.separator();
                 if item(ui, "Search...", "F3", true) {
                     self.show_search = true;
@@ -202,9 +233,9 @@ impl App {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
                 }
                 ui.separator();
-                item(ui, "Levels...", "L", false);
+                planned(ui, "Levels...", "L");
                 check(ui, "Grid", "", &mut self.show_grid);
-                item(ui, "Rulers", "", false);
+                planned(ui, "Rulers", "");
                 check(ui, "Crosshairs", "", &mut self.crosshair);
                 check(ui, "Connection Types", "", &mut self.connection_types);
                 check(ui, "Open Connection Ends", "", &mut self.mark_open_ends);
@@ -252,21 +283,21 @@ impl App {
                 if item(ui, "Properties", "", any) {
                     self.open_props_for_sel();
                 }
-                item(ui, "DB Object Relations", "", false);
+                planned(ui, "DB Object Relations", "");
                 ui.separator();
                 check(ui, "Preview Window", "", &mut self.show_preview);
-                item(ui, "3D Preview Window", "", false);
+                planned(ui, "3D Preview Window", "");
                 if item(ui, "Device Table", "", true) {
                     self.show_device_table = true;
                 }
                 if item(ui, "Sheet Table", "", true) {
                     self.open_report(4);
                 }
-                item(ui, "Pin Table", "", false);
+                planned(ui, "Pin Table", "");
                 if item(ui, "Connection Table", "", true) {
                     self.open_report(2);
                 }
-                item(ui, "Cabling Table", "", false);
+                planned(ui, "Cabling Table", "");
                 if item(ui, "Terminal Table", "", true) {
                     self.open_report(3);
                 }
@@ -274,9 +305,26 @@ impl App {
                     self.open_report(0);
                 }
                 check(ui, "Status Bar", "", &mut self.show_status);
+                let mut l = self.layout;
+                check(ui, "Project Tree", "", &mut l.tree);
+                check(ui, "Component Database", "", &mut l.database);
+                check(ui, "Messages and Tables", "", &mut l.output);
+                if l != self.layout {
+                    self.focus_saved = None;
+                    self.set_layout(l);
+                }
+                let mut sp = show_planned();
+                if check(ui, "Show Planned Commands", "", &mut sp) {
+                    set_show_planned(sp);
+                    crate::prefs::store("show_planned", &sp);
+                }
+                let mut focus = self.focus_saved.is_some();
+                if check(ui, "Focus on the Drawing", &crate::keymap::label(crate::keymap::Cmd::FocusDrawing), &mut focus) {
+                    self.toggle_focus_drawing();
+                }
                 ui.separator();
-                item(ui, "Workspace Configurations...", "", false);
-                item(ui, "Clipboard Window", "", false);
+                planned(ui, "Workspace Configurations...", "");
+                planned(ui, "Clipboard Window", "");
                 ui.separator();
                 if item(ui, "Refresh", "F5", true) {
                     self.project.touch();
@@ -286,7 +334,7 @@ impl App {
                 if item(ui, "Sheet...", "", true) {
                     self.open_new_sheet_dialog(None);
                 }
-                item(ui, "Shared Sheet", "", false);
+                planned(ui, "Shared Sheet", "");
                 if item(ui, "Field", "", has_sheet) {
                     self.tool = Tool::Field { start: None };
                 }
@@ -299,11 +347,11 @@ impl App {
                         self.start_place_comp(&n, v);
                     }
                 }
-                item(ui, "Block...", "", false);
+                planned(ui, "Block...", "");
                 if item(ui, "Macro...", "", true) {
                     self.macro_dialog = Some(Default::default());
                 }
-                item(ui, "Dynamic Symbol", "", false);
+                planned(ui, "Dynamic Symbol", "");
                 ui.add_enabled_ui(has_sheet, |ui| {
                     ui.menu_button("Graphic", |ui| {
                         if item(ui, "Image (PNG)...", "", true) {
@@ -321,24 +369,24 @@ impl App {
                         }
                     });
                 });
-                item(ui, "Dimension", "M", false);
-                item(ui, "Running Dimension", "", false);
+                planned(ui, "Dimension", "M");
+                planned(ui, "Running Dimension", "");
                 if item(ui, "Text...", "T", has_sheet) {
                     self.tool = Tool::Text;
                 }
-                item(ui, "Contour...", "", false);
-                item(ui, "Attribute Text...", "", false);
-                item(ui, "Variant Text...", "", false);
+                planned(ui, "Contour...", "");
+                planned(ui, "Attribute Text...", "");
+                planned(ui, "Variant Text...", "");
                 ui.separator();
                 if item(ui, "Connection", &crate::keymap::label(crate::keymap::Cmd::Connect), has_sheet) {
                     self.tool = Tool::Wire(vec![]);
                 }
-                item(ui, "Curve Connection", "", false);
+                planned(ui, "Curve Connection", "");
                 if item(ui, "Multi-Connection (Batch)", &crate::keymap::label(crate::keymap::Cmd::BatchConnect), has_sheet) {
                     self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
                 }
-                item(ui, "Reconnect Connection", "", false);
-                item(ui, "Connect Open End", "", false);
+                planned(ui, "Reconnect Connection", "");
+                planned(ui, "Connect Open End", "");
                 ui.add_enabled_ui(has_sheet, |ui| {
                     ui.menu_button("Autoconnect", |ui| {
                         if item(ui, "Inside Area", "", true) {
@@ -352,12 +400,12 @@ impl App {
                         }
                     });
                 });
-                item(ui, "Default Wire", "", false);
-                item(ui, "Default Hose/Tube", "", false);
-                item(ui, "Update connector pin terminal", "", false);
-                item(ui, "Cable...", "", false);
-                item(ui, "Node", "", false);
-                item(ui, "Template Symbol", "/", false);
+                planned(ui, "Default Wire", "");
+                planned(ui, "Default Hose/Tube", "");
+                planned(ui, "Update connector pin terminal", "");
+                planned(ui, "Cable...", "");
+                planned(ui, "Node", "");
+                planned(ui, "Template Symbol", "/");
                 ui.separator();
                 if item(ui, "Signal Reference (outgoing)", "", has_sheet) {
                     self.start_place_comp("SIG-OUT", 1);
@@ -366,21 +414,21 @@ impl App {
                     self.start_place_comp("SIG-IN", 1);
                 }
                 ui.separator();
-                item(ui, "Mount...", "", false);
-                item(ui, "Cable Duct...", "", false);
+                planned(ui, "Mount...", "");
+                planned(ui, "Cable Duct...", "");
                 ui.separator();
-                item(ui, "Object...", "", false);
-                item(ui, "File...", "", false);
+                planned(ui, "Object...", "");
+                planned(ui, "File...", "");
             });
             ui.menu_button("Format", |ui| {
                 if item(ui, "Connection Properties...", "", matches!(self.sel, Some(Sel::Wire(_)))) {
                     self.open_props_for_sel();
                 }
-                item(ui, "Assembly Properties...", "", false);
+                planned(ui, "Assembly Properties...", "");
                 if item(ui, "Device Properties...", "", gate) {
                     self.open_props_for_sel();
                 }
-                item(ui, "Symbol Properties...", "", false);
+                planned(ui, "Symbol Properties...", "");
                 if item(ui, "Text Properties...", "", matches!(self.sel, Some(Sel::Text(_)))) {
                     self.open_props_for_sel();
                 }
@@ -397,10 +445,10 @@ impl App {
                 if item(ui, "Field Properties...", "", matches!(self.sel, Some(Sel::Field(_)))) {
                     self.open_props_for_sel();
                 }
-                item(ui, "Signal Class Properties...", "", false);
-                item(ui, "Supply Properties...", "", false);
-                item(ui, "Dimension Properties...", "", false);
-                item(ui, "Group Properties...", "", false);
+                planned(ui, "Signal Class Properties...", "");
+                planned(ui, "Supply Properties...", "");
+                planned(ui, "Dimension Properties...", "");
+                planned(ui, "Group Properties...", "");
                 ui.separator();
                 if item(ui, "Plot Frame (Sheet Format)...", "", true) {
                     self.show_frame_editor = true;
@@ -430,12 +478,19 @@ impl App {
                 if item(ui, "Start Database Editor", "", true) {
                     self.open_editor();
                 }
-                item(ui, "Customize...", "", false);
+                planned(ui, "Customize...", "");
                 ui.separator();
                 if item(ui, "Verify", "", true) {
                     self.run_check();
                 }
-                item(ui, "Calculation", "", false);
+                planned(ui, "Calculation", "");
+                let n_stale = self.stale_reports.len();
+                if item(ui, &if n_stale > 0 { format!("Regenerate Reports ({n_stale} out of date)") } else { "Regenerate Reports".to_string() }, "", n_stale > 0) {
+                    self.regenerate_reports(false);
+                }
+                if item(ui, "Regenerate All Reports", "", self.project.sheets.iter().any(|s| s.report.is_some())) {
+                    self.regenerate_reports(true);
+                }
                 ui.menu_button("Reports", |ui| {
                     // Sheet: the lists as sheets of the project (inserted again = brought up to date)
                     ui.menu_button("Sheet", |ui| {
@@ -455,8 +510,8 @@ impl App {
                                 }
                             }
                         }
-                        item(ui, "Cables", "", false);
-                        item(ui, "Hoses/Tubes", "", false);
+                        planned(ui, "Cables", "");
+                        planned(ui, "Hoses/Tubes", "");
                         ui.separator();
                         if item(ui, "Update All Report Sheets", "", true) {
                             self.update_all_report_sheets();
@@ -487,7 +542,7 @@ impl App {
                     self.show_translations = true;
                 }
                 ui.separator();
-                item(ui, "Reload Settings...", "", false);
+                planned(ui, "Reload Settings...", "");
                 if item(ui, "Settings...", "S", true) {
                     self.checkpoint();
                     self.props = Some(Props::Project);
@@ -496,7 +551,7 @@ impl App {
                     self.checkpoint();
                     self.props = Some(Props::Project);
                 }
-                item(ui, "Fluid Settings...", "", false);
+                planned(ui, "Fluid Settings...", "");
             });
             ui.menu_button("Add-ons", |ui| {
                 // grouped like the reference installation's add-ons
@@ -533,6 +588,9 @@ impl App {
                     }
                     if item(ui, "Create Panel Wire List", "", true) {
                         self.insert_report_sheets(ReportKind::WireList);
+                    }
+                    if item(ui, "Wire List for Panel Builder (CSV)...", "", true) {
+                        self.export_panel_wiring();
                     }
                 });
                 ui.menu_button("EXCEL Documents", |ui| {
@@ -688,7 +746,7 @@ impl App {
             if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                 self.start_paste();
             }
-            item(ui, "Paste Extended", "Ctrl+Shift+V", false);
+            planned(ui, "Paste Extended", "Ctrl+Shift+V");
             if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gate) && self.copy_selection() {
                 self.start_paste();
             }
@@ -702,7 +760,7 @@ impl App {
             if item(ui, "Adjust Zoom", "J", true) {
                 self.adjust_zoom();
             }
-            item(ui, "Open Referenced Sheets Read-Only", "", false);
+            planned(ui, "Open Referenced Sheets Read-Only", "");
             ui.separator();
             if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), gate) {
                 self.start_follow_move();
@@ -730,7 +788,7 @@ impl App {
             if item(ui, "Delete", "Delete", any) {
                 self.delete_selected();
             }
-            item(ui, "Lock Objects", "Ctrl+L", false);
+            planned(ui, "Lock Objects", "Ctrl+L");
             if item(ui, "Unconnect Keep Signal", "", gate) {
                 self.unconnect_selected();
             }
@@ -759,7 +817,7 @@ impl App {
                 }
             }
             if comp_gate {
-                item(ui, "Swap Symbol", "", false);
+                planned(ui, "Swap Symbol", "");
             }
             // Jump: the other placed symbols of the device (master <-> slaves), or the other
             // occurrences of a signal reference
@@ -803,10 +861,10 @@ impl App {
             if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", any) {
                 self.highlight_selected_signal();
             }
-            item(ui, "Signal Format...", "", false);
+            planned(ui, "Signal Format...", "");
             ui.separator();
             if sig_dev.is_none() {
-                item(ui, "Ignore for Cabling Table", "", false);
+                planned(ui, "Ignore for Cabling Table", "");
                 ui.separator();
             }
             if item(ui, "Sheet Properties...", "", true) {
@@ -874,7 +932,7 @@ impl App {
                     }
                 });
             }
-            item(ui, "Symbol Properties...", "", false);
+            planned(ui, "Symbol Properties...", "");
         });
     }
 }

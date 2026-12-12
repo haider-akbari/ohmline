@@ -341,6 +341,12 @@ pub struct App {
     pub(crate) mark_open_ends: bool,
     pub(crate) show_preview: bool,
     pub(crate) show_status: bool,
+    /// which side panels are open (kept between runs)
+    pub(crate) layout: PanelLayout,
+    /// a pane's ✕ was clicked this frame (0 tree, 1 database, 2 messages)
+    pub(crate) pane_close: Option<u8>,
+    /// Focus on the drawing: the layout to go back to
+    pub(crate) focus_saved: Option<PanelLayout>,
     pub(crate) show_device_table: bool,
     pub(crate) devtable_filter: [String; 5],
     pub(crate) new_sheet: Option<NewSheetDraft>,
@@ -376,6 +382,19 @@ pub struct App {
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
     pub(crate) lib_prompt: Option<LibPrompt>,
+    /// W3: where the drawing is, and whether it (not a dialog) was clicked last
+    pub(crate) canvas_rect: Rect,
+    pub(crate) canvas_focus: bool,
+    /// Recovery copies: `None` until the copy left by the last run was checked; then the
+    /// revision last copied (`Some(None)`: none kept)
+    pub(crate) autosave_rev: Option<Option<u64>>,
+    pub(crate) autosave_at: f64,
+    /// a recovery copy waiting for Restore / Discard
+    pub(crate) recover: Option<crate::autosave::Snapshot>,
+    /// generated lists that no longer match the project (marked, regenerated on demand)
+    pub(crate) stale_reports: Vec<ReportKind>,
+    /// W2: library changes not yet written to its file
+    pub(crate) lib_unsaved: bool,
     /// Web build: a file command waiting for the asynchronous save to finish.
     #[cfg(target_arch = "wasm32")]
     pub(crate) after_save: Option<FileAct>,
@@ -412,6 +431,7 @@ pub(crate) struct NewSheetDraft {
 impl App {
     pub fn new(ctx: &egui::Context, shot: Option<PathBuf>, open: Option<PathBuf>) -> Self {
         setup_style(ctx);
+        crate::menus::set_show_planned(crate::prefs::load("show_planned").unwrap_or(false));
         let lib_path = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
@@ -577,6 +597,9 @@ impl App {
             mark_open_ends: true,
             show_preview: true,
             show_status: true,
+            layout: crate::prefs::load("layout").unwrap_or_else(|| PanelLayout::for_width(ctx.content_rect().width())),
+            focus_saved: None,
+            pane_close: None,
             show_device_table: false,
             devtable_filter: Default::default(),
             new_sheet: None,
@@ -599,6 +622,13 @@ impl App {
             tr_draft: ("de".into(), String::new(), String::new()),
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
+            lib_unsaved: false,
+            stale_reports: vec![],
+            autosave_rev: None,
+            autosave_at: 0.0,
+            recover: None,
+            canvas_rect: Rect::NOTHING,
+            canvas_focus: true,
             #[cfg(target_arch = "wasm32")]
             after_save: None,
             #[cfg(target_arch = "wasm32")]
@@ -711,11 +741,20 @@ impl App {
             if engine::sync_signal_refs(&mut self.project, &self.derived) {
                 self.derived = engine::compute(&self.project);
             }
-            // report sheets follow the data: a page set that no longer matches is redone
-            // before anything draws or exports it (G26)
-            if crate::reports::sync_report_sheets(&mut self.project, &self.derived) {
-                self.derived = engine::compute(&self.project);
-                self.ensure_sheet();
+            // report sheets keep what they showed when generated: lists the data no longer
+            // matches are marked out of date and regenerated on demand
+            if self.project.report_data.len() < ReportKind::ALL.iter().filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k))).count() {
+                crate::reports::freeze_missing_reports(&mut self.project, &self.derived);
+            }
+            self.stale_reports = crate::reports::stale_reports(&self.project, &self.derived);
+            for k in &self.stale_reports {
+                let sheet = self.project.sheets.iter().find(|s| s.report == Some(*k)).map(|s| s.id);
+                self.derived.checks.push(engine::Check {
+                    severity: engine::Severity::Warning,
+                    text: format!("{} is out of date: Tools ▸ Regenerate Reports", k.title()),
+                    sheet,
+                    at: None,
+                });
             }
             if let Some(k) = self.hi_net {
                 if k >= self.derived.potentials.len() {
@@ -817,6 +856,11 @@ impl App {
                 // saved here, so a cancelled or failed Open keeps the edits dirty (G27); New,
                 // Close and a successful Open replace the project anyway, Exit closes.
                 self.pending_file = None;
+                // "No" on Exit: the changes were given up on purpose, so no recovery copy
+                if act == FileAct::Exit && self.autosave_rev.is_some() {
+                    crate::autosave::clear();
+                    self.autosave_rev = Some(None);
+                }
                 self.run_file_cmd(act, ctx);
             }
             (Some(_), _) | (None, false) => self.pending_file = None,
@@ -836,7 +880,8 @@ impl App {
     }
 
     /// Replace the project with the one read from `path` (G15: no sheet open afterwards).
-    pub(crate) fn load_project_text(&mut self, path: PathBuf, text: Result<String, String>) {
+    /// Returns whether the project was read (W1: only then may the web build save over the file).
+    pub(crate) fn load_project_text(&mut self, path: PathBuf, text: Result<String, String>) -> bool {
         match text.and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
             Ok(mut p) => {
                 p.upgrade_frame();
@@ -857,8 +902,12 @@ impl App {
                 self.need_fit = true;
                 self.saved_rev = self.project.rev;
                 self.log(format!("I - Project opened: {}", path.display()));
+                true
             }
-            Err(e) => self.log(format!("E - Could not open {}: {e}", path.display())),
+            Err(e) => {
+                self.log(format!("E - Could not open {}: {e}", path.display()));
+                false
+            }
         }
     }
 
@@ -1248,6 +1297,26 @@ impl App {
         }
     }
 
+    /// The wire list for the panel builder, as one CSV file.
+    pub(crate) fn export_panel_wiring(&mut self) {
+        self.refresh();
+        let t = reports::panel_wiring(&self.project, &self.derived);
+        let name = format!("{} - {}.csv", self.project.name, t.title);
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::download(&name, "text/csv", t.to_csv().as_bytes(), false);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return };
+            match std::fs::write(&file, t.to_csv()) {
+                Ok(()) => self.log(format!("I - Wire list for panel builder: {} wires written to {}", t.rows.len(), file.display())),
+                Err(e) => self.log(format!("E - Wire list not written: {e}")),
+            }
+        }
+    }
+
     pub(crate) fn export_csv(&mut self) {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
@@ -1278,6 +1347,7 @@ impl App {
             reports::bom(&self.project),
             reports::devices(&self.project),
             reports::wires(&self.project, &self.derived),
+            reports::panel_wiring(&self.project, &self.derived),
             reports::terminals(&self.project, &self.derived),
             reports::sheets(&self.project),
         ]
@@ -1286,6 +1356,8 @@ impl App {
     pub(crate) fn save_library(&mut self) {
         #[cfg(target_arch = "wasm32")]
         {
+            // W2: unsaved until the browser reports the file written
+            self.lib_unsaved = true;
             match serde_json::to_string_pretty(&self.lib) {
                 Ok(s) => crate::web::lib_save(s, false),
                 Err(e) => self.log(format!("E - Library save failed: {e}")),
@@ -1294,8 +1366,14 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string())) {
-            Ok(()) => self.log(format!("I - Library saved to {}", self.lib_path.display())),
-            Err(e) => self.log(format!("E - Library save failed: {e}")),
+            Ok(()) => {
+                self.lib_unsaved = false;
+                self.log(format!("I - Library saved to {}", self.lib_path.display()))
+            }
+            Err(e) => {
+                self.lib_unsaved = true;
+                self.log(format!("E - Library save failed: {e}"))
+            }
         }
     }
 
@@ -1388,11 +1466,7 @@ impl App {
     pub(crate) fn run_numbering(&mut self) {
         self.checkpoint();
         let n = engine::number_wires(&mut self.project);
-        let mode = match self.project.settings.numbering {
-            WireNumbering::Number => "Number",
-            WireNumbering::SheetNumber => "Sheet.Number",
-            WireNumbering::Signal => "Signal",
-        };
+        let mode = self.project.settings.numbering.label();
         self.log(format!("I - Wire numbering ({mode}) completed: {n} new numbers"));
     }
 
@@ -1981,6 +2055,7 @@ impl App {
     pub(crate) fn canvas(&mut self, ui: &mut egui::Ui) {
         self.sheet_tab_bar(ui);
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
+        self.canvas_rect = resp.rect;
         let rect = resp.rect;
         // U7: working on the sheet takes keyboard focus away from any toolbar widget
         if resp.clicked_by(egui::PointerButton::Primary) || resp.drag_started() || resp.secondary_clicked() {
@@ -2157,6 +2232,30 @@ impl App {
         }
         self.draw_tool_preview(&mut pen, &clip, rect);
         self.draw_overlays(&mut pen, &clip, rect, mid_start);
+        drop(pen);
+        self.stale_report_mark(ui, rect);
+    }
+
+    /// A report sheet whose list no longer matches the project: a mark over the drawing
+    /// (screen only, never printed) with a button that regenerates the reports.
+    fn stale_report_mark(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(kind) = self.project.sheet(self.cur_sheet).and_then(|s| s.report) else { return };
+        if !self.stale_reports.contains(&kind) {
+            return;
+        }
+        let r = Rect::from_min_size(rect.min + vec2(12.0, 10.0), vec2(470.0, 30.0));
+        ui.painter().rect(r, 4.0, Color32::from_rgb(255, 236, 200), Stroke::new(1.0, Color32::from_rgb(214, 120, 0)), StrokeKind::Inside);
+        ui.painter().text(
+            r.left_center() + vec2(10.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            format!("⚠ {} is out of date", kind.title()),
+            FontId::proportional(13.0),
+            Color32::from_rgb(150, 60, 0),
+        );
+        let b = Rect::from_min_size(r.right_top() + vec2(-168.0, 4.0), vec2(160.0, 22.0));
+        if ui.put(b, egui::Button::new("Regenerate Reports")).on_hover_text("Bring every out-of-date list up to date (Tools ▸ Regenerate Reports)").clicked() {
+            self.regenerate_reports(false);
+        }
     }
 
 }
@@ -2405,6 +2504,122 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+/// Reports regenerated on demand.
+impl App {
+    /// Tools ▸ Regenerate Reports: bring the out-of-date lists (all with `all`) up to date.
+    pub(crate) fn regenerate_reports(&mut self, all: bool) {
+        self.refresh();
+        let kinds = if all { vec![] } else { self.stale_reports.clone() };
+        if !all && kinds.is_empty() {
+            self.log("I - All reports are up to date");
+            return;
+        }
+        self.checkpoint();
+        let done = crate::reports::regenerate_reports(&mut self.project, &kinds);
+        self.ensure_sheet();
+        self.refresh();
+        let names: Vec<&str> = done.iter().map(|k| k.title()).collect();
+        self.log(format!("I - Reports regenerated: {}", names.join(", ")));
+    }
+}
+
+/// Recovery copies of unsaved work (see `autosave`).
+impl App {
+    /// The copy left by the last run was checked: offer it, or start keeping copies.
+    pub(crate) fn found_autosave(&mut self, snap: Option<crate::autosave::Snapshot>) {
+        self.autosave_rev = Some(None);
+        if let Some(s) = snap {
+            self.recover = Some(s);
+        }
+    }
+
+    /// Called once a frame: copy a changed, unsaved project every `EVERY_SECS`; remove the
+    /// copy once the project is saved.
+    pub(crate) fn autosave_tick(&mut self, ctx: &egui::Context) {
+        if self.shot.is_some() || cfg!(test) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.autosave_rev.is_none() {
+            self.found_autosave(crate::autosave::load());
+        }
+        // not before the last run's copy was answered for: it must not be overwritten
+        let Some(kept) = self.autosave_rev else { return };
+        if self.recover.is_some() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        if self.dirty() {
+            if kept != Some(self.project.rev) && (kept.is_none() || now - self.autosave_at >= crate::autosave::EVERY_SECS) {
+                if let Ok(text) = serde_json::to_string(&self.project) {
+                    crate::autosave::put(&crate::autosave::Snapshot {
+                        name: self.project.name.clone(),
+                        path: self.path.as_ref().map(|p| p.display().to_string()),
+                        saved: crate::autosave::now(),
+                        text,
+                    });
+                    self.autosave_rev = Some(Some(self.project.rev));
+                    self.autosave_at = now;
+                }
+            }
+            // check again when the half minute is up, even if nothing else repaints
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(crate::autosave::EVERY_SECS));
+        } else if kept.is_some() {
+            crate::autosave::clear();
+            self.autosave_rev = Some(None);
+        }
+    }
+
+    /// "Recover unsaved work?" shown on start when the last run left a copy.
+    pub(crate) fn recover_dialog(&mut self, ctx: &egui::Context) {
+        let Some(snap) = self.recover.clone() else { return };
+        let mut choice = None;
+        crate::dialog::Dialog::new("Recover Unsaved Work").show(ctx, |ui| {
+            ui.set_max_width(440.0);
+            ui.label(format!(
+                "Ohmline closed before project '{}' was saved. A recovery copy was kept {}.",
+                snap.name,
+                crate::autosave::age(snap.saved, crate::autosave::now())
+            ));
+            if let Some(p) = &snap.path {
+                ui.label(format!("File: {p}"));
+            }
+            ui.add_space(4.0);
+            ui.label("Restore opens the copy with its changes unsaved; Discard deletes it.");
+            ui.add_space(6.0);
+            choice = crate::dialog::buttons(ui, &[("Restore", true), ("Discard", true)]);
+        });
+        match choice {
+            Some(0) => {
+                self.recover = None;
+                let path = snap.path.clone().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("{}.ohm", snap.name)));
+                if self.load_project_text(path, Ok(snap.text)) {
+                    // the web build cannot write to the original file again without a picker
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        self.path = None;
+                        crate::web::project_forget();
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if snap.path.is_none() {
+                        self.path = None;
+                    }
+                    self.saved_rev = u64::MAX;
+                    self.log("I - Unsaved work restored from the recovery copy: save it to keep it");
+                } else {
+                    crate::autosave::clear();
+                }
+            }
+            Some(1) => {
+                self.recover = None;
+                crate::autosave::clear();
+                self.log("I - Recovery copy discarded");
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Web build: results of the browser's asynchronous file requests, and the question on load.
 #[cfg(target_arch = "wasm32")]
 impl App {
@@ -2433,17 +2648,31 @@ impl App {
                         self.lib = l;
                         self.lib_path = PathBuf::from(name);
                         self.lib_prompt = None;
+                        self.lib_unsaved = false;
+                        crate::web::lib_accept(true);
                     }
-                    Err(e) => self.log(format!("E - {name} is not an Ohmline library: {e}")),
+                    Err(e) => {
+                        crate::web::lib_accept(false);
+                        self.log(format!("E - {name} is not an Ohmline library: {e}; the linked library is unchanged"));
+                    }
                 },
                 Incoming::LibNeedsReconnect { name } => self.lib_prompt = Some(LibPrompt::Reconnect(name)),
                 Incoming::LibNone => self.lib_prompt = Some(LibPrompt::Link),
+                Incoming::LibSaveAborted => {
+                    if self.lib_unsaved {
+                        self.log("W - Library not saved: its changes are kept in memory only (File ▸ Component Database ▸ Save Library)".to_string());
+                    }
+                }
                 Incoming::LibSaved { name } => {
                     self.lib_path = PathBuf::from(&name);
                     self.lib_prompt = None;
+                    self.lib_unsaved = false;
                     self.log(format!("I - Library saved to {name} on this PC"));
                 }
-                Incoming::ProjectOpened { name, text } => self.load_project_text(PathBuf::from(name), Ok(text)),
+                Incoming::ProjectOpened { name, text } => {
+                    let ok = self.load_project_text(PathBuf::from(name), Ok(text));
+                    crate::web::project_accept(ok);
+                }
                 Incoming::ProjectSaved { name, rev } => {
                     self.log(format!("I - Project saved to {name}"));
                     self.path = Some(PathBuf::from(name));
@@ -2485,6 +2714,7 @@ impl App {
                         self.log(format!("E - {e}"));
                     }
                 }
+                Incoming::Autosave(json) => self.found_autosave(json.as_deref().and_then(crate::autosave::parse)),
                 Incoming::Info(t) => self.log(t),
                 Incoming::Error(e) => self.log(format!("E - {e}")),
             }
@@ -2528,6 +2758,7 @@ impl App {
 
     /// File ▸ Component Database ▸ Save As...: write the library to a new file and link it.
     pub(crate) fn save_library_as(&mut self) {
+        self.lib_unsaved = true;
         match serde_json::to_string_pretty(&self.lib) {
             Ok(s) => crate::web::lib_save(s, true),
             Err(e) => self.log(format!("E - Library save failed: {e}")),
@@ -2554,6 +2785,7 @@ impl eframe::App for App {
         self.poll_web(&ctx);
         self.handle_keys(&ctx);
         self.refresh();
+        self.autosave_tick(&ctx);
         let sheet_part = self
             .project
             .sheet(self.cur_sheet)
@@ -2569,20 +2801,22 @@ impl eframe::App for App {
             })
             .unwrap_or_default();
         let title = format!(
-            "{}{} - Ohmline{}",
+            "{}{}{} - Ohmline{}",
             self.project.name,
             if self.project.rev != self.saved_rev { "*" } else { "" },
+            if self.lib_unsaved { " (library not saved)" } else { "" },
             sheet_part
         );
         #[cfg(target_arch = "wasm32")]
         {
-            let st = (title.clone(), self.dirty());
+            let st = (title.clone(), self.dirty() || self.lib_unsaved);
             if st != self.web_state {
                 crate::web::set_state(&st.0, st.1);
                 self.web_state = st;
             }
             self.lib_prompt_dialog(&ctx);
         }
+        self.recover_dialog(&ctx);
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
@@ -2596,21 +2830,59 @@ impl eframe::App for App {
         }
         egui::Panel::bottom("gfxbar").frame(bar).exact_size(30.0).show(ui, |ui| self.graphics_bar(ui));
         egui::Panel::bottom("shapebar").frame(bar).exact_size(30.0).show(ui, |ui| self.shape_bar(ui));
-        egui::Panel::bottom("output")
-            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
-            .resizable(true)
-            .default_size(222.0)
-            .show(ui, |ui| self.bottom_area(ui));
-        egui::Panel::left("tree")
-            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
-            .resizable(true)
-            .default_size(372.0)
-            .show(ui, |ui| self.left_panel(ui));
-        egui::Panel::right("database")
-            .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 4)))
-            .resizable(true)
-            .default_size(366.0)
-            .show(ui, |ui| self.right_panel(ui));
+        // collapsible side panels: × closes one, the strip left at its edge opens it again
+        let mut l = self.layout;
+        if l.output {
+            egui::Panel::bottom("output")
+                .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+                .resizable(true)
+                .default_size(222.0)
+                .show(ui, |ui| self.bottom_area(ui));
+        } else {
+            egui::Panel::bottom("output_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if Self::panel_strip(ui, "▴ Messages", "Show the messages and tables") {
+                        l.output = true;
+                    }
+                });
+            });
+        }
+        if l.tree {
+            egui::Panel::left("tree")
+                .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+                .resizable(true)
+                .default_size(372.0)
+                .show(ui, |ui| self.left_panel(ui));
+        } else {
+            egui::Panel::left("tree_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
+                if Self::panel_strip(ui, "▸", "Show the project tree") {
+                    l.tree = true;
+                }
+            });
+        }
+        if l.database {
+            egui::Panel::right("database")
+                .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 4)))
+                .resizable(true)
+                .default_size(366.0)
+                .show(ui, |ui| self.right_panel(ui));
+        } else {
+            egui::Panel::right("database_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
+                if Self::panel_strip(ui, "◂", "Show the component database") {
+                    l.database = true;
+                }
+            });
+        }
+        match self.pane_close.take() {
+            Some(0) => l.tree = false,
+            Some(1) => l.database = false,
+            Some(2) => l.output = false,
+            _ => {}
+        }
+        if l != self.layout {
+            self.focus_saved = None;
+            self.set_layout(l);
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS_BG)).show(ui, |ui| self.canvas(ui));
 
         self.dialogs(&ctx);
@@ -2643,6 +2915,51 @@ impl eframe::App for App {
             }
         }
     }
+}
+
+/// The side panels around the drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PanelLayout {
+    /// project tree (left)
+    pub tree: bool,
+    /// component database (right)
+    pub database: bool,
+    /// messages and tables (bottom)
+    pub output: bool,
+}
+
+impl PanelLayout {
+    /// First start: a narrow window keeps the drawing wide by closing the database panel.
+    pub(crate) fn for_width(w: f32) -> Self {
+        PanelLayout { tree: true, database: !(w > 0.0 && w < 1100.0), output: true }
+    }
+}
+
+impl App {
+    pub(crate) fn set_layout(&mut self, l: PanelLayout) {
+        if l != self.layout {
+            self.layout = l;
+            crate::prefs::store("layout", &l);
+        }
+    }
+
+    /// Hide every side panel, or bring back the ones that were open.
+    pub(crate) fn toggle_focus_drawing(&mut self) {
+        match self.focus_saved.take() {
+            Some(l) => self.set_layout(l),
+            None => {
+                self.focus_saved = Some(self.layout);
+                self.set_layout(PanelLayout { tree: false, database: false, output: false });
+            }
+        }
+    }
+
+    /// A thin strip at a closed panel's edge with a button that opens it again.
+    fn panel_strip(ui: &mut egui::Ui, glyph: &str, tip: &str) -> bool {
+        ui.add_space(4.0);
+        ui.add(egui::Button::new(egui::RichText::new(glyph).size(13.0)).frame(false)).on_hover_text(tip).clicked()
+    }
+
 }
 
 /// File commands that replace or close the project.
@@ -2764,6 +3081,48 @@ mod tests {
         app.refresh();
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
         assert!(pdf.contains("SIDE_VIEW_DXF"));
+    }
+
+    /// Scale check of the whole program on a large project: `OHM_BIG=big.ohm cargo test
+    /// --release big_project_frames -- --ignored --nocapture` (write big.ohm with
+    /// `cargo run --release --example scale_bench profile 500 big.ohm`).
+    #[test]
+    #[ignore]
+    fn big_project_frames() {
+        let Some(path) = std::env::var_os("OHM_BIG") else { return };
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(app.load_project_text(path.into(), Ok(text)));
+        let sid = app.project.sheets.iter().rev().find(|s| app.project.gates.values().any(|g| g.sheet == Some(s.id))).unwrap().id;
+        app.goto_sheet(sid);
+        let t = std::time::Instant::now();
+        app.refresh();
+        println!("open: refresh {:?}", t.elapsed());
+        let frame = |app: &mut super::App, label: &str| {
+            let t = std::time::Instant::now();
+            let mut out = ctx.run_ui(eframe::egui::RawInput { screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1600.0, 900.0))), ..Default::default() }, |ui| {
+                eframe::egui::Panel::left("tree").show(ui, |ui| app.left_panel(ui));
+                eframe::egui::Panel::right("database").show(ui, |ui| app.right_panel(ui));
+                eframe::egui::Panel::bottom("output").show(ui, |ui| app.bottom_area(ui));
+                eframe::egui::CentralPanel::default().show(ui, |ui| app.canvas(ui));
+            });
+            out.textures_delta.clear();
+            println!("{label}: {:?}", t.elapsed());
+        };
+        frame(&mut app, "first frame");
+        frame(&mut app, "idle frame");
+        let t = std::time::Instant::now();
+        app.checkpoint();
+        app.project.touch();
+        app.refresh();
+        println!("edit: checkpoint + refresh {:?}", t.elapsed());
+        frame(&mut app, "frame after edit");
+        let t = std::time::Instant::now();
+        app.checkpoint();
+        app.project.touch();
+        app.refresh();
+        println!("second edit: checkpoint + refresh {:?}", t.elapsed());
     }
 
     #[test]
@@ -3419,7 +3778,10 @@ mod tests {
         // connected to a numbered wire it takes the wire's signal
         let ids = app.project.add_wire_path(s1, &[[to_pin[0] - 40.0, to_pin[1]], to_pin]);
         for w in &ids {
-            app.project.wires.get_mut(w).unwrap().number = "W7".into();
+            let d = engine::compute(&app.project);
+            for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {
+                engine::set_conductor_number(&mut app.project, &d, k, "W7");
+            }
         }
         app.project.touch();
         app.refresh();
@@ -3442,7 +3804,10 @@ mod tests {
         // paired now: neither is offered any more; a renumbered wire renames both
         assert!(engine::sig_connect_candidates(&app.project, from).is_empty());
         for w in &ids {
-            app.project.wires.get_mut(w).unwrap().number = "W12".into();
+            let d = engine::compute(&app.project);
+            for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {
+                engine::set_conductor_number(&mut app.project, &d, k, "W12");
+            }
         }
         app.project.touch();
         app.refresh();

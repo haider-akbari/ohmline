@@ -68,7 +68,9 @@ pub trait Pen {
     }
 }
 
-const LW: f32 = 0.25;
+/// Line weights of frames, symbols and wires: 25 % over the original 0.25 mm pen.
+pub const WEIGHT: f32 = 1.25;
+const LW: f32 = 0.25 * WEIGHT;
 
 pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let f = p.sheet_frame(sheet.id);
@@ -87,12 +89,12 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     let own = f.border.is_none();
     if own {
     // the frame runs on the grid; column numbers and row letters sit in the margin outside
-    pen.rect(lo, hi, 0.35, FRAME_INK, None);
+    pen.rect(lo, hi, 0.35 * WEIGHT, FRAME_INK, None);
     for i in 0..nc {
         let (x0, x1) = (cb[i], cb[i + 1]);
         if i > 0 {
-            pen.line([x0, 0.0], [x0, lo[1]], 0.18, FRAME_INK);
-            pen.line([x0, hi[1]], [x0, size[1]], 0.18, FRAME_INK);
+            pen.line([x0, 0.0], [x0, lo[1]], 0.18 * WEIGHT, FRAME_INK);
+            pen.line([x0, hi[1]], [x0, size[1]], 0.18 * WEIGHT, FRAME_INK);
         }
         let cx = (x0 + x1) / 2.0;
         pen.text([cx, lo[1] / 2.0], 2.0, &(i + 1).to_string(), Align::Center, false, FRAME_INK, false);
@@ -101,8 +103,8 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     for i in 0..nr {
         let (y0, y1) = (rb[i], rb[i + 1]);
         if i > 0 {
-            pen.line([0.0, y0], [lo[0], y0], 0.18, FRAME_INK);
-            pen.line([hi[0], y0], [size[0], y0], 0.18, FRAME_INK);
+            pen.line([0.0, y0], [lo[0], y0], 0.18 * WEIGHT, FRAME_INK);
+            pen.line([hi[0], y0], [size[0], y0], 0.18 * WEIGHT, FRAME_INK);
         }
         let cy = (y0 + y1) / 2.0;
         let n = f.row_label(i);
@@ -117,8 +119,8 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     if own && strip && sx > lo[0] + 0.5 {
         let ty = if sheet.doc_type == DocType::Cover { hi[1] } else { f.title_y() };
         let note_bottom = ty - 12.5;
-        pen.line([sx, lo[1]], [sx, ty], 0.3, FRAME_INK);
-        pen.line([lo[0], note_bottom], [sx, note_bottom], 0.18, FRAME_INK);
+        pen.line([sx, lo[1]], [sx, ty], 0.3 * WEIGHT, FRAME_INK);
+        pen.line([lo[0], note_bottom], [sx, note_bottom], 0.18 * WEIGHT, FRAME_INK);
         let note = if expand_placeholders {
             expand_frame_text(p, sheet, &p.attributes.get("Disclaimer").cloned().unwrap_or_default())
         } else {
@@ -140,7 +142,7 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
         draw_cells_mode(p, sheet, &f.cover_cells, [0.0, 0.0], 1.0, expand_placeholders, pen);
     } else if f.title_h > 0.0 {
         let y0 = f.title_y();
-        pen.line([lo[0], y0], [hi[0], y0], 0.35, FRAME_INK);
+        pen.line([lo[0], y0], [hi[0], y0], 0.35 * WEIGHT, FRAME_INK);
         let (o, k) = f.title_origin();
         draw_cells_mode(p, sheet, &f.cells, o, k, expand_placeholders, pen);
     }
@@ -270,12 +272,12 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
     match g {
         FrameGraphic::Line { a, b, width, style, color, .. } => {
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
             draw_styled_seg(pen, map(*a), map(*b), lw, *style, col);
         }
         FrameGraphic::Rect { a, b, width, style, color, fill, .. } => {
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
             let (ma, mb) = (map(*a), map(*b));
             let lo = [ma[0].min(mb[0]), ma[1].min(mb[1])];
             let hi = [ma[0].max(mb[0]), ma[1].max(mb[1])];
@@ -293,7 +295,7 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
         }
         FrameGraphic::Circle { c, r, width, style, color, fill, .. } => {
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
             let mc = map(*c);
             let mr = (*r * su).max(0.1);
             if *style == LineStyle::Solid && (sx - sy).abs() < 1e-3 {
@@ -319,7 +321,7 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
                 return;
             }
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
             let mpts: Vec<[f32; 2]> = pts.iter().copied().map(map).collect();
             if *style == LineStyle::Solid {
                 pen.poly(&mpts, *closed, lw, col, *fill);
@@ -455,7 +457,7 @@ fn draw_cells_mode(
         if c.fill.is_some() && c.fill == cells.first().and_then(|f| f.fill) && c.ink.is_some() && !std::ptr::eq(c, &cells[0]) {
             pen.rect(a, b, 0.0, c.fill.unwrap(), c.fill);
         } else {
-            pen.rect(a, b, 0.18, FRAME_INK, c.fill);
+            pen.rect(a, b, 0.18 * WEIGHT, FRAME_INK, c.fill);
         }
         let ink = c.ink.unwrap_or(INK);
         let mut top = a[1];
@@ -604,17 +606,32 @@ fn fit(s: &str, width: f32, h: f32) -> String {
 }
 
 /// A page of a generated list.
+/// A report sheet draws the data frozen at its last generation (`Project::report_data`);
+/// a project without it (an older file) draws the live data.
 fn draw_report(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &mut dyn Pen) {
-    match kind {
-        ReportKind::Contents => draw_contents(p, sheet, pen),
-        ReportKind::Bom => draw_bom(p, sheet, pen),
-        ReportKind::Terminals => draw_terminal_page(p, d, sheet, pen),
-        _ => draw_table(p, d, sheet, kind, pen),
+    use crate::listpages::ReportData;
+    let live;
+    let data = match p.report_data.get(&kind) {
+        Some(data) => data,
+        None => {
+            live = ReportData::new(p, d, kind);
+            &live
+        }
+    };
+    match data {
+        ReportData::Contents { heads, releases, rows } => draw_contents(p, sheet, heads, *releases, rows, pen),
+        ReportData::Bom { quantity, rows, pages } => {
+            // an empty list still shows its (empty) table
+            let page_rows = pages.get(sheet.report_page as usize).and_then(|pg| rows.get(pg.start..(pg.start + pg.len).min(rows.len()))).unwrap_or(&[]);
+            draw_bom(p, quantity, page_rows, pen);
+        }
+        ReportData::Terminals { pages } => draw_terminal_page(p, sheet, pages, pen),
+        ReportData::Table { title, header, rows } => draw_table(p, sheet, title, header, rows, pen),
     }
 }
 
 /// Table of contents: page | description | index modification (one column per release).
-fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
+fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, rows: &[crate::listpages::ContentsRow], pen: &mut dyn Pen) {
     let (x0, x_desc, x_idx, x1) = (25.9, 46.0, 166.0, 326.0);
     let (y0, y1, y2) = (24.0, 33.0, 41.4);
     let rh = crate::listpages::TOC_ROW_H;
@@ -630,13 +647,6 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     pen.text([(x_desc + x_idx) / 2.0, (y0 + y1) / 2.0 + 0.4], 4.0, "DESCRIPTION", Align::Center, false, INK, false);
     pen.text([(x_idx + x1) / 2.0 - 20.0, (y0 + y1) / 2.0 + 0.4], 4.0, "INDEX MODIFICATION", Align::Center, false, INK, false);
     // index columns: the releases (or A..J before the first release)
-    let heads: Vec<String> = if p.revisions.is_empty() {
-        (0..10).map(|i| ((b'A' + i as u8) as char).to_string()).collect()
-    } else {
-        let mut v: Vec<String> = p.revisions.iter().take(10).map(|r| r.index()).collect();
-        v.resize(10, String::new());
-        v
-    };
     let cw = (x1 - x_idx) / 10.0;
     for (i, h) in heads.iter().enumerate() {
         let x = x_idx + cw * i as f32;
@@ -649,38 +659,27 @@ fn draw_contents(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
         let y = y2 + rh * (r + 1) as f32;
         pen.line([x0, y], [x1, y], 0.12, INK);
     }
-    for (r, s) in p.sheets.iter().skip(page * per).take(per).enumerate() {
+    for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
         let yc = y2 + rh * r as f32 + rh / 2.0;
-        let i = p.sheet_index(s.id) + 1;
-        pen.text([x0 + 3.0, yc], 3.4, &i.to_string(), Align::Left, false, INK, false);
-        let dt = doc_type_name(s);
-        let dt_tr = p.tr(dt);
-        let st_tr = p.tr(&s.title);
-        let desc = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt_tr } else { format!("{dt_tr} – {st_tr}") };
-        pen.text([x_desc + 5.0, yc], 3.4, &fit(&desc, x_idx - x_desc - 5.0, 3.4), Align::Left, false, INK, false);
-        if p.revisions.is_empty() {
-            pen.text([x_idx + cw / 2.0, yc], 3.4, &s.issue, Align::Center, false, INK, false);
-        } else {
-            for (c, rev) in p.revisions.iter().take(10).enumerate() {
-                if rev.applies_to(s.id) {
-                    pen.text([x_idx + cw * c as f32 + cw / 2.0, yc], 3.0, &rev.index(), Align::Center, false, INK, false);
-                }
+        pen.text([x0 + 3.0, yc], 3.4, &row.page, Align::Left, false, INK, false);
+        pen.text([x_desc + 5.0, yc], 3.4, &fit(&row.description, x_idx - x_desc - 5.0, 3.4), Align::Left, false, INK, false);
+        for (c, m) in row.marks.iter().enumerate().take(10) {
+            if !m.is_empty() {
+                pen.text([x_idx + cw * c as f32 + cw / 2.0, yc], if releases { 3.0 } else { 3.4 }, m, Align::Center, false, INK, false);
             }
         }
     }
 }
 
 /// Bill of material: quantity line, then one row per article and location.
-fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
+/// A parts-list page with its rows.
+fn draw_bom(p: &Project, qty: &str, rows: &[Vec<String>], pen: &mut dyn Pen) {
     let a = p.frame.area_lo();
     let hi = p.frame.frame_hi();
-    let qty = p.attributes.get("Quantity").cloned().unwrap_or_else(|| "1".into());
     pen.text([a[0] + 6.8, a[1] + 5.6], 3.8, &format!("Quantity:  {qty}    Nos."), Align::Left, false, INK, false);
     let top = a[1] + 12.0;
     let rh = crate::listpages::BOM_ROW_H;
     let per = crate::listpages::bom_rows_per_page(p);
-    let rows = crate::listpages::bom_sheet_rows(p);
-    let page = sheet.report_page as usize;
     let template = p.settings.bom_layout == BomLayout::Template;
     let xs = if template { [a[0], a[0] + 14.0, a[0] + 28.0, a[0] + 78.0, a[0] + 218.0, a[0] + 268.0, hi[0]] } else { [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]] };
     let heads = if template {
@@ -702,7 +701,7 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     for (i, h) in heads.iter().enumerate() {
         pen.text([xs[i] + 1.5, top + rh / 2.0], th, h, Align::Left, false, INK, false);
     }
-    for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
+    for (r, row) in rows.iter().take(per).enumerate() {
         let yc = top + rh * (r as f32 + 1.5);
         if row.len() == 2 && row[0] == "#" {
             // =HLA +Location group header (BOM_1)
@@ -716,8 +715,7 @@ fn draw_bom(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
 }
 
 /// Terminal list: one strip per page, one column per terminal (the reference's terminal plan).
-fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen) {
-    let pages = crate::listpages::terminal_pages(p, d);
+fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::TermPage], pen: &mut dyn Pen) {
     let Some(tp) = pages.get(sheet.report_page as usize) else { return };
     let x_left = p.frame.area_lo()[0];
     let (x_lab, x_cols) = (54.8, 88.9);
@@ -743,39 +741,62 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
         pen.text([(x_left + x_lab) / 2.0 + 6.0, y], 1.4, a, Align::Center, false, INK, false);
         pen.text([(x_lab + x_cols) / 2.0, y], 1.4, b, Align::Center, false, INK, false);
     }
-    pen.text([86.3, (ys[9] + ys[10]) / 2.0], 1.5, "TERMINAL FUNCTION", Align::Center, true, INK, false);
-    // strip name, big and upright
+    pen.text([86.3, (ys[9] + ys[10]) / 2.0], 1.5, "field cables", Align::Center, true, INK, false);
+    // the cables: panel-side ones in the two rows above the heading, field-side ones in the
+    // five rows under theirs; each terminal shows its core in the cable's row
+    let top_rows = [(ys[1] + ys[2]) / 2.0, (ys[0] + ys[1]) / 2.0];
+    let bottom_row = |k: usize| ys[9] + (ys[10] - ys[9]) * (k as f32 + 1.5) / 6.0;
+    for (k, (name, kind)) in tp.int_cables.iter().enumerate().take(2) {
+        pen.text([x_left + 1.5, top_rows[k]], 1.8, &fit(kind, x_lab - x_left - 3.0, 1.8), Align::Left, false, INK, false);
+        pen.text([x_lab + 1.5, top_rows[k]], 1.8, &fit(name, x_cols - x_lab - 3.0, 1.8), Align::Left, false, INK, false);
+    }
+    for (k, (name, kind)) in tp.ext_cables.iter().enumerate().take(5) {
+        pen.text([x_left + 1.5, bottom_row(k)], 1.8, &fit(kind, x_lab - x_left - 3.0, 1.8), Align::Left, false, INK, false);
+        pen.text([x_lab + 1.5, bottom_row(k)], 1.8, &fit(name, 83.8 - x_lab - 3.0, 1.8), Align::Left, false, INK, false);
+    }
+    // strip name, big and upright; its size and the page of the strip beside it
     pen.text([31.7, (ys[3] + ys[9]) / 2.0], 3.4, "terminal strip", Align::Center, true, INK, false);
     pen.text([45.6, (ys[3] + ys[9]) / 2.0], 6.5, &tp.strip, Align::Center, true, INK, false);
+    if tp.page_of[2] > 0 {
+        let mut info = format!("{} terminals", tp.page_of[2]);
+        if tp.page_of[1] > 1 {
+            info += &format!("  ·  page {} / {}", tp.page_of[0], tp.page_of[1]);
+        }
+        pen.text([16.0, (ys[3] + ys[9]) / 2.0], 2.2, &info, Align::Center, true, INK, false);
+    }
     // row labels
     let lx = (x_lab + x_cols) / 2.0;
-    pen.text([lx, (ys[3] + ys[4]) / 2.0], 1.6, "Placement in Schematics", Align::Center, true, INK, false);
+    pen.text([lx - 1.4, (ys[3] + ys[4]) / 2.0], 1.6, "Placement in Schematics", Align::Center, true, INK, false);
+    pen.text([lx + 1.4, (ys[3] + ys[4]) / 2.0], 1.6, "function", Align::Center, true, INK, false);
     pen.text([lx - 2.5, (ys[4] + ys[5]) / 2.0], 2.6, "target", Align::Center, true, INK, false);
     pen.text([lx + 2.5, (ys[4] + ys[5]) / 2.0], 2.6, "internal", Align::Center, true, INK, false);
     pen.text([lx, (ys[5] + ys[6]) / 2.0], 2.0, "jumpers", Align::Center, false, INK, false);
     pen.text([lx, (ys[6] + ys[7]) / 2.0], 2.0, "terminal number", Align::Center, false, INK, false);
-    pen.text([lx, (ys[7] + ys[8]) / 2.0], 2.0, "potential", Align::Center, false, INK, false);
+    pen.text([lx, (ys[7] + ys[8]) / 2.0 - 1.4], 2.0, "wire number /", Align::Center, false, INK, false);
+    pen.text([lx, (ys[7] + ys[8]) / 2.0 + 1.4], 2.0, "potential", Align::Center, false, INK, false);
     pen.text([lx - 2.5, (ys[8] + ys[9]) / 2.0], 2.6, "target", Align::Center, true, INK, false);
     pen.text([lx + 2.5, (ys[8] + ys[9]) / 2.0], 2.6, "external", Align::Center, true, INK, false);
     // one column per terminal
-    let th = 2.0;
+    let th = 1.8;
+    // vertical lines of text side by side in a column, centred, reading upwards from `y`
+    let lines = |texts: &[String], cx: f32, y: f32, pen: &mut dyn Pen| {
+        let n = texts.len().min(3);
+        for (i, t) in texts.iter().take(3).enumerate() {
+            let x = cx + (i as f32 - (n as f32 - 1.0) / 2.0) * 2.6 + th * 0.35;
+            let s = if i == 2 && texts.len() > 3 { format!("{t} (+{})", texts.len() - 3) } else { t.clone() };
+            pen.text([x, y], th, &s, Align::Left, true, INK, false);
+        }
+    };
     for (i, t) in tp.cols.iter().enumerate() {
         let x = x_cols + cw * i as f32;
         pen.line([x + cw, ys[0]], [x + cw, ys[10]], 0.15, INK);
         let cx = x + cw / 2.0;
-        pen.text([cx, ys[4] - 1.5], 1.8, &t.placement, Align::Left, true, INK, false);
-        let side = |targets: &Vec<String>, pin_at: f32, dev_at: f32, pen: &mut dyn Pen| {
-            if let Some(first) = targets.first() {
-                let (dev, pin) = match first.rfind(':') {
-                    Some(k) => (&first[..k], &first[k..]),
-                    None => (first.as_str(), ""),
-                };
-                pen.text([cx, pin_at], th, pin, Align::Left, true, INK, false);
-                let more = if targets.len() > 1 { format!(" (+{})", targets.len() - 1) } else { String::new() };
-                pen.text([cx, dev_at], th, &format!("{dev}{more}"), Align::Left, true, INK, false);
-            }
-        };
-        side(&t.internal, ys[4] + 21.0, ys[5] - 1.0, pen);
+        let mut place = vec![t.placement.clone()];
+        if !t.function.is_empty() {
+            place.push(fit(&t.function, ys[4] - ys[3] - 3.0, th));
+        }
+        lines(&place, cx - th * 0.35, ys[4] - 1.5, pen);
+        lines(&t.internal, cx - th * 0.35, ys[5] - 1.0, pen);
         if t.jumper_next {
             let jy = (ys[5] + ys[6]) / 2.0;
             pen.circle([cx, jy], 0.9, 0.2, INK, Some(INK));
@@ -784,7 +805,17 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
         }
         pen.text([cx, (ys[6] + ys[7]) / 2.0], 2.4, &t.number, Align::Center, true, INK, false);
         pen.text([cx, (ys[7] + ys[8]) / 2.0], th, &t.potential, Align::Center, true, INK, false);
-        side(&t.external, ys[8] + 18.0, ys[9] - 1.0, pen);
+        lines(&t.external, cx - th * 0.35, ys[9] - 1.0, pen);
+        for (k, core) in &t.int_cores {
+            if *k < 2 {
+                pen.text([cx, top_rows[*k]], 1.7, core, Align::Center, false, INK, false);
+            }
+        }
+        for (k, core) in &t.ext_cores {
+            if *k < 5 {
+                pen.text([cx, bottom_row(*k)], 1.7, core, Align::Center, false, INK, false);
+            }
+        }
     }
     // terminal types on the right
     pen.text([377.0, 225.0], 2.4, "Terminal type", Align::Left, true, INK, false);
@@ -797,20 +828,19 @@ fn draw_terminal_page(p: &Project, d: &Derived, sheet: &Sheet, pen: &mut dyn Pen
 }
 
 /// Other lists: a plain table.
-fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &mut dyn Pen) {
-    let t = crate::reports::table(p, d, kind);
+fn draw_table(p: &Project, sheet: &Sheet, title: &str, header: &[String], rows: &[Vec<String>], pen: &mut dyn Pen) {
     let (lo, hi) = (p.frame.area_lo(), p.frame.frame_hi());
     let x0 = lo[0] + 5.0;
     let x1 = hi[0] - 5.0;
     let top = lo[1] + 14.0;
-    pen.text([x0, lo[1] + 7.0], 4.5, t.title, Align::Left, false, INK, false);
+    pen.text([x0, lo[1] + 7.0], 4.5, title, Align::Left, false, INK, false);
     let per = crate::reports::rows_per_page(p);
-    let pages = t.rows.len().div_ceil(per).max(1);
+    let pages = rows.len().div_ceil(per).max(1);
     let page = (sheet.report_page as usize).min(pages - 1);
     // column widths from the longest text, scaled to the table width
-    let ncol = t.header.len();
-    let mut want: Vec<f32> = t.header.iter().map(|h| h.chars().count() as f32).collect();
-    for r in &t.rows {
+    let ncol = header.len();
+    let mut want: Vec<f32> = header.iter().map(|h| h.chars().count() as f32).collect();
+    for r in rows {
         for (i, c) in r.iter().enumerate().take(ncol) {
             want[i] = want[i].max((c.chars().count() as f32).min(60.0));
         }
@@ -820,16 +850,16 @@ fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &m
     let rh = crate::reports::ROW_H;
     pen.rect([x0, top], [x1, top + rh], 0.3, INK, None);
     let mut x = x0;
-    for (i, h) in t.header.iter().enumerate() {
+    for (i, h) in header.iter().enumerate() {
         pen.text([x + 1.0, top + rh / 2.0], 2.6, h, Align::Left, false, INK, false);
         x += ws[i];
         if i + 1 < ncol {
             pen.line([x, top], [x, top + rh * (1.0 + per as f32)], 0.15, INK);
         }
     }
-    let rows = t.rows.iter().skip(page * per).take(per);
+    let page_rows = rows.iter().skip(page * per).take(per);
     let mut y = top + rh;
-    for r in rows {
+    for r in page_rows {
         let mut x = x0;
         for (i, c) in r.iter().enumerate().take(ncol) {
             pen.text([x + 1.0, y + rh / 2.0], 2.2, &fit(c, ws[i] - 1.0, 2.2), Align::Left, false, INK, false);
@@ -839,6 +869,72 @@ fn draw_table(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &m
         y += rh;
     }
     pen.rect([x0, top], [x1, top + rh * (1.0 + per as f32)], 0.3, INK, None);
+}
+
+/// The wire segments that carry the wire number on a sheet: one per connection (wire net) and
+/// number, on its longest segment (vertical ones preferred), at least 2 × grid long. Numbering
+/// every segment repeats the same number all over the drawing.
+/// Signal names printed on wires: dark green, apart from the wire numbers.
+pub const SIG_INK: Rgb = [0, 110, 45];
+
+/// What conductor `k` prints, by the project's "wires show" setting: its number, its signal
+/// name, or both (number first). Generated signal names (#n) and a signal equal to the number
+/// are left out.
+pub fn conductor_texts(p: &Project, d: &Derived, k: usize) -> Vec<(String, Rgb)> {
+    let Some(c) = d.conductors.get(k) else { return vec![] };
+    let sig = d.potentials.get(c.potential).map(|pot| pot.signal.clone()).filter(|s| !s.is_empty() && !s.starts_with('#'));
+    // a wire numbered with its signal's name prints in the signal colour
+    let n_ink = if sig.as_deref() == Some(c.number.as_str()) { SIG_INK } else { NUM_INK };
+    let signal = sig.filter(|s| *s != c.number);
+    let number = Some(c.number.clone()).filter(|n| !n.is_empty());
+    let (n, s) = (number.map(|n| (n, n_ink)), signal.map(|s| (s, SIG_INK)));
+    match p.settings.wire_label {
+        WireLabel::Number => n.into_iter().collect(),
+        WireLabel::Signal => s.or(n).into_iter().collect(),
+        WireLabel::Both => n.into_iter().chain(s).collect(),
+    }
+}
+
+/// Where the wire labels go on a sheet: each conductor's label on one of its segments there,
+/// preferring a segment no other conductor runs along, then the longest (vertical ones
+/// preferred), at least 2 × grid long. Segment → labels, in order along it.
+pub fn wire_labels(p: &Project, d: &Derived, sheet_id: Id) -> std::collections::HashMap<Id, Vec<Vec<(String, Rgb)>>> {
+    let mut out: std::collections::HashMap<Id, Vec<Vec<(String, Rgb)>>> = Default::default();
+    let mut seen = std::collections::HashSet::new();
+    for (k, c) in d.conductors.iter().enumerate() {
+        let segs: Vec<&Wire> = c.wires.iter().filter_map(|w| p.wires.get(w)).filter(|w| w.sheet == sheet_id).collect();
+        if segs.is_empty() {
+            continue;
+        }
+        let texts = conductor_texts(p, d, k);
+        if texts.is_empty() {
+            continue;
+        }
+        // the same text twice on one connection (a signal name on its own) only once
+        let net = d.wirenet_of_wire.get(&segs[0].id).copied();
+        if !seen.insert((net, texts.iter().map(|t| t.0.clone()).collect::<Vec<_>>())) {
+            continue;
+        }
+        let best = segs
+            .iter()
+            .filter_map(|w| {
+                let (a, b) = (p.nodes.get(&w.a)?, p.nodes.get(&w.b)?);
+                let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+                let len = (dx * dx + dy * dy).sqrt();
+                let mut score = if dx < 0.01 { len * 1.5 } else { len };
+                if len < 2.0 * p.settings.grid_mm {
+                    score *= 0.05;
+                }
+                let shared = d.conductors_of_wire.get(&w.id).map(|v| v.len()).unwrap_or(1) - 1;
+                let taken = out.get(&w.id).map(|v| v.len()).unwrap_or(0);
+                Some((score / (1.0 + shared as f32 + 2.0 * taken as f32), std::cmp::Reverse(w.id)))
+            })
+            .max_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        if let Some((_, std::cmp::Reverse(w))) = best {
+            out.entry(w).or_default().push(texts);
+        }
+    }
+    out
 }
 
 pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
@@ -870,18 +966,27 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     }
     // wires
     let mut marked_nets = std::collections::HashSet::new();
+    let labels = wire_labels(p, d, sheet_id);
     for w in p.wires.values().filter(|w| w.sheet == sheet_id) {
         let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
         pen.line(pa, pb, LW, WIRE);
         let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
-        if !w.number.is_empty() && len >= 2.0 * p.settings.grid_mm {
-            // reference rule: label each straight segment at least 2 × grid long, at its middle
-            let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
-            if (pa[0] - pb[0]).abs() < 0.01 {
-                pen.text([m[0] - 1.2, m[1]], 2.0, &w.number, Align::Center, true, NUM_INK, false);
-            } else {
-                pen.text([m[0], m[1] - 1.4], 2.0, &w.number, Align::Center, false, NUM_INK, false);
+        if let Some(list) = labels.get(&w.id) {
+            // spread along the segment; per label the number left of / above the wire, the
+            // signal on the other side
+            let vert = (pa[0] - pb[0]).abs() < 0.01;
+            for (j, texts) in list.iter().enumerate() {
+                let f = (j + 1) as f32 / (list.len() + 1) as f32;
+                let m = [pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f];
+                for (k, (t, ink)) in texts.iter().enumerate().take(2) {
+                    if vert {
+                        // a vertical text's glyphs sit left of its point: keep both clear of the line
+                        pen.text([m[0] + if k == 0 { -1.8 } else { 2.2 }, m[1]], 2.0, t, Align::Center, true, *ink, false);
+                    } else {
+                        pen.text([m[0], m[1] + if k == 0 { -1.4 } else { 2.2 }], 2.0, t, Align::Center, false, *ink, false);
+                    }
+                }
             }
         }
         // G5 / G23: mid-wire wire-type marker when "connect and use default wire" is enabled
@@ -955,7 +1060,7 @@ pub fn draw_symbol_graphics(sym: &SymbolDef, rot: u8, at: [f32; 2], pen: &mut dy
     for gr in &sym.graphics {
         match gr {
             Graphic::Line { a, b } => pen.line(x(*a), x(*b), LW, col),
-            Graphic::Dashed { a, b } => pen.dashed(x(*a), x(*b), 0.18, col),
+            Graphic::Dashed { a, b } => pen.dashed(x(*a), x(*b), 0.18 * WEIGHT, col),
             Graphic::Rect { a, b, fill } => {
                 let (pa, pb) = (x(*a), x(*b));
                 let lo = [pa[0].min(pb[0]), pa[1].min(pb[1])];
@@ -1135,35 +1240,79 @@ fn draw_plc_channels(p: &Project, g: &GateInst, pen: &mut dyn Pen) {
     }
 }
 
-/// Contact mirror (contact arrangement) drawn under a master symbol.
+/// Contact image under a coil: a link line runs from the coil down past the rail,
+/// and every contact of the device is drawn across it as a small horizontal contact with its
+/// pin numbers under the contact lines and, on the right, where it is used (unused contacts
+/// carry no reference). Main contacts come first, then NO, NC and changeover contacts as the
+/// component lists them.
 fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pen) {
     let lines = engine::contact_mirror(p, g);
     if lines.is_empty() {
         return;
     }
-    let row = h * 1.9;
-    let w = 30.0;
-    let x0 = at[0] - w / 2.0;
-    pen.line([x0, at[1]], [x0 + w, at[1]], 0.18, INK);
-    let mut y = at[1] + row * 0.6;
-    for l in &lines {
-        let pins = l.pins.iter().map(|(a, b)| format!("{a}-{b}")).collect::<Vec<_>>().join(" ");
-        // small contact glyph
-        let gx = x0 + 1.5;
-        match l.kind.as_str() {
-            "NC" => {
-                pen.line([gx + 1.6, y - h * 0.5], [gx + 1.6, y - h * 0.15], 0.15, INK);
-                pen.line([gx, y + h * 0.45], [gx + 2.0, y - h * 0.35], 0.15, INK);
-            }
-            _ => {
-                pen.line([gx, y + h * 0.45], [gx + 1.6, y - h * 0.45], 0.15, INK);
-            }
+    let th = (h * 1.15).max(1.8);
+    let row = 4.6;
+    // link line 7 mm left of the coil's axis (the slot sits 14 mm under a coil's lower pin)
+    let lx = at[0] - 7.0;
+    let top = at[1] - 10.0;
+    // from the coil body to just above its lower connection, where the rail usually runs
+    if g.rot == 0 && p.gate_def(g).map(|(_, gd, _)| gd.symbol == "COIL").unwrap_or(false) {
+        let (cx, cy) = (g.x, g.y);
+        if (at[0] - cx).abs() < 0.01 {
+            pen.line([cx - 4.0, cy + 6.0], [lx, cy + 6.0], 0.18 * WEIGHT, INK);
+            pen.line([lx, cy + 6.0], [lx, cy + 10.5], 0.18 * WEIGHT, INK);
         }
-        pen.text([x0 + 4.5, y], h, &format!("{} {}", l.kind, pins), Align::Left, false, INK, false);
-        pen.text([x0 + w, y], h, &l.reference, Align::Right, false, REF_INK, false);
+    }
+    let mut rows: Vec<(&engine::MirrorLine, usize)> = vec![];
+    for l in &lines {
+        let n = if l.symbol.contains("3P") || l.symbol.contains("BREAKER_3") { 3 } else { 1 };
+        for k in 0..n {
+            rows.push((l, k));
+        }
+    }
+    let mut y = top + row * 0.7;
+    let (xl, xa, xb, xr) = (lx - 6.0, lx - 3.0, lx + 3.0, lx + 6.0);
+    for (l, k) in &rows {
+        let sym = l.symbol.as_str();
+        let delayed = sym.contains("TON") || sym.contains("TOF");
+        let nc = sym.contains("NC") && !sym.contains("_CO");
+        let co = sym.contains("_CO") || l.pin_names.len() == 3;
+        let main = l.symbol.contains("3P") || l.symbol.contains("BREAKER");
+        let w = if main { 0.3 * WEIGHT } else { 0.18 * WEIGHT };
+        // fixed contact lines with the pin numbers under them
+        pen.line([xl, y], [xa, y], w, INK);
+        pen.line([xb, y], [xr, y], w, INK);
+        let (a, b, c) = if co {
+            (l.pin_names.first().cloned().unwrap_or_default(), l.pin_names.get(1).cloned().unwrap_or_default(), l.pin_names.get(2).cloned().unwrap_or_default())
+        } else {
+            let (a, b) = l.pins.get(*k).cloned().unwrap_or_default();
+            (a, b, String::new())
+        };
+        pen.text([(xl + xa) / 2.0, y + th * 0.75], th, &a, Align::Center, false, INK, false);
+        pen.text([(xb + xr) / 2.0, y + th * 0.75], th, &b, Align::Center, false, INK, false);
+        if co {
+            // changeover: NC side as drawn, NO terminal above it
+            pen.line([xb, y], [xb, y + 1.4], w, INK);
+            pen.line([xa, y], [xb + 0.8, y + 1.6], w, INK);
+            pen.line([xb, y - 2.4], [xr, y - 2.4], w, INK);
+            pen.text([xr + 1.6, y - 2.4], th * 0.85, &c, Align::Center, false, INK, false);
+        } else if nc {
+            pen.line([xb, y], [xb, y + 1.4], w, INK);
+            pen.line([xa, y], [xb + 0.8, y + 1.6], w, INK);
+        } else {
+            pen.line([xa, y], [xb, y - 2.0], w, INK);
+        }
+        if delayed {
+            // small half-circle mark of a time-delayed contact on the link side
+            pen.line([lx - 1.0, y - 3.0], [lx + 1.0, y - 3.0], 0.15, INK);
+        }
+        if !l.reference.is_empty() {
+            pen.text([xr + if co { 3.4 } else { 2.0 }, y - 0.6], th, &l.reference, Align::Left, false, REF_INK, false);
+        }
         y += row;
     }
-    pen.line([x0 + w * 0.62, at[1]], [x0 + w * 0.62, y - row * 0.4], 0.12, [120, 120, 120]);
+    // the mechanical link through all contacts
+    pen.line([lx, top], [lx, y - row + 1.2], 0.18 * WEIGHT, INK);
 }
 
 // ───────────────────────────── PDF ─────────────────────────────

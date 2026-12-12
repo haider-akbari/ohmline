@@ -174,18 +174,25 @@ impl App {
             icons::sep(ui);
             ui.label("Wire numbers");
             let mut m = self.project.settings.numbering;
-            let label = match m {
-                WireNumbering::Number => "Number",
-                WireNumbering::SheetNumber => "Sheet.Number",
-                WireNumbering::Signal => "Signal",
-            };
-            egui::ComboBox::from_id_salt("numbering").width(110.0).selected_text(label).show_ui(ui, |ui| {
-                ui.selectable_value(&mut m, WireNumbering::Number, "Number");
-                ui.selectable_value(&mut m, WireNumbering::SheetNumber, "Sheet.Number");
-                ui.selectable_value(&mut m, WireNumbering::Signal, "Signal");
+            egui::ComboBox::from_id_salt("numbering").width(150.0).selected_text(m.label()).show_ui(ui, |ui| {
+                for v in WireNumbering::ALL {
+                    ui.selectable_value(&mut m, v, v.label());
+                }
             });
             if m != self.project.settings.numbering {
                 self.project.settings.numbering = m;
+                self.project.touch();
+            }
+            let mut wl = self.project.settings.wire_label;
+            egui::ComboBox::from_id_salt("wire_label").width(130.0).selected_text(wl.label()).show_ui(ui, |ui| {
+                for v in WireLabel::ALL {
+                    ui.selectable_value(&mut wl, v, v.label());
+                }
+            })
+            .response
+            .on_hover_text("What wires show on the drawing");
+            if wl != self.project.settings.wire_label {
+                self.project.settings.wire_label = wl;
                 self.project.touch();
             }
             let mut ti = self.project.settings.terminals_interrupt;
@@ -298,16 +305,24 @@ impl App {
         });
     }
 
-    pub(crate) fn pane_title(ui: &mut egui::Ui, title: &str, active: bool) {
+    /// A pane's title row; returns true when its ✕ (hide the pane) was clicked.
+    pub(crate) fn pane_title(ui: &mut egui::Ui, title: &str, active: bool) -> bool {
+        let mut close = false;
         ui.horizontal(|ui| {
             ui.add_space(2.0);
             ui.label(egui::RichText::new(title).size(19.0).color(if active { TITLE_ACTIVE } else { TITLE_GREY }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("✕").size(11.0).color(TITLE_GREY));
+                let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(TITLE_GREY)).sense(Sense::click()));
+                let x = x.on_hover_text("Hide this pane (View menu or the strip at the edge shows it again)");
+                if x.hovered() {
+                    ui.painter().text(x.rect.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(11.0), Color32::from_rgb(196, 43, 28));
+                }
+                close = x.clicked();
                 ui.label(egui::RichText::new("▫").size(11.0).color(TITLE_GREY));
                 ui.label(egui::RichText::new("▼").size(9.0).color(TITLE_GREY));
             });
         });
+        close
     }
 
     pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, items: &[(T, &str, Color32)]) {
@@ -343,7 +358,9 @@ impl App {
             LeftTab::PanelNotPlaced => "Panel - Not Placed",
             LeftTab::Signals => "Signals",
         };
-        Self::pane_title(ui, title, false);
+        if Self::pane_title(ui, title, false) {
+            self.pane_close = Some(0);
+        }
         let avail = ui.available_height() - 26.0;
         egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(200, 200, 200))).show(ui, |ui| {
             ui.set_min_height(avail);
@@ -481,9 +498,9 @@ impl App {
                 if crate::menus::item(ui, "Highlight Conductor Logic Lines of Signal", "F6", true) {
                     act = Some((k, false));
                 }
-                crate::menus::item(ui, "Place", "", false);
-                crate::menus::item(ui, "Signal Format...", "", false);
-                crate::menus::item(ui, "Signal Properties...", "", false);
+                crate::menus::planned(ui, "Place", "");
+                crate::menus::planned(ui, "Signal Format...", "");
+                crate::menus::planned(ui, "Signal Properties...", "");
             });
         }
         if let Some((k, was)) = act {
@@ -492,7 +509,9 @@ impl App {
     }
 
     pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) {
-        Self::pane_title(ui, "Component", true);
+        if Self::pane_title(ui, "Component", true) {
+            self.pane_close = Some(1);
+        }
         let mut articles: Vec<String> = self.lib.current_components().map(|c| c.part_number.clone()).filter(|s| !s.is_empty()).collect();
         articles.sort();
         articles.dedup();
@@ -800,7 +819,9 @@ impl App {
     pub(crate) fn bottom_area(&mut self, ui: &mut egui::Ui) {
         if self.show_preview {
         egui::Panel::right("preview").exact_size(340.0).resizable(false).frame(egui::Frame::new().fill(PANEL_BG)).show(ui, |ui| {
-            Self::pane_title(ui, "Preview", false);
+            if Self::pane_title(ui, "Preview", false) {
+                self.pane_close = Some(2);
+            }
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4.0, (ui.available_height() - 4.0).max(10.0)), Sense::hover());
             let p = ui.painter_at(rect);
             p.rect_filled(rect, 0.0, Color32::WHITE);
@@ -808,7 +829,9 @@ impl App {
         });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(PANEL_BG)).show(ui, |ui| {
-            Self::pane_title(ui, "Messages", false);
+            if Self::pane_title(ui, "Messages", false) {
+                self.pane_close = Some(2);
+            }
             let avail = ui.available_height() - 26.0;
             let mut goto: Option<(Id, Option<[f32; 2]>)> = None;
             egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {

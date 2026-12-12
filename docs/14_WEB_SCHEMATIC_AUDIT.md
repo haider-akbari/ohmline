@@ -99,3 +99,18 @@ Every `checkpoint()` clones the complete `Project` and retains up to 100 snapsho
 - Compare close-X, Cancel, Escape, Apply, and OK semantics for live-edit property dialogs.
 - Verify tall resizable dialogs at the viewport sizes and zoom levels above, including keyboard-only access to the action footer.
 - Run `cargo test --bins --examples`, build `wasm32-unknown-unknown`, and manually test Chrome and Edge using a copy of a representative schematic.
+
+## Status after the follow-up fix round
+
+| Finding | Status |
+|---|---|
+| W1 | Fixed: a picked project or library file becomes the save target (and is remembered) only after Ohmline has read it. |
+| W2 | Fixed: unsaved library changes are tracked; a cancelled or failed library save warns, keeps "(library not saved)" in the title and the leave-page warning. |
+| W3 | Fixed: while a dialog is open, canvas shortcuts act only after the drawing itself was clicked again; a dialog that just opened always takes the keys. |
+| W4 | Fixed: Ctrl/Cmd+F opens Search (F3 still does). |
+| W5 | Fixed: the × of the Properties dialog discards the edits, as Cancel and Esc do. |
+| W6 | Fixed for form dialogs: Properties scrolls with a fixed OK / Cancel / Apply footer; other form dialogs scroll inside; workspace dialogs keep their own panels. |
+
+From the improvement plan: recovery copies of unsaved work (IndexedDB / settings folder, offered on the next start), hideable side panes with View menu entries and Focus on the Drawing (Ctrl+Shift+F), layout remembered, and unimplemented menu commands hidden (View ▸ Show Planned Commands lists them).
+
+Scale (desktop release build, `examples/scale_bench.rs`): at 500 sheets / 5,200 devices / 11,700 wire segments an edit (undo snapshot, connectivity, checks, report-page check) now takes about 85 ms, down from about 1.3 s; connectivity alone 36 ms; save 8 ms, open 16 ms.
