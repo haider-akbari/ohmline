@@ -13,6 +13,7 @@
 11. [Gap closure audit at `899cd61`](10_GAP_CLOSURE_AUDIT.md) — which fixes held, which cases still fail, and how to repeat them.
 12. [Open gaps and bugs: work orders for AI agents](11_GAP_AND_BUG_REPORT.md) — rules (no use of the local E³ install), build/test, code map, prioritised open items with acceptance checks, and bugs not yet in the gap log.
 13. [Web schematic-drafting audit](14_WEB_SCHEMATIC_AUDIT.md) — source-traced web file-safety, keyboard/dialog findings, UX recommendations, and a follow-up regression checklist.
+14. [Signal names and wire-numbering audit](15_SIGNAL_AND_WIRE_NUMBER_AUDIT.md) — source-traced conductor identity, numbering uniqueness, signal-name collisions, panel-list assumptions, and schematic label placement.
 
 [Ohmline vs E3.series – gap log (fix later)](ohmline-gap-log.md) — the issue tracker for the original desktop observations and subsequent audit findings, with stable IDs, statuses and evidence.
 
