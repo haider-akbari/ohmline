@@ -689,7 +689,7 @@ impl FrameEditorState {
 
     /// Parse and place an ASCII DXF file onto the current frame draft.
     pub fn add_dxf_str(&mut self, name: &str, text: &str) -> Result<(), String> {
-        let mut dg = dxf::import_dxf(name, text, self.dxf_unit_scale)?;
+        let (mut dg, omitted) = dxf::import_dxf_with_diagnostics(name, text, self.dxf_unit_scale)?;
         dg.scope = self.active_scope();
         let (lo, hi) = (self.draft.frame_lo(), self.draft.frame_hi());
         let avail_w = (hi[0] - lo[0]).max(20.0);
@@ -713,7 +713,14 @@ impl FrameEditorState {
         self.draft.dxf_groups.push(dg);
         self.sel = Some(FrameItemSel::Dxf(idx));
         self.tool = FrameTool::Select;
-        self.status = format!("Imported DXF '{name}' ({n_g} vector shapes, {n_t} texts)");
+        self.status = if omitted.is_empty() {
+            format!("Imported DXF '{name}' ({n_g} vector shapes, {n_t} texts)")
+        } else {
+            format!(
+                "Imported DXF '{name}' ({n_g} vector shapes, {n_t} texts); omitted: {}",
+                dxf::summarize_omitted(&omitted)
+            )
+        };
         Ok(())
     }
 }

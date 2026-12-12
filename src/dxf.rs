@@ -6,7 +6,7 @@
 //! and producing `FrameGraphic` / `FrameText` primitives ready for screen and PDF rendering.
 
 use crate::model::{Align, DxfGroup, FrameGraphic, FrameScope, FrameText, LineStyle};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Raw group-code / value pair in an ASCII DXF stream.
 #[derive(Clone, Debug)]
@@ -203,6 +203,8 @@ enum RawEntity {
         sy: f32,
         rot_deg: f32,
     },
+    /// Kept until flattening so unsupported entities inside unused blocks do not trigger warnings.
+    Unsupported { layer: String, kind: String },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -596,7 +598,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     out.push(RawEntity::Insert { layer, color, block, p: [x, y], sx, sy, rot_deg: rot });
                 }
             }
-            _ => {}
+            _ => out.push(RawEntity::Unsupported { layer, kind }),
         }
     }
     out
@@ -749,11 +751,12 @@ struct FlatDxf {
     polys: Vec<(Vec<[f32; 2]>, bool, f32, LineStyle, Option<[u8; 3]>, Option<[u8; 3]>)>,
     circles: Vec<([f32; 2], f32, f32, LineStyle, Option<[u8; 3]>)>,
     texts: Vec<([f32; 2], f32, f32, Align, Option<[u8; 3]>, String)>,
+    omitted: BTreeMap<String, usize>,
 }
 
 impl FlatDxf {
     fn new() -> Self {
-        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new() }
+        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new(), omitted: BTreeMap::new() }
     }
 
     fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
@@ -802,6 +805,7 @@ fn flatten_entities(
     out: &mut FlatDxf,
 ) {
     if depth > 8 {
+        *out.omitted.entry("BLOCK_NESTING_LIMIT".into()).or_default() += 1;
         return;
     }
     for e in ents {
@@ -877,15 +881,40 @@ fn flatten_entities(
                     };
                     let next_layer = if layer == "0" { inh_layer } else { Some(layer.as_str()) };
                     flatten_entities(&bdef.entities, blocks, layers, xf.compose(child), col, next_layer, depth + 1, out);
+                } else {
+                    *out.omitted.entry(format!("INSERT ({block})")).or_default() += 1;
+                }
+            }
+            RawEntity::Unsupported { layer, kind } => {
+                if resolve(layer, None, LineStyle::Solid).is_some() {
+                    *out.omitted.entry(kind.clone()).or_default() += 1;
                 }
             }
         }
     }
 }
 
-/// Parse an ASCII DXF file into a `DxfGroup` positioned at `(0.0, 0.0)` with natural millimetre dimensions
-/// (scaled by `$INSUNITS` * `unit_scale`). The caller can reposition or fit-to-paper as desired.
-pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, String> {
+/// A concise summary for import logs and status text; items should be sorted by entity name.
+pub(crate) fn summarize_omitted(items: &[(String, usize)]) -> String {
+    let mut summary = items
+        .iter()
+        .take(8)
+        .map(|(kind, count)| format!("{kind} ×{count}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if items.len() > 8 {
+        summary.push_str(&format!(", and {} more type(s)", items.len() - 8));
+    }
+    summary
+}
+
+/// Parse an ASCII DXF file into a vector group and list unsupported entity types that were
+/// reachable in visible model/paper-space geometry. The caller can reposition or fit-to-paper.
+pub(crate) fn import_dxf_with_diagnostics(
+    name: &str,
+    text: &str,
+    unit_scale: f32,
+) -> Result<(DxfGroup, Vec<(String, usize)>), String> {
     let pairs = parse_pairs(text)?;
     let mut insunits = 4; // default mm
     let mut layers: HashMap<String, LayerInfo> = HashMap::new();
@@ -1016,8 +1045,14 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
     let mut flat = FlatDxf::new();
     flatten_entities(&entities, &blocks, &layers, Xform::default(), None, None, 0, &mut flat);
 
+    let omitted: Vec<(String, usize)> = flat.omitted.iter().map(|(kind, count)| (kind.clone(), *count)).collect();
     let Some((lo, hi)) = flat.bounds() else {
-        return Err("DXF contains no supported 2D geometry or text entities".into());
+        let summary = summarize_omitted(&omitted);
+        return if summary.is_empty() {
+            Err("DXF contains no supported 2D geometry or text entities".into())
+        } else {
+            Err(format!("DXF contains no supported 2D geometry or text entities; unsupported entities: {summary}"))
+        };
     };
 
     let k = (insunits_scale(insunits) * unit_scale).max(1e-4);
@@ -1087,14 +1122,56 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
         });
     }
 
-    Ok(DxfGroup {
-        name: name.to_string(),
-        x: 0.0,
-        y: 0.0,
-        w: w_mm,
-        h: h_mm,
-        scope: FrameScope::All,
-        graphics,
-        texts,
-    })
+    Ok((
+        DxfGroup {
+            name: name.to_string(),
+            x: 0.0,
+            y: 0.0,
+            w: w_mm,
+            h: h_mm,
+            scope: FrameScope::All,
+            graphics,
+            texts,
+        },
+        omitted,
+    ))
+}
+
+/// Parse an ASCII DXF file, discarding the optional import diagnostics for legacy callers.
+pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, String> {
+    import_dxf_with_diagnostics(name, text, unit_scale).map(|(group, _)| group)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{import_dxf_with_diagnostics, summarize_omitted};
+
+    const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n";
+
+    #[test]
+    fn reports_unsupported_entities_that_were_skipped() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{DXF_LINE}0\nHATCH\n8\n0\n0\nENDSEC\n0\nEOF\n");
+        let (group, omitted) = import_dxf_with_diagnostics("hatch.dxf", &dxf, 1.0).unwrap();
+        assert_eq!(group.graphics.len(), 1);
+        assert_eq!(omitted, vec![("HATCH".to_string(), 1)]);
+        assert_eq!(summarize_omitted(&omitted), "HATCH ×1");
+    }
+
+    #[test]
+    fn reports_insert_references_to_missing_blocks() {
+        let dxf = format!(
+            "0\nSECTION\n2\nENTITIES\n{DXF_LINE}0\nINSERT\n8\n0\n2\nMISSING_BLOCK\n10\n20\n20\n30\n0\nENDSEC\n0\nEOF\n"
+        );
+        let (group, omitted) = import_dxf_with_diagnostics("insert.dxf", &dxf, 1.0).unwrap();
+        assert_eq!(group.graphics.len(), 1);
+        assert_eq!(omitted, vec![("INSERT (MISSING_BLOCK)".to_string(), 1)]);
+    }
+
+    #[test]
+    fn explains_when_a_drawing_contains_only_unsupported_entities() {
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n0\nENDSEC\n0\nEOF\n";
+        let error = import_dxf_with_diagnostics("hatch-only.dxf", dxf, 1.0).unwrap_err();
+        assert!(error.contains("no supported 2D geometry"));
+        assert!(error.contains("HATCH ×1"));
+    }
 }
