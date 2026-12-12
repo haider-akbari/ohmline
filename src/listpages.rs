@@ -394,8 +394,7 @@ pub enum ReportData {
     Bom {
         quantity: String,
         rows: Vec<Vec<String>>,
-        /// how the rows fall on pages (empty in projects saved before: fixed-size pages)
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// how the rows fall on pages
         pages: Vec<BomPage>,
     },
     Terminals { pages: Vec<TermPage> },
@@ -493,10 +492,10 @@ impl ReportData {
                 let extra = if p.sheets.iter().any(|s| s.report == Some(ReportKind::Contents)) { 0 } else { 1 };
                 (rows.len() + extra).div_ceil(toc_rows_per_page(p))
             }
-            ReportData::Bom { pages, .. } if !pages.is_empty() => {
+            ReportData::Bom { pages, .. } if pages.is_empty() => 1,
+            ReportData::Bom { pages, .. } => {
                 return pages.iter().map(|pg| if pg.hla.is_empty() { kind.title().to_string() } else { format!("{} {}{}", kind.title(), p.settings.sep_hla, pg.hla) }).collect();
             }
-            ReportData::Bom { rows, .. } => rows.len().div_ceil(bom_rows_per_page(p)),
             ReportData::Table { rows, .. } => rows.len().div_ceil(rows_per_page(p)),
         };
         vec![kind.title().to_string(); n.max(1)]

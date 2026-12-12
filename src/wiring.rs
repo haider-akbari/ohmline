@@ -31,9 +31,10 @@ pub fn cable_cores(kind: &str) -> Vec<Core> {
     v
 }
 
-/// Add a cable with the next free `W` number; returns its id.
+/// Add a cable with the next free `W` number within its =HLA +location (=DOL-W1 and =SD-W1
+/// are different cables, like =DOL-K1 and =SD-K1); returns its id.
 pub fn add_cable(p: &mut Project, kind: &str, hla: &str, loc: &str) -> Id {
-    let used: BTreeSet<String> = p.cables.values().map(|c| c.name.clone()).collect();
+    let used: BTreeSet<String> = p.cables.values().filter(|c| c.hla == hla && c.loc == loc).map(|c| c.name.clone()).collect();
     let name = (1..).map(|i| format!("W{i}")).find(|n| !used.contains(n)).unwrap();
     let id = p.alloc();
     p.cables.insert(id, Cable { id, name, hla: hla.into(), loc: loc.into(), kind: kind.into(), length_m: 0.0, cores: cable_cores(kind) });

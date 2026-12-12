@@ -620,11 +620,11 @@ fn draw_report(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &
     };
     match data {
         ReportData::Contents { heads, releases, rows } => draw_contents(p, sheet, heads, *releases, rows, pen),
-        ReportData::Bom { quantity, rows, pages } => match pages.get(sheet.report_page as usize) {
-            Some(pg) => draw_bom(p, sheet, quantity, rows.get(pg.start..(pg.start + pg.len).min(rows.len())).unwrap_or(&[]), 0, pen),
-            None if pages.is_empty() => draw_bom(p, sheet, quantity, rows, sheet.report_page as usize, pen),
-            None => {}
-        },
+        ReportData::Bom { quantity, rows, pages } => {
+            // an empty list still shows its (empty) table
+            let page_rows = pages.get(sheet.report_page as usize).and_then(|pg| rows.get(pg.start..(pg.start + pg.len).min(rows.len()))).unwrap_or(&[]);
+            draw_bom(p, quantity, page_rows, pen);
+        }
         ReportData::Terminals { pages } => draw_terminal_page(p, sheet, pages, pen),
         ReportData::Table { title, header, rows } => draw_table(p, sheet, title, header, rows, pen),
     }
@@ -672,9 +672,8 @@ fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, r
 }
 
 /// Bill of material: quantity line, then one row per article and location.
-/// A parts-list page: `rows` from page `page` on (0 when `rows` are already this page's).
-fn draw_bom(p: &Project, sheet: &Sheet, qty: &str, rows: &[Vec<String>], page: usize, pen: &mut dyn Pen) {
-    let _ = sheet;
+/// A parts-list page with its rows.
+fn draw_bom(p: &Project, qty: &str, rows: &[Vec<String>], pen: &mut dyn Pen) {
     let a = p.frame.area_lo();
     let hi = p.frame.frame_hi();
     pen.text([a[0] + 6.8, a[1] + 5.6], 3.8, &format!("Quantity:  {qty}    Nos."), Align::Left, false, INK, false);
@@ -702,7 +701,7 @@ fn draw_bom(p: &Project, sheet: &Sheet, qty: &str, rows: &[Vec<String>], page: u
     for (i, h) in heads.iter().enumerate() {
         pen.text([xs[i] + 1.5, top + rh / 2.0], th, h, Align::Left, false, INK, false);
     }
-    for (r, row) in rows.iter().skip(page * per).take(per).enumerate() {
+    for (r, row) in rows.iter().take(per).enumerate() {
         let yc = top + rh * (r as f32 + 1.5);
         if row.len() == 2 && row[0] == "#" {
             // =HLA +Location group header (BOM_1)

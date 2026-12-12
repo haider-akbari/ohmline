@@ -2365,8 +2365,6 @@ fn starter_cable(d: &mut Demo, kind: &str, terms: &[Id], motor: Id, pins: &[u32]
     let hla = d.hla.clone();
     let c = crate::wiring::add_cable(&mut d.p, kind, &hla, "");
     let cable = d.p.cables.get_mut(&c).unwrap();
-    // cables are numbered within their =HLA, like the devices
-    cable.name = "W1".into();
     for (i, (t, pin)) in terms.iter().zip(pins).enumerate() {
         if let Some(core) = cable.cores.get_mut(i) {
             core.from = Some(PinRef { device: *t, pin: 1 });
