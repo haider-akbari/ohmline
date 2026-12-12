@@ -486,10 +486,62 @@ fn panel_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
     }
 }
 
-/// Cable and panel checks for the Verify results.
+/// What wires a connection point takes (terminal or device data sheet): the attribute names
+/// of the device or its component, Ohmline's and E³'s.
+pub const FIT_MIN: [&str; 3] = ["Min cross-section", "Min_CrossSection", "AttFitMinCrossSection"];
+pub const FIT_MAX: [&str; 3] = ["Max cross-section", "Max_CrossSection", "AttFitMaxCrossSection"];
+pub const FIT_WIRES: [&str; 3] = ["Max wires", "Max_Wires", "AttFitMaxWires"];
+pub const FIT_TOTAL: [&str; 3] = ["Max total cross-section", "Total_CrossSection", "AttFitTotalCrossSection"];
+
+/// A device's limit from its own attributes first, then its component's.
+fn fit_limit(p: &Project, dev: &Device, names: &[&str]) -> Option<f32> {
+    let comp = p.device_comp(dev);
+    names.iter().find_map(|n| dev.attributes.get(*n).or_else(|| comp.and_then(|c| c.attributes.get(*n))).and_then(|v| first_number(v)).filter(|x| *x > 0.0))
+}
+
+/// Wires that don't fit the connection point they land on: thinner or thicker than it takes,
+/// more of them than it clamps, or more copper in all than it holds.
+fn fit_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
+    let mut at_pin: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
+    for c in &d.conductors {
+        let s = section_mm2(&crate::engine::conductor_material(p, c).1);
+        for e in c.ends.into_iter().flatten() {
+            at_pin.entry(e).or_default().push(s);
+        }
+    }
+    for (pin, secs) in at_pin {
+        let pp = &d.pins[pin];
+        let Some(dev) = p.devices.get(&pp.device) else { continue };
+        let lim = |n: &[&str]| fit_limit(p, dev, n);
+        let (min, max, wires, total) = (lim(&FIT_MIN), lim(&FIT_MAX), lim(&FIT_WIRES), lim(&FIT_TOTAL));
+        if min.is_none() && max.is_none() && wires.is_none() && total.is_none() {
+            continue;
+        }
+        let label = pin_label(p, d, pin);
+        let mut warn = |text: String| out.push(Check { severity: Severity::Warning, text, sheet: Some(pp.sheet), at: Some(pp.pos) });
+        let lo = secs.iter().cloned().fold(f32::MAX, f32::min);
+        let hi = secs.iter().cloned().fold(0.0, f32::max);
+        if let Some(m) = min.filter(|m| lo < *m - 1e-4) {
+            warn(format!("{label}: a {lo} mm² wire is thinner than the {m} mm² it clamps"));
+        }
+        if let Some(m) = max.filter(|m| hi > *m + 1e-4) {
+            warn(format!("{label}: a {hi} mm² wire is thicker than the {m} mm² it takes"));
+        }
+        if let Some(m) = wires.filter(|m| secs.len() as f32 > *m + 1e-4) {
+            warn(format!("{label}: {} wires, it takes {m}", secs.len()));
+        }
+        let sum: f32 = secs.iter().sum();
+        if let Some(m) = total.filter(|m| secs.len() > 1 && sum > *m + 1e-4) {
+            warn(format!("{label}: {sum} mm² of wire in all, it takes {m} mm²"));
+        }
+    }
+}
+
+/// Cable, panel and wire-fit checks for the Verify results.
 pub fn checks(p: &Project, d: &Derived) -> Vec<Check> {
     let mut v = vec![];
     cable_checks(p, d, &mut v);
     panel_checks(p, d, &mut v);
+    fit_checks(p, d, &mut v);
     v
 }

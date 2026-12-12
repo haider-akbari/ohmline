@@ -2839,6 +2839,32 @@ mod tests {
     }
 
     #[test]
+    fn wires_must_fit_their_terminal() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let d = compute(&p);
+        // a pin with two wires
+        let mut n: HashMap<usize, usize> = HashMap::new();
+        for c in &d.conductors {
+            for e in c.ends.into_iter().flatten() {
+                *n.entry(e).or_default() += 1;
+            }
+        }
+        let (&pin, _) = n.iter().find(|(_, k)| **k >= 2).expect("a pin with two wires");
+        let dev = d.pins[pin].device;
+        let fit = |p: &Project| crate::wiring::checks(p, &compute(p)).into_iter().filter(|c| c.text.contains("takes") || c.text.contains("clamps")).count();
+        assert_eq!(fit(&p), 0);
+        let a = &mut p.devices.get_mut(&dev).unwrap().attributes;
+        a.insert("Max wires".into(), "1".into());
+        a.insert("Min cross-section".into(), "50".into());
+        a.insert("Max cross-section".into(), "0.1".into());
+        a.insert("Max total cross-section".into(), "0.2".into());
+        let checks = crate::wiring::checks(&p, &compute(&p));
+        for k in ["wires, it takes", "thinner", "thicker", "in all"] {
+            assert!(checks.iter().any(|c| c.text.contains(k)), "{k}");
+        }
+    }
+
+    #[test]
     fn parts_lists_use_the_description_in_the_drawing_language() {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let rows = crate::listpages::bom_sheet_rows(&p);
