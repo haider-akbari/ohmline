@@ -134,7 +134,7 @@ pub fn pin_place(p: &Project, d: &Derived, i: usize) -> String {
     format!("/{}.{}{}", s.name, sf.row_of(pp.pos[1]), sf.column_of(pp.pos[0]))
 }
 
-/// Colour and cross-section of a conductor: those of its first drawn segment.
+/// The first drawn segment of a conductor (for its sheet).
 fn conductor_wire<'a>(p: &'a Project, c: &crate::engine::Conductor) -> Option<&'a Wire> {
     c.wires.iter().filter_map(|w| p.wires.get(w)).next()
 }
@@ -145,14 +145,15 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
     for c in &d.conductors {
         let w = conductor_wire(p, c);
         let end = |e: Option<usize>| e.map(|i| pin_label(p, d, i)).unwrap_or_else(|| "open".into());
+        let mat = crate::engine::conductor_material(p, c);
         let sheet = c.ends[0].map(|i| d.pins[i].sheet).or(w.map(|w| w.sheet)).and_then(|s| p.sheet(s)).map(|s| s.name.clone()).unwrap_or_default();
         rows.push(vec![
             c.number.clone(),
             d.potentials.get(c.potential).map(|x| x.signal.clone()).unwrap_or_default(),
             end(c.ends[0]),
             end(c.ends[1]),
-            w.map(|w| w.color.clone()).unwrap_or_default(),
-            w.map(|w| w.section.clone()).unwrap_or_default(),
+            mat.0,
+            mat.1,
             sheet,
         ]);
     }
@@ -187,7 +188,7 @@ pub fn panel_wiring(p: &Project, d: &Derived) -> Table {
         let rel = |i: usize| crate::listpages::relative_to(p, &pin_label(p, d, i), &da.hla, &da.loc);
         // the end that sorts first is "from"
         let (a, b) = if natural_key(&rel(b)) < natural_key(&rel(a)) { (b, a) } else { (a, b) };
-        let w = conductor_wire(p, c);
+        let mat = crate::engine::conductor_material(p, c);
         let key = (natural_key(&area), natural_key(&rel(a)));
         let (fa, fb) = (pin_label(p, d, a), pin_label(p, d, b));
         let (route, length) = routed.get(&if fa <= fb { (fa, fb) } else { (fb, fa) }).cloned().unwrap_or_default();
@@ -200,18 +201,19 @@ pub fn panel_wiring(p: &Project, d: &Derived) -> Table {
                 pin_place(p, d, a),
                 rel(b),
                 pin_place(p, d, b),
-                w.map(|w| w.color.clone()).unwrap_or_default(),
-                w.map(|w| w.section.clone()).unwrap_or_default(),
+                mat.0,
+                mat.1,
                 d.potentials.get(c.potential).map(|x| x.signal.clone()).filter(|s| !s.starts_with('#')).unwrap_or_default(),
                 route,
                 length,
+                if d.chains[c.chain].confirmed { "confirmed" } else { "proposed" }.into(),
             ],
         ));
     }
     rows.sort_by(|x, y| x.0.cmp(&y.0));
     Table {
         title: "Wire list for panel builder",
-        header: vec!["Panel", "Wire no.", "From", "From page", "To", "To page", "Colour", "Cross-section", "Signal", "Duct route", "Cut length mm"],
+        header: vec!["Panel", "Wire no.", "From", "From page", "To", "To page", "Colour", "Cross-section", "Signal", "Duct route", "Cut length mm", "Order"],
         rows: rows.into_iter().map(|r| r.1).collect(),
     }
 }

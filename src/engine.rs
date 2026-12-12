@@ -41,6 +41,25 @@ pub struct Conductor {
     pub wires: Vec<Id>,
     pub potential: usize,
     pub number: String,
+    /// the chain it belongs to (index into `Derived::chains`)
+    pub chain: usize,
+}
+
+/// The device pins one connection joins, in wiring order, and whether the designer confirmed
+/// that order (a chain of two pins has only one).
+#[derive(Clone, Debug)]
+pub struct Chain {
+    pub ends: Vec<usize>,
+    pub confirmed: bool,
+    #[allow(dead_code)]
+    pub conductors: Vec<usize>,
+}
+
+impl Chain {
+    /// Pins the designer has to put in order: three or more.
+    pub fn needs_order(&self) -> bool {
+        self.ends.len() > 2
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,6 +93,8 @@ pub struct Derived {
     pub conductors_of_wire: HashMap<Id, Vec<usize>>,
     /// conductors ending at each pin
     pub conductors_of_pin: HashMap<usize, Vec<usize>>,
+    /// wiring chains, one per connection (see `Chain`)
+    pub chains: Vec<Chain>,
     /// wires + pins meeting at each node
     pub node_degree: HashMap<Id, usize>,
     pub pin_connected: Vec<bool>,
@@ -143,8 +164,18 @@ fn build_conductors(
     pin_order: &[usize],
     pot_of_pin: &[usize],
     pot_of_node: &HashMap<Id, usize>,
-) -> Vec<Conductor> {
+) -> (Vec<Conductor>, Vec<Chain>) {
     let rank: HashMap<usize, usize> = pin_order.iter().enumerate().map(|(r, &i)| (i, r)).collect();
+    // confirmed orders, found by their set of pins
+    let orders: HashMap<Vec<WireEnd>, &Vec<WireEnd>> = p
+        .wire_orders
+        .iter()
+        .map(|o| {
+            let mut k = o.pins.clone();
+            k.sort_unstable();
+            (k, &o.pins)
+        })
+        .collect();
     // component kind and location per device, looked up once
     let mut kinds: HashMap<Id, (Option<CompKind>, &str)> = HashMap::new();
     for pp in pins {
@@ -186,7 +217,7 @@ fn build_conductors(
         Pin(usize),
         Node(Id),
     }
-    let mut out: Vec<(Vec<(usize, i64, i64)>, Conductor)> = vec![];
+    let mut out: Vec<((usize, i64, i64), Vec<usize>, bool, Vec<Conductor>)> = vec![];
     for nets in groups.values() {
         let mut adj: HashMap<V, Vec<(V, Option<Id>)>> = HashMap::new();
         let mut link = |a: V, b: V, w: Option<Id>| {
@@ -251,6 +282,17 @@ fn build_conductors(
             let tk = if lr == 0 { term as u8 } else { (!term) as u8 };
             (lr, tk, rank.get(&i).copied().unwrap_or(usize::MAX))
         });
+        // the designer's order where confirmed for exactly these pins
+        let mut confirmed = ends.len() <= 2;
+        {
+            let mut set: Vec<WireEnd> = ends.iter().map(|&i| (pins[i].device, pins[i].pin_no)).collect();
+            set.sort_unstable();
+            if let Some(order) = orders.get(&set) {
+                let pos: HashMap<WireEnd, usize> = order.iter().enumerate().map(|(k, e)| (*e, k)).collect();
+                ends.sort_by_key(|&i| pos.get(&(pins[i].device, pins[i].pin_no)).copied().unwrap_or(usize::MAX));
+                confirmed = true;
+            }
+        }
         // path between two vertices (BFS, in sorted order so it does not depend on hashing)
         let path = |from: V, to: &dyn Fn(V) -> bool| -> Option<Vec<Id>> {
             let mut prev: HashMap<V, (V, Option<Id>)> = HashMap::new();
@@ -278,13 +320,12 @@ fn build_conductors(
         let is_ref = |v: V| matches!(v, V::Pin(i) if is_sig(i));
         let wkey = |i: usize| -> WireEnd { (pins[i].device, pins[i].pin_no) };
         let pot = |i: usize| pot_of_pin[i];
-        let first_key: Vec<(usize, i64, i64)> = vec![gpins
-            .first()
-            .map(|&i| (rank.get(&i).copied().unwrap_or(usize::MAX), 0, 0))
-            .unwrap_or_else(|| {
-                let n = all_wires.first().and_then(|w| p.wires.get(w)).and_then(|w| p.nodes.get(&w.a));
-                n.map(|n| (usize::MAX, (n.x * 100.0) as i64, (n.y * 100.0) as i64)).unwrap_or((usize::MAX, 0, 0))
-            })];
+        let first_key: (usize, i64, i64) = gpins.first().map(|&i| (rank.get(&i).copied().unwrap_or(usize::MAX), 0, 0)).unwrap_or_else(|| {
+            let n = all_wires.first().and_then(|w| p.wires.get(w)).and_then(|w| p.nodes.get(&w.a));
+            n.map(|n| (usize::MAX, (n.x * 100.0) as i64, (n.y * 100.0) as i64)).unwrap_or((usize::MAX, 0, 0))
+        });
+        let mut convs = vec![];
+        let cond = |ends: [Option<usize>; 2], key, wires, potential| Conductor { ends, key, wires, potential, number: String::new(), chain: 0 };
         if ends.len() >= 2 {
             for pair in ends.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
@@ -297,26 +338,37 @@ fn build_conductors(
                         ws
                     }
                 };
-                out.push((first_key.clone(), Conductor { ends: [Some(a), Some(b)], key: WireNo::key(wkey(a), wkey(b)), wires, potential: pot(a), number: String::new() }));
+                convs.push(cond([Some(a), Some(b)], WireNo::key(wkey(a), wkey(b)), wires, pot(a)));
             }
         } else if let Some(&a) = ends.first() {
-            out.push((first_key.clone(), Conductor { ends: [Some(a), None], key: WireNo::key(wkey(a), (0, 0)), wires: all_wires.clone(), potential: pot(a), number: String::new() }));
+            convs.push(cond([Some(a), None], WireNo::key(wkey(a), (0, 0)), all_wires.clone(), pot(a)));
         } else if let Some(&w0) = all_wires.iter().min() {
             let potential = p.wires.get(&w0).and_then(|w| pot_of_node.get(&w.a)).copied().unwrap_or(0);
-            out.push((first_key.clone(), Conductor { ends: [None, None], key: [(w0, u32::MAX), (0, 0)], wires: all_wires.clone(), potential, number: String::new() }));
+            convs.push(cond([None, None], [(w0, u32::MAX), (0, 0)], all_wires.clone(), potential));
+        }
+        if !convs.is_empty() {
+            out.push((first_key, ends, confirmed, convs));
         }
     }
     // numbering order: by where each group starts (stable sort keeps the chain order)
     out.sort_by(|a, b| a.0.cmp(&b.0));
     let numbers: HashMap<[WireEnd; 2], &str> = p.wire_numbers.iter().map(|n| (n.ends, n.number.as_str())).collect();
-    out.into_iter()
-        .map(|(_, mut c)| {
+    let mut conductors = vec![];
+    let mut chains = vec![];
+    for (_, ends, confirmed, convs) in out {
+        let ci = chains.len();
+        let mut ks = vec![];
+        for mut c in convs {
             c.wires.sort_unstable();
             c.wires.dedup();
             c.number = numbers.get(&c.key).map(|s| s.to_string()).unwrap_or_default();
-            c
-        })
-        .collect()
+            c.chain = ci;
+            ks.push(conductors.len());
+            conductors.push(c);
+        }
+        chains.push(Chain { ends, confirmed, conductors: ks });
+    }
+    (conductors, chains)
 }
 
 pub fn compute(p: &Project) -> Derived {
@@ -491,7 +543,7 @@ pub fn compute(p: &Project) -> Derived {
         }
     }
 
-    let conductors = build_conductors(p, &pins, &wirenets, &pin_order, &pot_of_pin, &pot_of_node);
+    let (conductors, chains) = build_conductors(p, &pins, &wirenets, &pin_order, &pot_of_pin, &pot_of_node);
     // unnamed signals named after the number of their first wire
     if p.settings.signal_from_wire {
         let mut named = vec![false; potentials.len()];
@@ -526,6 +578,7 @@ pub fn compute(p: &Project) -> Derived {
         conductors,
         conductors_of_wire,
         conductors_of_pin,
+        chains,
         node_degree,
         pin_connected,
         checks,
@@ -979,6 +1032,51 @@ pub fn set_conductor_number(p: &mut Project, d: &Derived, k: usize, num: &str) -
     Ok(())
 }
 
+/// Confirm wiring order `order` (device pins of chain `k`, in the order the wires run). The wires
+/// between pins that are no longer neighbours lose their numbers: number them again.
+pub fn set_wire_order(p: &mut Project, d: &Derived, k: usize, order: &[usize]) {
+    let Some(ch) = d.chains.get(k) else { return };
+    let mut set: Vec<WireEnd> = ch.ends.iter().map(|&i| (d.pins[i].device, d.pins[i].pin_no)).collect();
+    set.sort_unstable();
+    p.wire_orders.retain(|o| {
+        let mut x = o.pins.clone();
+        x.sort_unstable();
+        x != set
+    });
+    p.wire_orders.push(WireOrder { pins: order.iter().map(|&i| (d.pins[i].device, d.pins[i].pin_no)).collect() });
+    p.touch();
+}
+
+/// Back to the order proposed from the drawing.
+pub fn clear_wire_order(p: &mut Project, d: &Derived, k: usize) {
+    let Some(ch) = d.chains.get(k) else { return };
+    let mut set: Vec<WireEnd> = ch.ends.iter().map(|&i| (d.pins[i].device, d.pins[i].pin_no)).collect();
+    set.sort_unstable();
+    p.wire_orders.retain(|o| {
+        let mut x = o.pins.clone();
+        x.sort_unstable();
+        x != set
+    });
+    p.touch();
+}
+
+/// Colour and cross-section of conductor `c` over all its segments. One value where they agree
+/// (segments without a value do not count); "mixed: BK / BU" and `true` where they do not.
+pub fn conductor_material(p: &Project, c: &Conductor) -> (String, String, bool) {
+    let mut cols: Vec<&str> = vec![];
+    let mut secs: Vec<&str> = vec![];
+    for w in c.wires.iter().filter_map(|w| p.wires.get(w)) {
+        if !w.color.is_empty() && !cols.contains(&w.color.as_str()) {
+            cols.push(&w.color);
+        }
+        if !w.section.is_empty() && !secs.contains(&w.section.as_str()) {
+            secs.push(&w.section);
+        }
+    }
+    let one = |v: &[&str]| if v.len() > 1 { format!("mixed: {}", v.join(" / ")) } else { v.first().map(|x| x.to_string()).unwrap_or_default() };
+    (one(&cols), one(&secs), cols.len() > 1 || secs.len() > 1)
+}
+
 /// "-K1:13 → -X1:2" (an open end reads "open").
 pub fn conductor_name(p: &Project, d: &Derived, k: usize) -> String {
     let Some(c) = d.conductors.get(k) else { return String::new() };
@@ -1359,6 +1457,35 @@ fn run_checks(p: &Project, d: &mut Derived) {
             out.push(Check { severity: Severity::Info, text: format!("Signal reference {s} has no counterpart"), sheet: None, at: None });
         }
     }
+    // connections of three or more pins whose wiring order is only proposed from the drawing
+    let proposed: Vec<&Chain> = d.chains.iter().filter(|c| c.needs_order() && !c.confirmed).collect();
+    if let Some(first) = proposed.first() {
+        let pp = &d.pins[first.ends[0]];
+        out.push(Check {
+            severity: Severity::Info,
+            text: format!(
+                "{} connection(s) of three or more pins have a proposed wiring order (first: {}); confirm it in the wire's Properties before issuing the wire list",
+                proposed.len(),
+                first.ends.iter().map(|&i| crate::reports::pin_label(p, d, i)).collect::<Vec<_>>().join(" – ")
+            ),
+            sheet: Some(pp.sheet),
+            at: Some(pp.pos),
+        });
+    }
+    // one wire is one colour and one cross-section from end to end
+    for (k, c) in d.conductors.iter().enumerate() {
+        let (col, sec, mixed) = conductor_material(p, c);
+        if mixed {
+            let at = c.ends[0].map(|i| &d.pins[i]);
+            let what: Vec<&str> = [col.as_str(), sec.as_str()].into_iter().filter(|x| x.starts_with("mixed")).collect();
+            out.push(Check {
+                severity: Severity::Warning,
+                text: format!("Wire {} ({}) changes along its way: {}", if c.number.is_empty() { "?" } else { &c.number }, conductor_name(p, d, k), what.join("; ")),
+                sheet: at.map(|pp| pp.sheet),
+                at: at.map(|pp| pp.pos),
+            });
+        }
+    }
     // a wire number identifies one physical wire: the same number on two is an error
     let mut by_number: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (k, c) in d.conductors.iter().enumerate() {
@@ -1664,7 +1791,8 @@ mod tests {
         let rows: Vec<&Vec<String>> = t.rows.iter().filter(|r| r[1] == "24V").collect();
         let row = |from: &str, to: &str| rows.iter().find(|r| r[2] == from && r[3] == to).unwrap_or_else(|| panic!("no row {from} -> {to}: {rows:?}"));
         // pin to pin across the pages: no row ends at the signal reference
-        assert_eq!(row("-G1:+", "-S1:11")[4..], ["BK", "1.5", "1"]);
+        // the supply lead from the power page is one control wire: blue 0.75 all the way
+        assert_eq!(row("-G1:+", "-S1:11")[4..], ["BU", "0.75", "1"]);
         assert_eq!(row("-S1:11", "-Q1:13")[4..], ["BU", "0.75", "2"]);
         assert_eq!(row("-Q1:13", "-K1:21")[4..], ["BU", "0.75", "2"]);
         assert_eq!(rows.len(), 3);
@@ -2337,7 +2465,10 @@ mod tests {
         let d = compute(&q);
         let labels = crate::render::wire_labels(&q, &d, sid);
         let on_sheet = d.conductors.iter().filter(|c| c.wires.iter().any(|w| q.wires[w].sheet == sid)).count();
-        assert_eq!(labels.values().map(|v| v.len()).sum::<usize>(), on_sheet);
+        assert_eq!(labels.len(), on_sheet);
+        for l in &labels {
+            assert!(d.conductors[l.conductor].wires.contains(&l.wire));
+        }
     }
 
     #[test]
@@ -2430,6 +2561,83 @@ mod tests {
     }
 
     #[test]
+    fn wire_labels_keep_clear_of_symbols_and_each_other() {
+        let lib = crate::seed::library();
+        let p = crate::seed::starters_project(&lib);
+        let d = compute(&p);
+        let overlap = |a: &([f32; 2], [f32; 2]), b: &([f32; 2], [f32; 2])| a.0[0] < b.1[0] && b.0[0] < a.1[0] && a.0[1] < b.1[1] && b.0[1] < a.1[1];
+        for s in p.sheets.iter().filter(|s| s.doc_type == DocType::Schematic) {
+            let labels = crate::render::wire_labels(&p, &d, s.id);
+            let boxes: Vec<_> = labels.iter().flat_map(|l| l.boxes()).collect();
+            for (i, a) in boxes.iter().enumerate() {
+                for b in &boxes[i + 1..] {
+                    assert!(!overlap(a, b), "sheet {}: labels overlap {a:?} {b:?}", s.name);
+                }
+            }
+            for g in p.gates.values().filter(|g| g.sheet == Some(s.id)) {
+                for t in crate::render::gate_texts(&p, &d, g) {
+                    let tb = t.bbox();
+                    for b in &boxes {
+                        assert!(!overlap(b, &tb), "sheet {}: label {b:?} covers '{}'", s.name, t.text);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_confirmed_wiring_order_replaces_the_proposal() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::starters_project(&lib);
+        let d = compute(&p);
+        let open = d.chains.iter().filter(|c| c.needs_order() && !c.confirmed).count();
+        assert!(open > 0);
+        let info = d.checks.iter().find(|c| c.text.contains("proposed wiring order")).expect("Verify mentions proposed orders");
+        assert_eq!(info.severity, Severity::Info);
+        assert!(info.text.starts_with(&open.to_string()));
+        // reverse the first chain of three or more pins and confirm it
+        let k = d.chains.iter().position(|c| c.needs_order()).unwrap();
+        let mut order = d.chains[k].ends.clone();
+        order.reverse();
+        let first_pair = (order[0], order[1]);
+        set_wire_order(&mut p, &d, k, &order);
+        let d2 = compute(&p);
+        let ch = d2.chains.iter().find(|c| c.confirmed && c.ends.len() == order.len() && c.ends[0] == first_pair.0).expect("confirmed chain");
+        assert_eq!(ch.ends[1], first_pair.1);
+        assert_eq!(ch.conductors.len(), order.len() - 1);
+        assert_eq!(d2.conductors[ch.conductors[0]].ends, [Some(first_pair.0), Some(first_pair.1)]);
+        assert_eq!(d2.chains.iter().filter(|c| c.needs_order() && !c.confirmed).count(), open - 1);
+        // the panel list says which orders are confirmed
+        let t = crate::reports::panel_wiring(&p, &d2);
+        assert!(t.rows.iter().any(|r| r.last().unwrap() == "confirmed") && t.rows.iter().any(|r| r.last().unwrap() == "proposed"));
+        // and back
+        let k2 = d2.chains.iter().position(|c| c.confirmed && c.needs_order()).unwrap();
+        clear_wire_order(&mut p, &d2, k2);
+        assert_eq!(compute(&p).chains.iter().filter(|c| c.needs_order() && !c.confirmed).count(), open);
+    }
+
+    #[test]
+    fn a_wire_changing_colour_or_cross_section_is_reported_and_listed_as_mixed() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::starters_project(&lib);
+        let d = compute(&p);
+        let c = d.conductors.iter().find(|c| c.wires.len() >= 2 && c.ends.iter().all(|e| e.is_some())).unwrap().clone();
+        assert!(!conductor_material(&p, &c).2);
+        let w0 = c.wires[0];
+        p.wires.get_mut(&w0).unwrap().color = "RD".into();
+        for w in &c.wires[1..] {
+            p.wires.get_mut(w).unwrap().color = "BU".into();
+        }
+        p.touch();
+        let d = compute(&p);
+        let (col, _, mixed) = conductor_material(&p, &c);
+        assert!(mixed && col.starts_with("mixed:") && col.contains("RD") && col.contains("BU"), "{col}");
+        assert!(d.checks.iter().any(|x| x.severity == Severity::Warning && x.text.contains(&c.number) && x.text.contains("changes along its way")));
+        let t = crate::reports::wires(&p, &d);
+        assert!(t.rows.iter().any(|r| r[0] == c.number && r[4].starts_with("mixed:")));
+    }
+
+    #[test]
     fn panel_builder_list_holds_the_wires_inside_each_panel() {
         let lib = crate::seed::library();
         let p = crate::seed::starters_project(&lib);
@@ -2438,6 +2646,7 @@ mod tests {
         assert!(t.rows.len() > 20);
         // no field wire (those go by cable) and every wire numbered, grouped per panel
         assert!(t.rows.iter().all(|r| !r[2].contains("FIELD") && !r[4].contains("FIELD") && !r[1].is_empty()), "{:?}", t.rows);
+        assert_eq!(t.header.last(), Some(&"Order"));
         let panels: Vec<&String> = t.rows.iter().map(|r| &r[0]).collect();
         let mut sorted = panels.clone();
         sorted.sort();

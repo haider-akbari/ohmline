@@ -330,6 +330,56 @@ impl App {
                     ui.end_row();
                 });
                 ui.label("Colour and cross-section apply to every segment of this connection.");
+                // wiring order of the connection: proposed from the drawing until confirmed
+                let chain = conds.first().map(|&k| self.derived.conductors[k].chain);
+                let mut order_act: Option<Option<Vec<usize>>> = None;
+                if let Some(ci) = chain.filter(|&ci| self.derived.chains[ci].needs_order()) {
+                    let ch = self.derived.chains[ci].clone();
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong("Wiring order");
+                        if ch.confirmed {
+                            ui.colored_label(egui::Color32::from_rgb(0, 120, 50), "confirmed");
+                        } else {
+                            ui.colored_label(egui::Color32::from_rgb(190, 120, 0), "proposed from the drawing");
+                        }
+                    });
+                    let mut order = ch.ends.clone();
+                    let mut moved = false;
+                    egui::Grid::new("wire_order").num_columns(3).show(ui, |ui| {
+                        for j in 0..order.len() {
+                            ui.label(format!("{}. {}", j + 1, crate::reports::pin_label(&self.project, &self.derived, order[j])));
+                            if ui.add_enabled(j > 0, egui::Button::new("▲").small()).on_hover_text("Wire this pin earlier").clicked() {
+                                order.swap(j, j - 1);
+                                moved = true;
+                            }
+                            if ui.add_enabled(j + 1 < order.len(), egui::Button::new("▼").small()).on_hover_text("Wire this pin later").clicked() {
+                                order.swap(j, j + 1);
+                                moved = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if !ch.confirmed && ui.button("Confirm order").on_hover_text("The wires run pin to pin in this order").clicked() {
+                            moved = true;
+                        }
+                        if ch.confirmed && ui.button("Use proposed order").clicked() {
+                            order_act = Some(None);
+                        }
+                    });
+                    if moved {
+                        order_act = Some(Some(order));
+                    }
+                    ui.small("Changing the order changes which pins are wired together: number the wires again afterwards.");
+                }
+                if let (Some(act), Some(ci)) = (order_act, chain) {
+                    match act {
+                        Some(order) => crate::engine::set_wire_order(&mut self.project, &self.derived, ci, &order),
+                        None => crate::engine::clear_wire_order(&mut self.project, &self.derived, ci),
+                    }
+                    changed = true;
+                }
                 for (k, n) in renumber {
                     match crate::engine::set_conductor_number(&mut self.project, &self.derived, k, &n) {
                         Ok(()) => changed = true,

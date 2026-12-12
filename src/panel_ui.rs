@@ -347,12 +347,13 @@ impl App {
             ui.colored_label(Color32::from_rgb(190, 40, 40), format!("No duct route: {f}"));
         }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("pl_wl").striped(true).num_columns(6).spacing([10.0, 2.0]).show(ui, |ui| {
-                for h in ["From", "To", "Colour", "Cross-section", "Route", "Cut length mm"] {
+            egui::Grid::new("pl_wl").striped(true).num_columns(7).spacing([10.0, 2.0]).show(ui, |ui| {
+                for h in ["Wire no.", "From", "To", "Colour", "Cross-section", "Route", "Cut length mm"] {
                     ui.strong(h);
                 }
                 ui.end_row();
                 for w in &wires {
+                    ui.label(&w.number);
                     ui.label(&w.from);
                     ui.label(&w.to);
                     ui.label(&w.color);

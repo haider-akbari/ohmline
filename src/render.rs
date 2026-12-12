@@ -895,15 +895,106 @@ pub fn conductor_texts(p: &Project, d: &Derived, k: usize) -> Vec<(String, Rgb)>
     }
 }
 
-/// Where the wire labels go on a sheet: each conductor's label on one of its segments there,
-/// preferring a segment no other conductor runs along, then the longest (vertical ones
-/// preferred), at least 2 × grid long. Segment → labels, in order along it.
-pub fn wire_labels(p: &Project, d: &Derived, sheet_id: Id) -> std::collections::HashMap<Id, Vec<Vec<(String, Rgb)>>> {
-    let mut out: std::collections::HashMap<Id, Vec<Vec<(String, Rgb)>>> = Default::default();
+/// One wire label placed on a sheet: the point on the wire it sits at, whether the wire runs
+/// vertically there, and its texts (number, then signal).
+#[derive(Clone, Debug)]
+pub struct PlacedWireLabel {
+    #[allow(dead_code)]
+    pub wire: Id,
+    #[allow(dead_code)]
+    pub conductor: usize,
+    pub at: [f32; 2],
+    pub vert: bool,
+    pub texts: Vec<(String, Rgb)>,
+}
+
+impl PlacedWireLabel {
+    /// Boxes of its texts, as drawn (2 mm high, the first left of / above the wire).
+    pub fn boxes(&self) -> Vec<([f32; 2], [f32; 2])> {
+        label_boxes(self.at, self.vert, &self.texts)
+    }
+}
+
+const WIRE_TEXT_H: f32 = 2.0;
+
+/// Where text `k` of a wire label goes, relative to its point on the wire.
+fn label_text_pos(at: [f32; 2], vert: bool, k: usize) -> [f32; 2] {
+    if vert {
+        // a vertical text's glyphs sit left of its point: keep both clear of the line
+        [at[0] + if k == 0 { -1.8 } else { 2.2 }, at[1]]
+    } else {
+        [at[0], at[1] + if k == 0 { -1.4 } else { 2.2 }]
+    }
+}
+
+fn label_boxes(at: [f32; 2], vert: bool, texts: &[(String, Rgb)]) -> Vec<([f32; 2], [f32; 2])> {
+    texts
+        .iter()
+        .take(2)
+        .enumerate()
+        .map(|(k, (t, _))| {
+            let w = t.chars().count() as f32 * WIRE_TEXT_H * 0.6;
+            let q = label_text_pos(at, vert, k);
+            if vert {
+                ([q[0] - WIRE_TEXT_H * 0.65, q[1] - w / 2.0], [q[0] + WIRE_TEXT_H * 0.35, q[1] + w / 2.0])
+            } else {
+                ([q[0] - w / 2.0, q[1] - WIRE_TEXT_H * 0.6], [q[0] + w / 2.0, q[1] + WIRE_TEXT_H * 0.6])
+            }
+        })
+        .collect()
+}
+
+fn boxes_overlap(a: &([f32; 2], [f32; 2]), b: &([f32; 2], [f32; 2])) -> bool {
+    a.0[0] < b.1[0] && b.0[0] < a.1[0] && a.0[1] < b.1[1] && b.0[1] < a.1[1]
+}
+
+fn box_hits_segment(bx: &([f32; 2], [f32; 2]), a: [f32; 2], b: [f32; 2]) -> bool {
+    // orthogonal segments only need a box test; others are sampled
+    let n = 8;
+    (0..=n).any(|i| {
+        let f = i as f32 / n as f32;
+        let q = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+        q[0] > bx.0[0] && q[0] < bx.1[0] && q[1] > bx.0[1] && q[1] < bx.1[1]
+    }) || (a[0] == b[0] && a[0] > bx.0[0] && a[0] < bx.1[0] && a[1].min(b[1]) < bx.0[1] && a[1].max(b[1]) > bx.1[1])
+        || (a[1] == b[1] && a[1] > bx.0[1] && a[1] < bx.1[1] && a[0].min(b[0]) < bx.0[0] && a[0].max(b[0]) > bx.1[0])
+}
+
+/// Where the wire labels go on a sheet: one per conductor, on one of its segments there. Each
+/// is tried at several points of each of its segments and goes where it clears symbols, their
+/// texts, free texts, other wires and the labels already placed, preferring long (vertical)
+/// segments no other conductor runs along.
+pub fn wire_labels(p: &Project, d: &Derived, sheet_id: Id) -> Vec<PlacedWireLabel> {
+    // what a label must not cover
+    let mut blocks: Vec<([f32; 2], [f32; 2])> = vec![];
+    for g in p.gates.values().filter(|g| g.sheet == Some(sheet_id)) {
+        if let Some((_, _, sym)) = p.gate_def(g) {
+            let (lo, hi) = sym.bbox();
+            let pts: Vec<[f32; 2]> = [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]].iter().map(|c| xform(*c, g.rot, [g.x, g.y])).collect();
+            let mn = [pts.iter().map(|q| q[0]).fold(f32::MAX, f32::min), pts.iter().map(|q| q[1]).fold(f32::MAX, f32::min)];
+            let mx = [pts.iter().map(|q| q[0]).fold(f32::MIN, f32::max), pts.iter().map(|q| q[1]).fold(f32::MIN, f32::max)];
+            blocks.push((mn, mx));
+        }
+        for t in gate_texts(p, d, g) {
+            blocks.push(t.bbox());
+        }
+    }
+    for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
+        let w = t.text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * t.h * 0.6;
+        let lines = t.text.lines().count().max(1) as f32;
+        blocks.push(([t.x - w, t.y - t.h * lines], [t.x + w, t.y + t.h * lines]));
+    }
+    let segs: Vec<(Id, [f32; 2], [f32; 2])> = p
+        .wires
+        .values()
+        .filter(|w| w.sheet == sheet_id)
+        .filter_map(|w| Some((w.id, p.nodes.get(&w.a).map(|n| [n.x, n.y])?, p.nodes.get(&w.b).map(|n| [n.x, n.y])?)))
+        .collect();
+    let seg_of: std::collections::HashMap<Id, ([f32; 2], [f32; 2])> = segs.iter().map(|s| (s.0, (s.1, s.2))).collect();
+    let mut out: Vec<PlacedWireLabel> = vec![];
     let mut seen = std::collections::HashSet::new();
     for (k, c) in d.conductors.iter().enumerate() {
-        let segs: Vec<&Wire> = c.wires.iter().filter_map(|w| p.wires.get(w)).filter(|w| w.sheet == sheet_id).collect();
-        if segs.is_empty() {
+        let own: Vec<Id> = c.wires.iter().copied().filter(|w| seg_of.contains_key(w)).collect();
+        if own.is_empty() {
             continue;
         }
         let texts = conductor_texts(p, d, k);
@@ -911,27 +1002,41 @@ pub fn wire_labels(p: &Project, d: &Derived, sheet_id: Id) -> std::collections::
             continue;
         }
         // the same text twice on one connection (a signal name on its own) only once
-        let net = d.wirenet_of_wire.get(&segs[0].id).copied();
+        let net = d.wirenet_of_wire.get(&own[0]).copied();
         if !seen.insert((net, texts.iter().map(|t| t.0.clone()).collect::<Vec<_>>())) {
             continue;
         }
-        let best = segs
-            .iter()
-            .filter_map(|w| {
-                let (a, b) = (p.nodes.get(&w.a)?, p.nodes.get(&w.b)?);
-                let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
-                let len = (dx * dx + dy * dy).sqrt();
-                let mut score = if dx < 0.01 { len * 1.5 } else { len };
-                if len < 2.0 * p.settings.grid_mm {
-                    score *= 0.05;
+        let mut best: Option<(f32, PlacedWireLabel)> = None;
+        for &wid in &own {
+            let (a, b) = seg_of[&wid];
+            let (dx, dy) = ((b[0] - a[0]).abs(), (b[1] - a[1]).abs());
+            let len = (dx * dx + dy * dy).sqrt();
+            let vert = dx < 0.01;
+            let shared = d.conductors_of_wire.get(&wid).map(|v| v.len()).unwrap_or(1) - 1;
+            let text_len = texts.iter().map(|t| t.0.chars().count()).max().unwrap_or(0) as f32 * WIRE_TEXT_H * 0.6;
+            let mut base = if vert { len * 1.5 } else { len } / (1.0 + shared as f32);
+            if len < 2.0 * p.settings.grid_mm || text_len > len {
+                base *= 0.1;
+            }
+            for f in [0.5f32, 0.35, 0.65, 0.2, 0.8] {
+                let at = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+                let cand = PlacedWireLabel { wire: wid, conductor: k, at, vert, texts: texts.clone() };
+                let boxes = cand.boxes();
+                let mut hits = 0usize;
+                for bx in &boxes {
+                    hits += 4 * blocks.iter().filter(|o| boxes_overlap(bx, o)).count();
+                    hits += 4 * out.iter().flat_map(|l| l.boxes()).filter(|o| boxes_overlap(bx, o)).count();
+                    hits += segs.iter().filter(|s| s.0 != wid && box_hits_segment(bx, s.1, s.2)).count();
                 }
-                let shared = d.conductors_of_wire.get(&w.id).map(|v| v.len()).unwrap_or(1) - 1;
-                let taken = out.get(&w.id).map(|v| v.len()).unwrap_or(0);
-                Some((score / (1.0 + shared as f32 + 2.0 * taken as f32), std::cmp::Reverse(w.id)))
-            })
-            .max_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-        if let Some((_, std::cmp::Reverse(w))) = best {
-            out.entry(w).or_default().push(texts);
+                // clear spots first, then the preferred segment, then the middle
+                let score = base / (1.0 + 10.0 * hits as f32) - (f - 0.5).abs() * 0.01;
+                if best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+                    best = Some((score, cand));
+                }
+            }
+        }
+        if let Some((_, l)) = best {
+            out.push(l);
         }
     }
     out
@@ -972,23 +1077,6 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
         pen.line(pa, pb, LW, WIRE);
         let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
-        if let Some(list) = labels.get(&w.id) {
-            // spread along the segment; per label the number left of / above the wire, the
-            // signal on the other side
-            let vert = (pa[0] - pb[0]).abs() < 0.01;
-            for (j, texts) in list.iter().enumerate() {
-                let f = (j + 1) as f32 / (list.len() + 1) as f32;
-                let m = [pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f];
-                for (k, (t, ink)) in texts.iter().enumerate().take(2) {
-                    if vert {
-                        // a vertical text's glyphs sit left of its point: keep both clear of the line
-                        pen.text([m[0] + if k == 0 { -1.8 } else { 2.2 }, m[1]], 2.0, t, Align::Center, true, *ink, false);
-                    } else {
-                        pen.text([m[0], m[1] + if k == 0 { -1.4 } else { 2.2 }], 2.0, t, Align::Center, false, *ink, false);
-                    }
-                }
-            }
-        }
         // G5 / G23: mid-wire wire-type marker when "connect and use default wire" is enabled
         if p.settings.use_default_wire && (!w.color.is_empty() || !w.section.is_empty()) && len >= 2.5 * p.settings.grid_mm {
             let net_key = d.wirenet_of_wire.get(&w.id).copied().unwrap_or(usize::MAX - w.id as usize);
@@ -1023,6 +1111,12 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
                     pen.text([m[0], m[1] + 2.6], 1.8, &label, Align::Center, false, NUM_INK, false);
                 }
             }
+        }
+    }
+    // wire numbers and signal names
+    for l in &labels {
+        for (k, (t, ink)) in l.texts.iter().enumerate().take(2) {
+            pen.text(label_text_pos(l.at, l.vert, k), WIRE_TEXT_H, t, Align::Center, l.vert, *ink, false);
         }
     }
     // junction dots and open ends
