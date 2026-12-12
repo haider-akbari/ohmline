@@ -309,7 +309,13 @@ pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Ve
 
 /// `terminal_sides` with a `ReachIndex` shared by all terminals of a list.
 pub fn terminal_sides_in(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<String>; 2] {
-    let mut dest: Vec<(usize, Option<bool>, String)> = vec![];
+    let [a, b] = terminal_sides_dev(ix, p, d, t, g);
+    [a.into_iter().map(|x| x.0).collect(), b.into_iter().map(|x| x.0).collect()]
+}
+
+/// `terminal_sides_in` with the device of every target.
+pub fn terminal_sides_dev(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<(String, Id)>; 2] {
+    let mut dest: Vec<(usize, Option<bool>, String, Id)> = vec![];
     for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
         let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
         // follow the drawn conductors from this connection point only, never through the
@@ -327,19 +333,19 @@ pub fn terminal_sides_in(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device, 
             };
             let label = pin_label(p, d, o);
             if !dest.iter().any(|x| x.2 == label) {
-                dest.push((side, same, label));
+                dest.push((side, same, label, od.id));
             }
         }
     }
     let mixed = dest.iter().any(|x| x.1 == Some(true)) && dest.iter().any(|x| x.1 == Some(false));
-    let mut sides: [Vec<String>; 2] = [vec![], vec![]];
-    for (side, same, label) in dest {
+    let mut sides: [Vec<(String, Id)>; 2] = [vec![], vec![]];
+    for (side, same, label, dev) in dest {
         let s = match (mixed, same) {
             (true, Some(true)) => 0,
             (true, Some(false)) => 1,
             _ => side,
         };
-        sides[s].push(label);
+        sides[s].push((label, dev));
     }
     sides
 }
@@ -470,7 +476,8 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
     for _ in 0..4 {
         let data = crate::listpages::ReportData::new(p, d, kind);
         let titles = data.page_titles(p, kind);
-        lay_out_report_pages(p, kind, &titles);
+        let hlas = data.page_hlas(p, kind);
+        lay_out_report_pages(p, kind, &titles, &hlas);
         // frozen with the sheets as they are now (the contents include their own pages)
         let data = if kind == ReportKind::Contents { crate::listpages::ReportData::new(p, d, kind) } else { data };
         let settled = kind != ReportKind::Contents || data.page_titles(p, kind).len() == titles.len();
@@ -484,42 +491,68 @@ pub fn update_report_sheets(p: &mut Project, d: &Derived, kind: ReportKind) -> O
 }
 
 /// Make the sheets of `kind` the pages `titles` asks for: drop surplus pages, add missing ones,
-/// number and name them.
-fn lay_out_report_pages(p: &mut Project, kind: ReportKind, titles: &[String]) {
+/// number and name them. A page of an =HLA (`hlas`) goes after that =HLA's last sheet and
+/// takes its =HLA, so the parts list and terminal plans of each structure follow its
+/// schematics; other pages stay where the list was (new lists: contents after the cover
+/// sheet, others at the end).
+fn lay_out_report_pages(p: &mut Project, kind: ReportKind, titles: &[String], hlas: &[String]) {
     let need = titles.len();
-    let have: Vec<Id> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| s.id).collect();
-    // a new table of contents goes right after the cover sheet, other lists at the end
+    let first_at = p.sheets.iter().position(|s| s.report == Some(kind));
     let default_at = if kind == ReportKind::Contents { p.sheets.iter().position(|s| s.doc_type != DocType::Cover).unwrap_or(p.sheets.len()) } else { p.sheets.len() };
-    let insert_at = p.sheets.iter().position(|s| s.report == Some(kind)).unwrap_or(default_at);
+    let at = first_at.unwrap_or(default_at);
+    // the sheet the list's own pages follow (None: the very start)
+    let mut anchor: Option<Id> = p.sheets[..at].iter().rev().find(|s| s.report != Some(kind)).map(|s| s.id);
+    let mut have: Vec<Sheet> = vec![];
+    p.sheets.retain(|s| {
+        if s.report == Some(kind) {
+            have.push(s.clone());
+            false
+        } else {
+            true
+        }
+    });
     // drop surplus pages
-    if have.len() > need {
-        for id in &have[need..] {
-            p.fields.retain(|_, f| f.sheet != *id);
-            p.texts.retain(|_, t| t.sheet != *id);
-            p.sheets.retain(|s| s.id != *id);
+    for s in have.iter().skip(need) {
+        p.fields.retain(|_, f| f.sheet != s.id);
+        p.texts.retain(|_, t| t.sheet != s.id);
+    }
+    have.truncate(need);
+    for page in 0..need {
+        let mut s = if page < have.len() {
+            have[page].clone()
+        } else {
+            let id = p.add_sheet("", kind.title(), DocType::Report);
+            let mut s = p.sheets.pop().unwrap();
+            s.report = Some(kind);
+            s.id = id;
+            s
+        };
+        // number pages and names: BOM.1, BOM.2, ... (or custom prefix/start for Terminals, G43),
+        // or continuing the page serial after Sheet Renumber
+        s.report_page = page as u32;
+        s.title = titles.get(page).cloned().unwrap_or_else(|| kind.title().to_string());
+        s.doc_type = DocType::Report;
+        let hla = hlas.get(page).cloned().unwrap_or_default();
+        // after the =HLA's sheets and its lists that come before this one (parts list, then
+        // terminal plan), whatever order they are regenerated in
+        let rank = |k: ReportKind| ReportKind::ALL.iter().position(|x| *x == k).unwrap_or(usize::MAX);
+        let after_hla = if hla.is_empty() { None } else { p.sheets.iter().rposition(|x| x.hla == hla && x.report.map(|k| rank(k) <= rank(kind)).unwrap_or(true)) };
+        if kind != ReportKind::Contents {
+            s.hla = hla.clone();
+        }
+        match after_hla {
+            Some(i) => p.sheets.insert(i + 1, s),
+            None => {
+                let i = anchor.and_then(|a| p.sheets.iter().position(|x| x.id == a)).map(|i| i + 1).unwrap_or(0);
+                anchor = Some(s.id);
+                p.sheets.insert(i, s);
+            }
         }
     }
-    // add missing pages after the existing ones
-    let mut at = insert_at + have.len().min(need);
-    for page in have.len()..need {
-        let id = p.add_sheet("", kind.title(), DocType::Report);
-        let mut s = p.sheets.pop().unwrap();
-        s.report = Some(kind);
-        s.report_page = page as u32;
-        s.id = id;
-        p.sheets.insert(at.min(p.sheets.len()), s);
-        at += 1;
-    }
-    // number pages and names: BOM.1, BOM.2, ... (or custom prefix/start for Terminals, G43),
-    // or continuing the page serial after Sheet Renumber
-    let mut page = 0u32;
+    // names once the pages sit where they go: a serial name follows the sheet before the page
     let names = report_names(p, kind, need);
-    for s in p.sheets.iter_mut().filter(|s| s.report == Some(kind)) {
-        s.report_page = page;
-        s.title = titles.get(page as usize).cloned().unwrap_or_else(|| kind.title().to_string());
-        s.doc_type = DocType::Report;
-        s.name = names.get(page as usize).cloned().unwrap_or_else(|| format!("{}.{}", kind.prefix(), page + 1));
-        page += 1;
+    for (page, s) in p.sheets.iter_mut().filter(|s| s.report == Some(kind)).enumerate() {
+        s.name = names.get(page).cloned().unwrap_or_else(|| format!("{}.{}", kind.prefix(), page + 1));
     }
 }
 

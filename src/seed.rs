@@ -52,8 +52,9 @@ pub fn symbols() -> Vec<SymbolDef> {
         vec![l(0.0, 0.0, 0.0, 4.0), rect(-4.0, 4.0, 4.0, 8.0), l(0.0, 8.0, 0.0, 12.0)],
         vec![node(1, 0.0, 0.0), node(2, 0.0, 12.0)],
         vec![
-            txt(DeviceTag, -5.5, 5.0, 2.5, Right),
-            txt(Function, -5.5, 8.4, 2.0, Right),
+            // left of the contact-image link line, which leaves the coil at its middle
+            txt(DeviceTag, -8.5, 4.2, 2.5, Right),
+            txt(Function, -8.5, 7.8, 2.0, Right),
             pin_txt(1, 1.2, 1.8),
             pin_txt(2, 1.2, 10.4),
             txt(ContactMirror, 0.0, 26.0, 1.8, Left),
@@ -2162,9 +2163,10 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     let i24 = d.dev("SIG-IN", "24V");
     d.place(i24, 1, s2, 28.0, 40.0, 0);
     let i0 = d.dev("SIG-IN", "0V");
-    d.place(i0, 1, s2, 28.0, 216.0, 0);
+    d.place(i0, 1, s2, 28.0, 208.0, 0);
     d.wire(s2, &[[28.0, 40.0], [200.0, 40.0], [200.0, 92.0]]);
-    d.wire(s2, &[[28.0, 216.0], [200.0, 216.0]]);
+    // 0 V straight under the coil: the coil's contact image goes below the rail
+    d.wire(s2, &[[28.0, 208.0], [60.0, 208.0], [140.0, 208.0], [200.0, 208.0]]);
     let s1d = d.dev("PB-NC-RD", "S1");
     d.p.devices.get_mut(&s1d).unwrap().function = "Stop".into();
     d.place(s1d, 1, s2, 60.0, 60.0, 0);
@@ -2175,7 +2177,6 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     d.wire(s2, &[[60.0, 72.0], [60.0, 88.0]]);
     d.wire(s2, &[[60.0, 100.0], [60.0, 196.0]]);
     d.place(k1, 1, s2, 60.0, 196.0, 0);
-    d.wire(s2, &[[60.0, 208.0], [60.0, 216.0]]);
     // self-holding contact K1 13-14 in parallel with S2
     d.place(k1, 3, s2, 84.0, 88.0, 0);
     d.wire(s2, &[[60.0, 80.0], [84.0, 80.0], [84.0, 88.0]]);
@@ -2187,7 +2188,7 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     d.p.devices.get_mut(&p1).unwrap().function = "Motor running".into();
     d.place(p1, 1, s2, 140.0, 172.0, 0);
     d.wire(s2, &[[140.0, 104.0], [140.0, 172.0]]);
-    d.wire(s2, &[[140.0, 184.0], [140.0, 216.0]]);
+    d.wire(s2, &[[140.0, 184.0], [140.0, 208.0]]);
     // K1 NC -> X2:1 -> P2 stopped (on the operator desk)
     d.place(k1, 4, s2, 200.0, 92.0, 0);
     let x21 = d.term("TB-2.5-GY", "X2", "1");
@@ -2201,7 +2202,7 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     }
     d.place(p2, 1, s2, 200.0, 168.0, 0);
     d.wire(s2, &[[200.0, 144.0], [200.0, 168.0]]);
-    d.wire(s2, &[[200.0, 180.0], [200.0, 216.0]]);
+    d.wire(s2, &[[200.0, 180.0], [200.0, 208.0]]);
 
     let mut p = d.p;
     p.settings = Settings::default();
@@ -2315,6 +2316,9 @@ pub fn starters_project(lib: &Library) -> Project {
         let d = engine::compute(&p);
         crate::reports::update_report_sheets(&mut p, &d, k);
     }
+    // one page serial through the schematics and their parts lists and terminal plans
+    let schematics: Vec<Id> = p.sheets.iter().filter(|s| s.doc_type == DocType::Schematic).map(|s| s.id).collect();
+    let _ = p.renumber_sheets(&schematics, 1);
     p.release(crate::revision::ReleaseKind::Project, "For Info.", "Engineer");
     crate::reports::regenerate_reports(&mut p, &[]);
     p.touch();
@@ -2344,36 +2348,59 @@ fn starter_feed(d: &mut Demo, s: Id) -> Id {
     d.func(g1, "24 V DC control");
     d.place(g1, 1, s, 320.0, 112.0, 0);
     d.wire(s, &[[320.0, 92.0], [320.0, 112.0]]);
-    d.wire(s, &[[320.0, 136.0], [320.0, 152.0], [352.0, 152.0]]);
-    d.wire(s, &[[328.0, 136.0], [328.0, 164.0], [352.0, 164.0]]);
+    // 0 V leaves above 24 V so the two never cross
+    d.wire(s, &[[328.0, 136.0], [328.0, 152.0], [352.0, 152.0]]);
+    d.wire(s, &[[320.0, 136.0], [320.0, 164.0], [352.0, 164.0]]);
     let hla = d.hla.clone();
-    let o24 = d.dev("SIG-OUT", &format!("24V-{hla}"));
-    d.place(o24, 1, s, 352.0, 152.0, 0);
     let o0 = d.dev("SIG-OUT", &format!("0V-{hla}"));
-    d.place(o0, 1, s, 352.0, 164.0, 0);
+    d.place(o0, 1, s, 352.0, 152.0, 0);
+    let o24 = d.dev("SIG-OUT", &format!("24V-{hla}"));
+    d.place(o24, 1, s, 352.0, 164.0, 0);
     q1
 }
 
-/// Three terminals X1:first.. at (x, y) and (x+8, y), (x+16, y).
-fn starter_terms(d: &mut Demo, s: Id, x: f32, y: f32, first: usize) {
+/// Motor cable from the strip to the motor: core n from `terms[n]` to motor pin `pins[n]`
+/// (the protective-earth core is left for the PE terminal of a real panel).
+fn starter_cable(d: &mut Demo, kind: &str, terms: &[Id], motor: Id, pins: &[u32]) {
+    let hla = d.hla.clone();
+    let c = crate::wiring::add_cable(&mut d.p, kind, &hla, "");
+    let cable = d.p.cables.get_mut(&c).unwrap();
+    // cables are numbered within their =HLA, like the devices
+    cable.name = "W1".into();
+    for (i, (t, pin)) in terms.iter().zip(pins).enumerate() {
+        if let Some(core) = cable.cores.get_mut(i) {
+            core.from = Some(PinRef { device: *t, pin: 1 });
+            core.to = Some(PinRef { device: motor, pin: *pin });
+        }
+    }
+}
+
+/// Three terminals X1:first.. at (x, y) and (x+8, y), (x+16, y); returns them.
+fn starter_terms(d: &mut Demo, s: Id, x: f32, y: f32, first: usize) -> Vec<Id> {
+    let mut v = vec![];
     for i in 0..3 {
         let t = d.term("TB-2.5-GY", "X1", &(first + i).to_string());
         // one strip tag per group; the terminal numbers tell the rest apart
         d.p.devices.get_mut(&t).unwrap().hide_name = i > 0;
         d.place(t, 1, s, x + 8.0 * i as f32, y, 0);
+        v.push(t);
     }
+    v
 }
 
-/// Control sheet supply from the power sheet: 24 V rail at y 40 (to x `top`) and 0 V rail at
-/// y 256 (to x `bottom`).
-fn starter_supply(d: &mut Demo, s: Id, top: f32, bottom: f32) {
+/// Control sheet supply from the power sheet: 24 V rail at y 40 (to x `top`) and the 0 V rail
+/// at y 208 straight under the coils and lamps at `bottoms`, so each coil's contact image sits
+/// below the rail.
+fn starter_supply(d: &mut Demo, s: Id, top: f32, bottoms: &[f32]) {
     let hla = d.hla.clone();
     let i24 = d.dev("SIG-IN", &format!("24V-{hla}"));
     d.place(i24, 1, s, 28.0, 40.0, 0);
     let i0 = d.dev("SIG-IN", &format!("0V-{hla}"));
-    d.place(i0, 1, s, 28.0, 256.0, 0);
+    d.place(i0, 1, s, 28.0, 208.0, 0);
     d.wire(s, &[[28.0, 40.0], [top, 40.0]]);
-    d.wire(s, &[[28.0, 256.0], [bottom, 256.0]]);
+    let mut rail = vec![[28.0, 208.0]];
+    rail.extend(bottoms.iter().map(|x| [*x, 208.0]));
+    d.wire(s, &rail);
 }
 
 /// Q1 auxiliary contact, stop S1 and the first start button down the column x = 100; returns
@@ -2406,29 +2433,28 @@ fn starter_dol(d: &mut Demo, s1: Id, s2: Id) {
     let k1 = d.dev("CTR-09-24DC", "K1");
     d.func(k1, "Line contactor");
     d.place(k1, 2, s1, 120.0, 108.0, 0);
-    starter_terms(d, s1, 120.0, 136.0, 1);
+    let x1 = starter_terms(d, s1, 120.0, 136.0, 1);
     let m1 = d.dev("MOT-1.5KW-400V", "M1");
     d.func(m1, "Pump P1");
     d.p.devices.get_mut(&m1).unwrap().loc = "FIELD".into();
     d.place(m1, 1, s1, 120.0, 168.0, 0);
+    starter_cable(d, "4G1.5", &x1, m1, &[1, 2, 3]);
     for x in [120.0, 128.0, 136.0] {
         d.wire(s1, &[[x, 96.0], [x, 108.0]]);
         d.wire(s1, &[[x, 120.0], [x, 136.0]]);
         d.wire(s1, &[[x, 144.0], [x, 168.0]]);
     }
     // ── control ──
-    starter_supply(d, s2, 196.0, 196.0);
+    starter_supply(d, s2, 196.0, &[100.0, 148.0, 196.0]);
     starter_stop_start(d, s2, q1, "Start");
     d.wire(s2, &[[100.0, 112.0], [100.0, 196.0]]);
     d.place(k1, 1, s2, 100.0, 196.0, 0);
-    d.wire(s2, &[[100.0, 208.0], [100.0, 256.0]]);
     starter_seal(d, s2, k1, 100.0);
     // running lamp across the coil
     let p1 = d.dev("LMP-24V-GN", "P1");
     d.func(p1, "Running");
     d.place(p1, 1, s2, 148.0, 196.0, 0);
     d.wire(s2, &[[100.0, 172.0], [148.0, 172.0], [148.0, 196.0]]);
-    d.wire(s2, &[[148.0, 208.0], [148.0, 256.0]]);
     // stopped lamp through the contactor's NC contact
     d.place(k1, 4, s2, 196.0, 100.0, 0);
     let p2 = d.dev("LMP-24V-RD", "P2");
@@ -2436,7 +2462,6 @@ fn starter_dol(d: &mut Demo, s1: Id, s2: Id) {
     d.place(p2, 1, s2, 196.0, 196.0, 0);
     d.wire(s2, &[[196.0, 40.0], [196.0, 100.0]]);
     d.wire(s2, &[[196.0, 112.0], [196.0, 196.0]]);
-    d.wire(s2, &[[196.0, 208.0], [196.0, 256.0]]);
 }
 
 fn starter_rdol(d: &mut Demo, s1: Id, s2: Id) {
@@ -2459,20 +2484,20 @@ fn starter_rdol(d: &mut Demo, s1: Id, s2: Id) {
     d.wire(s1, &[[200.0, 132.0], [200.0, 148.0], [120.0, 148.0]]);
     d.wire(s1, &[[208.0, 132.0], [208.0, 152.0], [128.0, 152.0]]);
     d.wire(s1, &[[216.0, 132.0], [216.0, 156.0], [136.0, 156.0]]);
-    starter_terms(d, s1, 120.0, 160.0, 1);
+    let x1 = starter_terms(d, s1, 120.0, 160.0, 1);
     let m1 = d.dev("MOT-1.5KW-400V", "M1");
     d.func(m1, "Penstock actuator");
     d.p.devices.get_mut(&m1).unwrap().loc = "FIELD".into();
     d.place(m1, 1, s1, 120.0, 192.0, 0);
+    starter_cable(d, "4G1.5", &x1, m1, &[1, 2, 3]);
     // ── control: start forward / reverse, each locked out by the other contactor ──
-    starter_supply(d, s2, 100.0, 228.0);
+    starter_supply(d, s2, 100.0, &[100.0, 148.0, 180.0, 228.0]);
     let s2f = starter_stop_start(d, s2, q1, "Start forward");
     let _ = s2f;
     d.wire(s2, &[[100.0, 112.0], [100.0, 136.0]]);
     d.place(k2, 4, s2, 100.0, 136.0, 0);
     d.wire(s2, &[[100.0, 148.0], [100.0, 196.0]]);
     d.place(k1, 1, s2, 100.0, 196.0, 0);
-    d.wire(s2, &[[100.0, 208.0], [100.0, 256.0]]);
     starter_seal(d, s2, k1, 100.0);
     let s3 = d.dev("PB-NO-GN", "S3");
     d.func(s3, "Start reverse");
@@ -2482,7 +2507,6 @@ fn starter_rdol(d: &mut Demo, s1: Id, s2: Id) {
     d.place(k1, 4, s2, 180.0, 136.0, 0);
     d.wire(s2, &[[180.0, 148.0], [180.0, 196.0]]);
     d.place(k2, 1, s2, 180.0, 196.0, 0);
-    d.wire(s2, &[[180.0, 208.0], [180.0, 256.0]]);
     d.place(k2, 3, s2, 204.0, 100.0, 0);
     d.wire(s2, &[[180.0, 96.0], [204.0, 96.0], [204.0, 100.0]]);
     d.wire(s2, &[[204.0, 112.0], [204.0, 124.0], [180.0, 124.0]]);
@@ -2492,7 +2516,6 @@ fn starter_rdol(d: &mut Demo, s1: Id, s2: Id) {
         d.func(lp, what);
         d.place(lp, 1, s2, x, 196.0, 0);
         d.wire(s2, &[[tap, 172.0], [x, 172.0], [x, 196.0]]);
-        d.wire(s2, &[[x, 208.0], [x, 256.0]]);
     }
 }
 
@@ -2513,7 +2536,7 @@ fn starter_sd(d: &mut Demo, s1: Id, s2: Id) {
         d.wire(s1, &[[x, 120.0], [x, 136.0]]);
         d.wire(s1, &[[x, 144.0], [x, 168.0]]);
     }
-    starter_terms(d, s1, 120.0, 136.0, 1);
+    let mut x1 = starter_terms(d, s1, 120.0, 136.0, 1);
     let m1 = d.dev("MOT-2.2KW-400D", "M1");
     d.func(m1, "Blower");
     d.p.devices.get_mut(&m1).unwrap().loc = "FIELD".into();
@@ -2522,7 +2545,9 @@ fn starter_sd(d: &mut Demo, s1: Id, s2: Id) {
     d.wire(s1, &[[120.0, 132.0], [200.0, 132.0], [200.0, 140.0]]);
     d.wire(s1, &[[128.0, 128.0], [208.0, 128.0], [208.0, 140.0]]);
     d.wire(s1, &[[136.0, 124.0], [216.0, 124.0], [216.0, 140.0]]);
-    starter_terms(d, s1, 200.0, 164.0, 4);
+    x1.extend(starter_terms(d, s1, 200.0, 164.0, 4));
+    // X1:4..6 carry the delta ends: U1 line to W2, V1 to U2, W1 to V2
+    starter_cable(d, "7G1.5", &x1, m1, &[1, 2, 3, 6, 4, 5]);
     for x in [200.0, 208.0, 216.0] {
         d.wire(s1, &[[x, 152.0], [x, 164.0]]);
     }
@@ -2533,14 +2558,14 @@ fn starter_sd(d: &mut Demo, s1: Id, s2: Id) {
     d.wire(s1, &[[200.0, 176.0], [280.0, 176.0], [280.0, 188.0]]);
     d.wire(s1, &[[208.0, 180.0], [272.0, 180.0], [272.0, 188.0]]);
     d.wire(s1, &[[216.0, 184.0], [264.0, 184.0], [264.0, 188.0]]);
-    d.wire(s1, &[[264.0, 200.0], [272.0, 200.0]]);
-    d.wire(s1, &[[272.0, 200.0], [280.0, 200.0]]);
+    d.wire(s1, &[[264.0, 200.0], [264.0, 204.0], [272.0, 204.0]]);
+    d.wire(s1, &[[272.0, 200.0], [272.0, 204.0]]);
+    d.wire(s1, &[[272.0, 204.0], [280.0, 204.0], [280.0, 200.0]]);
     // ── control ──
-    starter_supply(d, s2, 100.0, 268.0);
+    starter_supply(d, s2, 100.0, &[100.0, 160.0, 220.0, 268.0]);
     starter_stop_start(d, s2, q1, "Start");
     d.wire(s2, &[[100.0, 112.0], [100.0, 196.0]]);
     d.place(k1, 1, s2, 100.0, 196.0, 0);
-    d.wire(s2, &[[100.0, 208.0], [100.0, 256.0]]);
     starter_seal(d, s2, k1, 100.0);
     // on-delay block on K1: star first, delta after the delay; star and delta lock each other out
     let kt = d.dev("LADT2", "K4");
@@ -2553,13 +2578,11 @@ fn starter_sd(d: &mut Demo, s1: Id, s2: Id) {
         d.place(lock, 4, s2, x, 168.0, 0);
         d.wire(s2, &[[x, 180.0], [x, 196.0]]);
         d.place(coil, 1, s2, x, 196.0, 0);
-        d.wire(s2, &[[x, 208.0], [x, 256.0]]);
     }
     let p1 = d.dev("LMP-24V-GN", "P1");
     d.func(p1, "Running (delta)");
     d.place(p1, 1, s2, 268.0, 196.0, 0);
     d.wire(s2, &[[220.0, 188.0], [268.0, 188.0], [268.0, 196.0]]);
-    d.wire(s2, &[[268.0, 208.0], [268.0, 256.0]]);
 }
 
 /// A new project from one of the File ▸ New templates (G13). The template also sets the tree

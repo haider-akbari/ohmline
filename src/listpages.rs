@@ -4,7 +4,7 @@
 
 use crate::engine::Derived;
 use crate::model::*;
-use crate::reports::{natural_key, rows_per_page, table, terminal_sides_in, ReachIndex};
+use crate::reports::{natural_key, rows_per_page, table, ReachIndex};
 use std::collections::BTreeMap;
 
 pub const TOC_ROW_H: f32 = 5.05;
@@ -23,9 +23,16 @@ pub fn bom_rows_per_page(p: &Project) -> usize {
 
 /// Bill of material rows: one row per article and location,
 /// "(quantity) -A,-B", location, article number, manufacturer, description, HLA.
+#[allow(dead_code)]
 pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
+    bom_rows_by_hla(p).into_iter().map(|r| r.1).collect()
+}
+
+/// Parts-list rows with the =HLA each belongs to. With reports per =HLA the rows come grouped
+/// by =HLA (in natural order) so every =HLA can start its own page.
+pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     if p.settings.bom_layout == BomLayout::Template {
-        return bom_template_rows(p);
+        return bom_template_rows_hla(p);
     }
     let mut groups: BTreeMap<(String, String, String, u32), Vec<&Device>> = BTreeMap::new();
     for d in p.devices.values() {
@@ -33,7 +40,8 @@ pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
             groups.entry((d.loc.clone(), d.hla.clone(), d.component.clone(), d.comp_version)).or_default().push(d);
         }
     }
-    let mut rows: Vec<(String, (String, u64, String), Vec<String>)> = vec![];
+    let mut rows: Vec<((String, u64, String), String, (String, u64, String), String, Vec<String>)> = vec![];
+    let per_hla = p.settings.reports_per_hla;
     for ((loc, hla, name, ver), devs) in groups {
         let Some(c) = p.library.component(&name, ver) else { continue };
         let mut names: Vec<String> = devs.iter().map(|d| format!("{}{}", p.settings.sep_dev, d.name)).collect();
@@ -41,8 +49,10 @@ pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
         names.dedup();
         let first = natural_key(names.first().map(|s| s.as_str()).unwrap_or(""));
         rows.push((
+            if per_hla { natural_key(&hla) } else { natural_key("") },
             loc.clone(),
             first,
+            hla.clone(),
             vec![
                 format!("({}) {}", devs.len(), names.join(",")),
                 if loc.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_loc, loc) },
@@ -53,14 +63,19 @@ pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
             ],
         ));
     }
-    rows.sort_by(|a, b| (a.0.clone(), a.1.clone()).cmp(&(b.0.clone(), b.1.clone())));
-    rows.into_iter().map(|r| r.2).collect()
+    rows.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
+    rows.into_iter().map(|r| (r.3, r.4)).collect()
 }
 
 /// G18 template "BOM_1": per =HLA +Location a two-cell header row `["#", "=A1 +CAB"]`, then
 /// rows Pos, No., Article Number, Description, Manufacturer, Device designation (a device with
 /// several symbols counts once).
+#[allow(dead_code)]
 pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
+    bom_template_rows_hla(p).into_iter().map(|r| r.1).collect()
+}
+
+fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     let mut groups: BTreeMap<((String, u64, String), (String, u64, String)), (String, String, BTreeMap<(String, u32), Vec<&Device>>)> = BTreeMap::new();
     for d in p.devices.values() {
         if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
@@ -75,7 +90,13 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
     }
     let mut rows = vec![];
     let mut pos = 0;
+    let mut last_hla: Option<String> = None;
     for (_, (hla, loc, arts)) in groups {
+        // every =HLA's list starts again at position 1
+        if p.settings.reports_per_hla && last_hla.as_ref() != Some(&hla) {
+            pos = 0;
+        }
+        last_hla = Some(hla.clone());
         let mut head = String::new();
         if !hla.is_empty() {
             head += &format!("{}{}", p.settings.sep_hla, hla);
@@ -86,7 +107,7 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
             }
             head += &format!("{}{}", p.settings.sep_loc, loc);
         }
-        rows.push(vec!["#".into(), if head.is_empty() { "(no assignment / location)".into() } else { head }]);
+        rows.push((hla.clone(), vec!["#".into(), if head.is_empty() { "(no assignment / location)".into() } else { head }]));
         let mut list: Vec<(String, Vec<String>, &ComponentDef)> = vec![];
         for ((name, ver), devs) in arts {
             let Some(c) = p.library.component(&name, ver) else { continue };
@@ -107,7 +128,7 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
         list.sort_by_key(|l| natural_key(&l.0));
         for (_, names, c) in list {
             pos += 1;
-            rows.push(vec![pos.to_string(), names.len().to_string(), c.part_number.clone(), p.tr(&c.description), c.supplier.clone(), names.join(", ")]);
+            rows.push((hla.clone(), vec![pos.to_string(), names.len().to_string(), c.part_number.clone(), p.tr(&c.description), c.supplier.clone(), names.join(", ")]));
         }
     }
     rows
@@ -123,14 +144,67 @@ pub struct TermCol {
     pub potential: String,
     /// True when this terminal shares its electrical potential with the next column on the page (G43).
     pub jumper_next: bool,
+    /// The terminal's function, or else that of the device it leads out to.
+    #[serde(default)]
+    pub function: String,
+    /// Core of each cable on the page landing here: (index into the page's cables, core).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub int_cores: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ext_cores: Vec<(usize, String)>,
+}
+
+/// One parts-list page: rows `start .. start + len` of the list, all of one =HLA when the lists
+/// are per =HLA.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BomPage {
+    pub hla: String,
+    pub start: usize,
+    pub len: usize,
 }
 
 /// One terminal list page: a strip (or part of a long strip).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TermPage {
     pub strip: String,
+    /// =HLA of the strip
+    #[serde(default)]
+    pub hla: String,
     pub cols: Vec<TermCol>,
     pub types: Vec<String>,
+    /// Cables on the panel side and on the field side: (designation, type).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub int_cables: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ext_cables: Vec<(String, String)>,
+    /// This page and the number of pages of the strip, the strip's terminal count.
+    #[serde(default)]
+    pub page_of: [u32; 3],
+}
+
+/// A designation seen from a strip: its =HLA and +location are left out where they are the
+/// strip's own (the terminal plan of =SD-X1 names =SD-K1 just -K1).
+pub fn relative_to(p: &Project, label: &str, hla: &str, loc: &str) -> String {
+    let s = &p.settings;
+    let mut out = label;
+    let cut = |t: &str, pre: &str| -> Option<usize> {
+        if pre.len() > 1 && t.starts_with(pre) && !t[pre.len()..].chars().next().map(|c| c.is_alphanumeric()).unwrap_or(false) {
+            Some(pre.len())
+        } else {
+            None
+        }
+    };
+    if !hla.is_empty() {
+        if let Some(n) = cut(out, &format!("{}{}", s.sep_hla, hla)) {
+            out = &out[n..];
+        }
+    }
+    if !loc.is_empty() {
+        if let Some(n) = cut(out, &format!("{}{}", s.sep_loc, loc)) {
+            out = &out[n..];
+        }
+    }
+    out.trim_start().to_string()
 }
 
 pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
@@ -173,7 +247,13 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 number: tno,
                 potential: String::new(),
                 jumper_next: false,
+                function: p.tr(&t.function),
+                int_cores: vec![],
+                ext_cores: vec![],
             };
+            let mut int_devs: Vec<Id> = vec![];
+            let mut col_cores: Vec<(bool, String, String, String)> = vec![];
+            let mut ext_devs: Vec<Id> = vec![];
             let mut pot_idx = None;
             if let Some(g) = gate {
                 if let Some(s) = g.sheet.and_then(|s| p.sheet(s)) {
@@ -194,15 +274,32 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                         }
                     }
                 }
-                let [internal, external] = terminal_sides_in(&ix, p, d, t, g);
-                col.internal = internal;
-                col.external = external;
+                let [internal, external] = crate::reports::terminal_sides_dev(&ix, p, d, t, g);
+                col.internal = internal.iter().map(|x| relative_to(p, &x.0, &t.hla, &t.loc)).collect();
+                col.external = external.iter().map(|x| relative_to(p, &x.0, &t.hla, &t.loc)).collect();
+                int_devs = internal.iter().map(|x| x.1).collect();
+                ext_devs = external.iter().map(|x| x.1).collect();
             }
-            cols.push(col);
+            if col.function.is_empty() {
+                col.function = ext_devs.iter().chain(int_devs.iter()).filter_map(|id| p.devices.get(id)).map(|x| p.tr(&x.function)).find(|f| !f.is_empty()).unwrap_or_default();
+            }
+            // cable cores landing on the terminal: field side when the other end is out there
+            for c in p.cables.values() {
+                for core in &c.cores {
+                    let other = match (&core.from, &core.to) {
+                        (Some(a), b) if a.device == t.id => b.as_ref().map(|x| x.device),
+                        (a, Some(b)) if b.device == t.id => a.as_ref().map(|x| x.device),
+                        _ => continue,
+                    };
+                    let inside = other.map(|o| int_devs.contains(&o) && !ext_devs.contains(&o)).unwrap_or(false);
+                    col_cores.push((inside, relative_to(p, &crate::wiring::cable_designation(p, c), &t.hla, &t.loc), c.kind.clone(), core.label.clone()));
+                }
+            }
+            cols.push((col, std::mem::take(&mut col_cores)));
             col_pots.push(pot_idx);
         }
         // long strips continue on further pages
-        let mut chunks: Vec<Vec<TermCol>> = vec![];
+        let mut chunks: Vec<Vec<(TermCol, Vec<(bool, String, String, String)>)>> = vec![];
         let mut pot_chunks: Vec<Vec<Option<usize>>> = vec![];
         let mut cur = vec![];
         let mut cur_p = vec![];
@@ -219,7 +316,31 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
             pot_chunks.push(cur_p);
         }
         let mut start = 0;
-        for (mut chunk, pchunk) in chunks.into_iter().zip(pot_chunks) {
+        let n_pages = chunks.len() as u32;
+        let n_terms = terms.len() as u32;
+        for (page_no, (chunk_c, pchunk)) in chunks.into_iter().zip(pot_chunks).enumerate() {
+            // the cables of this page, each with its row, and every terminal's core in it
+            let mut int_cables: Vec<(String, String)> = vec![];
+            let mut ext_cables: Vec<(String, String)> = vec![];
+            let mut chunk: Vec<TermCol> = vec![];
+            for (mut col, cores) in chunk_c {
+                for (inside, name, kind, core) in cores {
+                    let list = if inside { &mut int_cables } else { &mut ext_cables };
+                    let k = match list.iter().position(|c| c.0 == name) {
+                        Some(k) => k,
+                        None => {
+                            list.push((name, kind));
+                            list.len() - 1
+                        }
+                    };
+                    if inside {
+                        col.int_cores.push((k, core));
+                    } else {
+                        col.ext_cores.push((k, core));
+                    }
+                }
+                chunk.push(col);
+            }
             if p.settings.terminal_plan_jumpers {
                 for i in 0..chunk.len().saturating_sub(1) {
                     if let (Some(a), Some(b)) = (pchunk[i], pchunk[i + 1]) {
@@ -241,7 +362,15 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 i = j + 1;
             }
             start += chunk.len();
-            pages.push(TermPage { strip: strip.clone(), cols: chunk, types });
+            pages.push(TermPage {
+                strip: strip.clone(),
+                hla: terms.first().map(|t| t.hla.clone()).unwrap_or_default(),
+                cols: chunk,
+                types,
+                int_cables,
+                ext_cables,
+                page_of: [page_no as u32 + 1, n_pages, n_terms],
+            });
         }
     }
     pages
@@ -262,7 +391,13 @@ pub struct ContentsRow {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ReportData {
     Contents { heads: Vec<String>, releases: bool, rows: Vec<ContentsRow> },
-    Bom { quantity: String, rows: Vec<Vec<String>> },
+    Bom {
+        quantity: String,
+        rows: Vec<Vec<String>>,
+        /// how the rows fall on pages (empty in projects saved before: fixed-size pages)
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pages: Vec<BomPage>,
+    },
     Terminals { pages: Vec<TermPage> },
     Table { title: String, header: Vec<String>, rows: Vec<Vec<String>> },
 }
@@ -289,23 +424,60 @@ impl ReportData {
                         let dt = crate::render::doc_type_name(s);
                         let dt_tr = p.tr(dt);
                         let st_tr = p.tr(&s.title);
-                        let description = if s.title.trim().is_empty() || s.title.trim().eq_ignore_ascii_case(dt) { dt_tr } else { format!("{dt_tr} – {st_tr}") };
+                        // a list page titled after its kind ("Bill Of Material =DOL") needs it only once
+                        let t = s.title.trim();
+                        let description = if t.is_empty() || t.eq_ignore_ascii_case(dt) {
+                            dt_tr
+                        } else if t.to_lowercase().starts_with(&dt.to_lowercase()) {
+                            st_tr
+                        } else {
+                            format!("{dt_tr} – {st_tr}")
+                        };
                         let marks = if releases {
                             p.revisions.iter().take(10).map(|r| if r.applies_to(s.id) { r.index() } else { String::new() }).collect()
                         } else {
                             vec![s.issue.clone()]
                         };
-                        ContentsRow { page: (i + 1).to_string(), description, marks }
+                        // the page as the sheets are named (their serial after Sheet Renumber)
+                        let _ = i;
+                        ContentsRow { page: s.name.clone(), description, marks }
                     })
                     .collect();
                 ReportData::Contents { heads, releases, rows }
             }
-            ReportKind::Bom => ReportData::Bom { quantity: p.attributes.get("Quantity").cloned().unwrap_or_else(|| "1".into()), rows: bom_sheet_rows(p) },
+            ReportKind::Bom => {
+                let per = bom_rows_per_page(p);
+                let with_hla = bom_rows_by_hla(p);
+                let mut pages: Vec<BomPage> = vec![];
+                for (i, (hla, _)) in with_hla.iter().enumerate() {
+                    let page_hla = if p.settings.reports_per_hla { hla.clone() } else { String::new() };
+                    match pages.last_mut() {
+                        Some(pg) if pg.hla == page_hla && pg.len < per => pg.len += 1,
+                        _ => pages.push(BomPage { hla: page_hla, start: i, len: 1 }),
+                    }
+                }
+                ReportData::Bom { quantity: p.attributes.get("Quantity").cloned().unwrap_or_else(|| "1".into()), rows: with_hla.into_iter().map(|r| r.1).collect(), pages }
+            }
             ReportKind::Terminals => ReportData::Terminals { pages: terminal_pages(p, d) },
             _ => {
                 let t = table(p, d, kind);
                 ReportData::Table { title: t.title.to_string(), header: t.header.iter().map(|h| h.to_string()).collect(), rows: t.rows }
             }
+        }
+    }
+
+    /// =HLA each page belongs to (empty: placed with the project-wide lists).
+    pub fn page_hlas(&self, p: &Project, kind: ReportKind) -> Vec<String> {
+        let n = self.page_titles(p, kind).len();
+        let v: Vec<String> = match self {
+            ReportData::Bom { pages, .. } => pages.iter().map(|pg| pg.hla.clone()).collect(),
+            ReportData::Terminals { pages } if p.settings.reports_per_hla => pages.iter().map(|tp| tp.hla.clone()).collect(),
+            _ => vec![],
+        };
+        if v.len() == n {
+            v
+        } else {
+            vec![String::new(); n]
         }
     }
 
@@ -320,6 +492,9 @@ impl ReportData {
                 // the contents list their own pages too
                 let extra = if p.sheets.iter().any(|s| s.report == Some(ReportKind::Contents)) { 0 } else { 1 };
                 (rows.len() + extra).div_ceil(toc_rows_per_page(p))
+            }
+            ReportData::Bom { pages, .. } if !pages.is_empty() => {
+                return pages.iter().map(|pg| if pg.hla.is_empty() { kind.title().to_string() } else { format!("{} {}{}", kind.title(), p.settings.sep_hla, pg.hla) }).collect();
             }
             ReportData::Bom { rows, .. } => rows.len().div_ceil(bom_rows_per_page(p)),
             ReportData::Table { rows, .. } => rows.len().div_ceil(rows_per_page(p)),

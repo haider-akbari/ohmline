@@ -631,6 +631,12 @@ impl App {
                             changed |= ui.radio_value(&mut p.settings.bom_layout, BomLayout::Template, "BOM_1 (Pos, No., Article, Description, Manufacturer, Devices)").changed();
                         });
                         ui.end_row();
+                        ui.label("Lists per =HLA");
+                        changed |= ui
+                            .checkbox(&mut p.settings.reports_per_hla, "Parts list and terminal plans per higher-level assignment, after its sheets")
+                            .on_hover_text("Takes effect when the reports are regenerated (Tools ▸ Regenerate Reports)")
+                            .changed();
+                        ui.end_row();
                         ui.label("Tree layout");
                         ui.horizontal(|ui| {
                             changed |= ui.radio_value(&mut p.settings.tree_layout, TreeLayout::Structure, "Structure folders (= / +)").changed();

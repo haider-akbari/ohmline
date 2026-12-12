@@ -310,6 +310,13 @@ pub fn gate_ref(p: &Project, g: &GateInst, from_sheet: Option<Id>) -> String {
     let mut s = String::new();
     let view = from_sheet.and_then(|f| p.sheet(f));
     let (vh, vl) = view.map(|v| (v.hla.as_str(), v.loc.as_str())).unwrap_or(("", ""));
+    // the =HLA +location before the page only when the page name alone is ambiguous (pages
+    // numbered per structure); with unique page names it only lengthens every reference
+    let unique = p.sheets.iter().filter(|x| x.name == sheet.name).count() <= 1;
+    if unique {
+        let sf = p.sheet_frame(sid);
+        return format!("/{}.{}{}", sheet.name, sf.row_of(g.y), sf.column_of(g.x));
+    }
     if !sheet.hla.is_empty() && sheet.hla != vh {
         s += &p.settings.sep_hla;
         s += &sheet.hla;
@@ -350,9 +357,14 @@ pub fn slave_refs(p: &Project, g: &GateInst) -> Vec<String> {
 
 #[derive(Clone, Debug)]
 pub struct MirrorLine {
+    #[allow(dead_code)]
     pub kind: String,
     pub pins: Vec<(String, String)>,
     pub reference: String,
+    /// symbol of the slave (tells NO / NC / changeover / delayed apart)
+    pub symbol: String,
+    /// every pin name of the slave, in symbol order
+    pub pin_names: Vec<String>,
 }
 
 /// Contact mirror under a master: each slave with its contact kind, pin pairs and location.
@@ -378,7 +390,8 @@ pub fn contact_mirror(p: &Project, g: &GateInst) -> Vec<MirrorLine> {
             .find(|x| x.device == g.device && x.gate_no == *s)
             .map(|sg| gate_ref(p, sg, g.sheet))
             .unwrap_or_default();
-        out.push(MirrorLine { kind, pins: pairs, reference });
+        let pin_names = sgd.map.iter().map(|m| p.pin_name(dev, m.1)).collect();
+        out.push(MirrorLine { kind, pins: pairs, reference, symbol: sgd.symbol.clone(), pin_names });
     }
     out
 }
@@ -538,21 +551,40 @@ pub fn sync_signal_refs(p: &mut Project, d: &Derived) -> bool {
     changed
 }
 
-/// Other occurrences of the same signal reference (text type 1037).
+/// Where a signal reference continues (text type 1037). An outgoing reference lists the incoming
+/// ones of its signal; an incoming one points back to the outgoing one(s). References that are
+/// all of one direction (a supply brought in on several pages) are chained: each names the
+/// next occurrence in page order and the last one the first, so a reference stays short
+/// however often the signal is used.
 pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
     let Some(dev) = p.devices.get(&g.device) else { return String::new() };
-    let mut refs: Vec<(usize, String)> = p
+    let Some(dir) = sig_dir(p, dev) else { return String::new() };
+    let mut same: Vec<(usize, i64, i64, &GateInst, Option<SigDir>)> = p
         .gates
         .values()
-        .filter(|x| x.id != g.id && x.sheet.is_some() && x.sheet != g.sheet)
-        .filter(|x| {
-            p.devices
-                .get(&x.device)
-                .map(|d| d.name == dev.name && p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false))
-                .unwrap_or(false)
+        .filter(|x| x.sheet.is_some())
+        .filter_map(|x| {
+            let d = p.devices.get(&x.device)?;
+            if d.name != dev.name || p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true) {
+                return None;
+            }
+            Some((p.sheet_index(x.sheet.unwrap()), (x.x * 100.0) as i64, (x.y * 100.0) as i64, x, sig_dir(p, d)))
         })
-        .map(|x| (p.sheet_index(x.sheet.unwrap()), gate_ref(p, x, g.sheet)))
         .collect();
+    same.sort_by_key(|e| (e.0, e.1, e.2, e.3.id));
+    let other: Vec<&GateInst> = same.iter().filter(|e| e.4 != Some(dir) && e.3.sheet != g.sheet).map(|e| e.3).collect();
+    let picked: Vec<&GateInst> = if !other.is_empty() {
+        other
+    } else {
+        // chain through the references on other sheets
+        let pages: Vec<&GateInst> = same.iter().map(|e| e.3).filter(|x| x.sheet != g.sheet || x.id == g.id).collect();
+        let Some(me) = pages.iter().position(|x| x.id == g.id) else { return String::new() };
+        if pages.len() < 2 {
+            return String::new();
+        }
+        vec![pages[(me + 1) % pages.len()]]
+    };
+    let mut refs: Vec<(usize, String)> = picked.into_iter().map(|x| (p.sheet_index(x.sheet.unwrap()), gate_ref(p, x, g.sheet))).collect();
     refs.sort();
     refs.dedup();
     refs.into_iter().map(|r| r.1).collect::<Vec<_>>().join(" ")
@@ -1386,7 +1418,8 @@ mod tests {
         assert_eq!((row[3].as_str(), row[4].as_str()), ("+FIELD-M1:U1", "-K1:2"));
         let pages = crate::listpages::terminal_pages(&p, &d);
         let col = pages.iter().filter(|pg| pg.strip == "+FIELD-X1").flat_map(|pg| &pg.cols).find(|c| c.number == "1").unwrap();
-        assert_eq!((col.internal.clone(), col.external.clone()), (vec!["+FIELD-M1:U1".to_string()], vec!["-K1:2".to_string()]));
+        // the plan of +FIELD-X1 names its targets from the strip: +FIELD-M1 is just -M1 there
+        assert_eq!((col.internal.clone(), col.external.clone()), (vec!["-M1:U1".to_string()], vec!["-K1:2".to_string()]));
     }
 
     #[test]
@@ -2028,6 +2061,35 @@ mod tests {
             assert!(p.sheets.iter().any(|s| s.report == Some(k)), "{k:?}");
         }
         assert!(crate::reports::stale_reports(&p, &d).is_empty());
+        // each =HLA: its schematics, then its parts list and terminal plan, one page serial
+        let order: Vec<(String, String)> = p.sheets.iter().map(|s| (s.name.clone(), s.hla.clone())).collect();
+        let want: Vec<(String, String)> = [("0", ""), ("TOC.1", ""), ("1", "DOL"), ("2", "DOL"), ("3", "DOL"), ("4", "DOL"), ("5", "RDOL"), ("6", "RDOL"), ("7", "RDOL"), ("8", "RDOL"), ("9", "SD"), ("10", "SD"), ("11", "SD"), ("12", "SD")]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        assert_eq!(order, want);
+        assert_eq!(p.sheets[4].report, Some(ReportKind::Bom));
+        assert_eq!(p.sheets[5].report, Some(ReportKind::Terminals));
+        // regenerating keeps the order and names
+        let mut q = p.clone();
+        crate::reports::regenerate_reports(&mut q, &[]);
+        assert_eq!(q.sheets.iter().map(|s| (s.name.clone(), s.hla.clone())).collect::<Vec<_>>(), want);
+        // the =SD parts list holds only =SD parts; the =SD plan names its targets from the strip
+        if let Some(crate::listpages::ReportData::Bom { rows, pages, .. }) = p.report_data.get(&ReportKind::Bom) {
+            assert_eq!(pages.iter().map(|pg| pg.hla.as_str()).collect::<Vec<_>>(), ["DOL", "RDOL", "SD"]);
+            let sd = &pages[2];
+            assert!(rows[sd.start..sd.start + sd.len].iter().all(|r| r[5] == "=SD"), "{rows:?}");
+        } else {
+            panic!("no parts list data");
+        }
+        let tp = crate::listpages::terminal_pages(&p, &d);
+        let sd = tp.iter().find(|t| t.strip == "=SD-X1").unwrap();
+        assert_eq!(sd.cols[0].internal, ["-K1:2", "-K2:1"]);
+        assert_eq!(sd.cols[0].external, ["+FIELD-M1:U1"]);
+        assert_eq!(sd.cols[3].external, ["+FIELD-M1:W2"]);
+        assert_eq!(sd.ext_cables, [("-W1".to_string(), "7G1.5".to_string())]);
+        assert_eq!(sd.cols[5].ext_cores, [(0, "6".to_string())]);
+        assert_eq!(sd.cols[0].function, "Blower");
         // star-delta: U2 V2 W2 meet at the star contactor, and each joins the delta contactor
         let m1 = p.devices.values().find(|x| x.hla == "SD" && x.name == "M1").unwrap().id;
         let k3 = p.devices.values().find(|x| x.hla == "SD" && x.name == "K3").unwrap().id;

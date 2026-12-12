@@ -610,6 +610,11 @@ pub struct Settings {
     /// G18: layout of the generated bill-of-material sheets.
     #[serde(default)]
     pub bom_layout: BomLayout,
+    /// Parts lists and terminal plans per higher-level assignment: each =HLA gets its own parts
+    /// list pages and its strips' terminal plans, placed after that =HLA's sheets and grouped
+    /// with them.
+    #[serde(default = "default_true")]
+    pub reports_per_hla: bool,
 }
 
 /// Tree layout (G17): by structure folders (=/+) like the reference project, or flat like the
@@ -710,6 +715,7 @@ impl Default for Settings {
             terminal_plan_jumpers: true,
             tree_layout: TreeLayout::Structure,
             bom_layout: BomLayout::PerLocation,
+            reports_per_hla: true,
         }
     }
 }
@@ -2236,24 +2242,14 @@ impl Project {
     pub fn renumber_plan(&self, ids: &[Id], start: u32) -> Result<Vec<(Id, String, String)>, String> {
         let mut out = vec![];
         let mut n = start;
-        for s in self.sheets.iter().filter(|s| ids.contains(&s.id)) {
-            out.push((s.id, s.name.clone(), n.to_string()));
-            n += 1;
-        }
-        // the report sheets that follow continue the serial
-        if let Some(first) = self.sheets.iter().position(|s| ids.contains(&s.id)) {
-            let renamed: std::collections::HashMap<Id, String> = out.iter().map(|(id, _, new)| (*id, new.clone())).collect();
-            let mut names: Vec<(Id, String)> = self.sheets.iter().map(|s| (s.id, renamed.get(&s.id).cloned().unwrap_or_else(|| s.name.clone()))).collect();
-            let mut last: Option<u32> = None;
-            for (i, s) in self.sheets.iter().enumerate() {
-                if i > first && s.report.is_some() && !ids.contains(&s.id) {
-                    let next = last.map(|l| l + 1).unwrap_or(1);
-                    out.push((s.id, s.name.clone(), next.to_string()));
-                    names[i].1 = next.to_string();
-                }
-                if let Ok(v) = names[i].1.parse::<u32>() {
-                    last = Some(v);
-                }
+        // the report sheets among and after the chosen ones (parts lists and terminal plans
+        // per =HLA sit between the schematics) take the next number in turn
+        let first = self.sheets.iter().position(|s| ids.contains(&s.id));
+        for (i, s) in self.sheets.iter().enumerate() {
+            let report_after = first.map(|f| i > f).unwrap_or(false) && s.report.is_some();
+            if ids.contains(&s.id) || report_after {
+                out.push((s.id, s.name.clone(), n.to_string()));
+                n += 1;
             }
         }
         let changing: Vec<Id> = out.iter().map(|x| x.0).collect();
