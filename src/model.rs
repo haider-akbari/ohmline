@@ -2,7 +2,7 @@
 //! Units: millimetres, sheet origin top-left, Y grows downward.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Id = u64;
 
@@ -3767,6 +3767,43 @@ impl Project {
     }
 
     /// Terminals of the strip identified by its full designation (e.g. `"-X1"` or `"=A1+FIELD-X1"`).
+    /// Every terminal strip: designation → terminals in strip order (as
+    /// `strip_terminals_by_designation`), found in one pass over the devices.
+    pub fn terminal_strips(&self) -> HashMap<String, Vec<Id>> {
+        let mut by: HashMap<String, Vec<(u8, u32, (String, u64, String), Id)>> = HashMap::new();
+        for d in self.devices.values() {
+            if !self.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                continue;
+            }
+            let tno = d.pin_names.values().next().cloned().unwrap_or_default();
+            let (has, ord) = match d.strip_order {
+                Some(o) => (0, o),
+                None => (1, u32::MAX),
+            };
+            by.entry(self.designation(d)).or_default().push((has, ord, terminal_natural_key(&tno), d.id));
+        }
+        by.into_iter()
+            .map(|(k, mut v)| {
+                v.sort();
+                (k, v.into_iter().map(|x| x.3).collect())
+            })
+            .collect()
+    }
+
+    /// Placed gates of every device, by device (one pass; for lists over many devices).
+    pub fn placed_gates_by_device(&self) -> HashMap<Id, Vec<&GateInst>> {
+        let mut m: HashMap<Id, Vec<&GateInst>> = HashMap::new();
+        for g in self.gates.values() {
+            if g.sheet.is_some() {
+                m.entry(g.device).or_default().push(g);
+            }
+        }
+        for v in m.values_mut() {
+            v.sort_by_key(|g| g.gate_no);
+        }
+        m
+    }
+
     pub fn strip_terminals_by_designation(&self, designation: &str) -> Vec<Id> {
         let mut v: Vec<(u8, u32, (String, u64, String), Id)> = self
             .devices

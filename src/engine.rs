@@ -931,10 +931,15 @@ fn run_checks(p: &Project, d: &mut Derived) {
             });
         }
     }
-    // open wire ends
+    // open wire ends (wire count per node counted once: large projects stay linear)
+    let mut wires_at: HashMap<Id, usize> = HashMap::new();
+    for w in p.wires.values() {
+        *wires_at.entry(w.a).or_default() += 1;
+        *wires_at.entry(w.b).or_default() += 1;
+    }
     for n in p.nodes.values() {
         let deg = d.node_degree.get(&n.id).copied().unwrap_or(0);
-        let wires_here = p.wires.values().filter(|w| w.a == n.id || w.b == n.id).count();
+        let wires_here = wires_at.get(&n.id).copied().unwrap_or(0);
         if wires_here == 1 && deg <= 1 {
             let sf = p.sheet_frame(n.sheet);
             out.push(Check {
@@ -946,10 +951,14 @@ fn run_checks(p: &Project, d: &mut Derived) {
         }
     }
     // master / slave placement
+    let mut gates_of: HashMap<Id, Vec<&GateInst>> = HashMap::new();
+    for g in p.gates.values() {
+        gates_of.entry(g.device).or_default().push(g);
+    }
     for dev in p.devices.values() {
         let Some(comp) = p.device_comp(dev) else { continue };
-        let gates = p.device_gates(dev.id);
-        for g in &gates {
+        let gates: &[&GateInst] = gates_of.get(&dev.id).map(|v| v.as_slice()).unwrap_or(&[]);
+        for g in gates {
             if let Some(m) = comp.master_of(g.gate_no) {
                 let master_placed = gates.iter().any(|x| x.gate_no == m && x.sheet.is_some());
                 if g.sheet.is_some() && !master_placed {

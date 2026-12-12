@@ -4,7 +4,7 @@
 
 use crate::engine::Derived;
 use crate::model::*;
-use crate::reports::{natural_key, rows_per_page, table, terminal_sides};
+use crate::reports::{natural_key, rows_per_page, table, terminal_sides_in, ReachIndex};
 use std::collections::BTreeMap;
 
 pub const TOC_ROW_H: f32 = 5.05;
@@ -144,8 +144,18 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
         }
     }
     let mut pages = vec![];
+    // built once for all strips: large projects stay linear
+    let ix = ReachIndex::new(p, d);
+    let by_strip = p.terminal_strips();
+    let placed = p.placed_gates_by_device();
+    let mut wirenet_of_pin: std::collections::HashMap<usize, usize> = Default::default();
+    for (k, wn) in d.wirenets.iter().enumerate() {
+        for &pi in &wn.pins {
+            wirenet_of_pin.entry(pi).or_insert(k);
+        }
+    }
     for (_, strip) in strips {
-        let term_ids = p.strip_terminals_by_designation(&strip);
+        let term_ids = by_strip.get(&strip).cloned().unwrap_or_default();
         let terms: Vec<&Device> = term_ids.iter().filter_map(|id| p.devices.get(id)).collect();
         let mut cols = vec![];
         let mut col_pots: Vec<Option<usize>> = vec![];
@@ -153,7 +163,7 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
         for t in &terms {
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
             kinds.push((p.device_comp(t).map(|c| c.part_number.clone()).unwrap_or_default(), tno.clone()));
-            let gate = p.device_gates(t.id).into_iter().find(|g| g.sheet.is_some());
+            let gate = placed.get(&t.id).and_then(|v| v.first().copied());
             let mut col = TermCol {
                 placement: String::new(),
                 internal: vec![],
@@ -176,13 +186,13 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                     if col.potential.is_empty() {
                         col.potential = d.potentials[d.pot_of_pin[pi]].signal.clone();
                     }
-                    if let Some(wn) = d.wirenets.iter().find(|w| w.pins.contains(&pi)) {
+                    if let Some(wn) = wirenet_of_pin.get(&pi).map(|&k| &d.wirenets[k]) {
                         if let Some(num) = wn.wires.iter().filter_map(|w| p.wires.get(w)).map(|w| w.number.clone()).find(|n| !n.is_empty()) {
                             col.potential = num;
                         }
                     }
                 }
-                let [internal, external] = terminal_sides(p, d, t, g);
+                let [internal, external] = terminal_sides_in(&ix, p, d, t, g);
                 col.internal = internal;
                 col.external = external;
             }

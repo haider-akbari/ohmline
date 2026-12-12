@@ -104,6 +104,25 @@ fn main() {
             base.gates.values().filter_map(|g| g.sheet).chain(base.wires.values().map(|w| w.sheet)).collect();
         base.sheets.iter().filter(|s| used.contains(&s.id)).count().max(1)
     };
+    // `scale_bench profile 200`: build one size and run the connectivity once (for a profiler)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a == "profile").unwrap_or(false) {
+        let target: usize = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(200);
+        let p = scaled(&base, target.saturating_sub(base.sheets.len()).div_ceil(per_copy));
+        let d = engine::compute(&p);
+        println!("{} sheets, {} checks", p.sheets.len(), d.checks.len());
+        // the report page check run after every edit, per list
+        for kind in model::ReportKind::ALL {
+            let t = Instant::now();
+            let n = listpages::page_titles(&p, &d, kind).len();
+            println!("  {kind:?}: {n} pages, {:?}", t.elapsed());
+        }
+        // `scale_bench profile 500 big.ohm`: also write it as a project file
+        if let Some(path) = args.get(3) {
+            std::fs::write(path, serde_json::to_string(&p).unwrap()).unwrap();
+        }
+        return;
+    }
     println!("{:>7} {:>8} {:>7} {:>7} | {:>11} {:>11} {:>11} {:>11} {:>9}", "sheets", "devices", "gates", "wires", "compute", "undo clone", "save JSON", "open JSON", "file");
     for target in [50usize, 200, 500] {
         let copies = target.saturating_sub(base.sheets.len()).div_ceil(per_copy);

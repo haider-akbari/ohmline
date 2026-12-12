@@ -3025,6 +3025,48 @@ mod tests {
         assert!(pdf.contains("SIDE_VIEW_DXF"));
     }
 
+    /// Scale check of the whole program on a large project: `OHM_BIG=big.ohm cargo test
+    /// --release big_project_frames -- --ignored --nocapture` (write big.ohm with
+    /// `cargo run --release --example scale_bench profile 500 big.ohm`).
+    #[test]
+    #[ignore]
+    fn big_project_frames() {
+        let Some(path) = std::env::var_os("OHM_BIG") else { return };
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(app.load_project_text(path.into(), Ok(text)));
+        let sid = app.project.sheets.iter().rev().find(|s| app.project.gates.values().any(|g| g.sheet == Some(s.id))).unwrap().id;
+        app.goto_sheet(sid);
+        let t = std::time::Instant::now();
+        app.refresh();
+        println!("open: refresh {:?}", t.elapsed());
+        let mut frame = |app: &mut super::App, label: &str| {
+            let t = std::time::Instant::now();
+            let mut out = ctx.run_ui(eframe::egui::RawInput { screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1600.0, 900.0))), ..Default::default() }, |ui| {
+                eframe::egui::Panel::left("tree").show(ui, |ui| app.left_panel(ui));
+                eframe::egui::Panel::right("database").show(ui, |ui| app.right_panel(ui));
+                eframe::egui::Panel::bottom("output").show(ui, |ui| app.bottom_area(ui));
+                eframe::egui::CentralPanel::default().show(ui, |ui| app.canvas(ui));
+            });
+            out.textures_delta.clear();
+            println!("{label}: {:?}", t.elapsed());
+        };
+        frame(&mut app, "first frame");
+        frame(&mut app, "idle frame");
+        let t = std::time::Instant::now();
+        app.checkpoint();
+        app.project.touch();
+        app.refresh();
+        println!("edit: checkpoint + refresh {:?}", t.elapsed());
+        frame(&mut app, "frame after edit");
+        let t = std::time::Instant::now();
+        app.checkpoint();
+        app.project.touch();
+        app.refresh();
+        println!("second edit: checkpoint + refresh {:?}", t.elapsed());
+    }
+
     #[test]
     fn plot_frame_editor_copy_dxf_image_attributes_and_pdf_export() {
         use crate::framedit::{FrameInspectorTab, FrameItemSel, FrameTool};

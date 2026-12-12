@@ -86,12 +86,17 @@ pub fn devices(p: &Project) -> Table {
     let mut list: Vec<&Device> = p.devices.values().collect();
     list.sort_by_key(|d| natural_key(&p.designation(d)));
     let mut rows = vec![];
+    let mut gates_of: std::collections::HashMap<Id, Vec<&GateInst>> = Default::default();
+    for g in p.gates.values() {
+        gates_of.entry(g.device).or_default().push(g);
+    }
     for d in list {
         let Some(c) = p.device_comp(d) else { continue };
         if c.kind == CompKind::SignalRef {
             continue;
         }
-        let gates = p.device_gates(d.id);
+        let mut gates = gates_of.remove(&d.id).unwrap_or_default();
+        gates.sort_by_key(|g| g.gate_no);
         let placed = gates.iter().filter(|g| g.sheet.is_some()).count();
         let refs: Vec<String> = gates.iter().filter(|g| g.sheet.is_some()).map(|g| gate_ref(p, g, None)).collect();
         let name = if c.kind == CompKind::Terminal {
@@ -298,12 +303,17 @@ pub fn connections(p: &Project, d: &Derived, wn: &crate::engine::WireNet, ends: 
 /// on the same side of that rule (all in the cabinet, or all outside) the location says
 /// nothing, so the drawn sides decide: node 1 internal, node 2 external.
 pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<String>; 2] {
+    terminal_sides_in(&ReachIndex::new(p, d), p, d, t, g)
+}
+
+/// `terminal_sides` with a `ReachIndex` shared by all terminals of a list.
+pub fn terminal_sides_in(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<String>; 2] {
     let mut dest: Vec<(usize, Option<bool>, String)> = vec![];
     for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
         let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
         // follow the drawn conductors from this connection point only, never through the
         // terminal itself, so the numbering setting cannot move destinations between sides
-        for o in reached_from(p, d, pi, t.id) {
+        for o in ix.reached_from(d, pi, t.id) {
             if d.pins[o].device == t.id {
                 continue;
             }
@@ -342,12 +352,15 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
         }
     }
     let mut rows = vec![];
+    let ix = ReachIndex::new(p, d);
+    let by_strip = p.terminal_strips();
+    let placed = p.placed_gates_by_device();
     for (_, strip) in strips {
-        let term_ids = p.strip_terminals_by_designation(&strip);
+        let term_ids = by_strip.get(&strip).cloned().unwrap_or_default();
         for id in term_ids {
             let Some(t) = p.devices.get(&id) else { continue };
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
-            let gate = p.device_gates(t.id).into_iter().find(|g| g.sheet.is_some());
+            let gate = placed.get(&t.id).and_then(|v| v.first().copied());
             let Some(g) = gate else {
                 rows.push(vec![strip.clone(), tno, String::new(), String::new(), String::new(), "not placed".into()]);
                 continue;
@@ -358,7 +371,7 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
                     signal = d.potentials[d.pot_of_pin[pi]].signal.clone();
                 }
             }
-            let sides = terminal_sides(p, d, t, g);
+            let sides = terminal_sides_in(&ix, p, d, t, g);
             rows.push(vec![strip.clone(), tno, signal, sides[0].join(", "), sides[1].join(", "), gate_ref(p, g, None)]);
         }
     }
@@ -490,9 +503,15 @@ pub fn sync_report_sheets(p: &mut Project, d: &Derived) -> bool {
         if have.is_empty() {
             continue;
         }
-        let want_titles = page_titles(p, d, kind);
-        let want: Vec<(String, String)> = want_titles.into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
-        if want != have {
+        // the contents list themselves: adding a page can need another one (at most a few rounds)
+        let rounds = if kind == ReportKind::Contents { 4 } else { 1 };
+        for _ in 0..rounds {
+            let have: Vec<(String, String)> = p.sheets.iter().filter(|s| s.report == Some(kind)).map(|s| (s.title.clone(), s.name.clone())).collect();
+            let want_titles = page_titles(p, d, kind);
+            let want: Vec<(String, String)> = want_titles.into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
+            if want == have {
+                break;
+            }
             update_report_sheets(p, d, kind);
             changed = true;
         }
@@ -519,46 +538,66 @@ pub fn changes(p: &Project) -> Table {
 /// through any connection point of device `stop` (the terminal whose sides are asked for).
 /// Pins touching each other directly count as reached.
 pub fn reached_from(p: &Project, d: &Derived, start: usize, stop: Id) -> Vec<usize> {
-    let sp = &d.pins[start];
-    let sheet = sp.sheet;
-    let key = |q: [f32; 2]| ((q[0] * 20.0).round() as i64, (q[1] * 20.0).round() as i64);
-    // pins by position on this sheet
-    let mut at: std::collections::HashMap<(i64, i64), Vec<usize>> = Default::default();
-    for (i, pp) in d.pins.iter().enumerate() {
-        if pp.sheet == sheet {
-            at.entry(key(pp.pos)).or_default().push(i);
+    ReachIndex::new(p, d).reached_from(d, start, stop)
+}
+
+type PosKey = (i64, i64);
+
+fn pos_key(q: [f32; 2]) -> PosKey {
+    ((q[0] * 20.0).round() as i64, (q[1] * 20.0).round() as i64)
+}
+
+/// Pins by position and wire adjacency by node position, for every sheet, built once so a
+/// terminal plan walks every terminal without rescanning the whole project per terminal.
+pub struct ReachIndex {
+    at: std::collections::HashMap<(Id, PosKey), Vec<usize>>,
+    adj: std::collections::HashMap<(Id, PosKey), Vec<PosKey>>,
+}
+
+impl ReachIndex {
+    pub fn new(p: &Project, d: &Derived) -> Self {
+        let mut at: std::collections::HashMap<(Id, PosKey), Vec<usize>> = Default::default();
+        for (i, pp) in d.pins.iter().enumerate() {
+            at.entry((pp.sheet, pos_key(pp.pos))).or_default().push(i);
         }
+        let mut adj: std::collections::HashMap<(Id, PosKey), Vec<PosKey>> = Default::default();
+        for w in p.wires.values() {
+            let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
+            let (ka, kb) = (pos_key([a.x, a.y]), pos_key([b.x, b.y]));
+            adj.entry((w.sheet, ka)).or_default().push(kb);
+            adj.entry((w.sheet, kb)).or_default().push(ka);
+        }
+        ReachIndex { at, adj }
     }
-    // wire adjacency by node position
-    let mut adj: std::collections::HashMap<(i64, i64), Vec<(i64, i64)>> = Default::default();
-    for w in p.wires.values().filter(|w| w.sheet == sheet) {
-        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
-        let (ka, kb) = (key([a.x, a.y]), key([b.x, b.y]));
-        adj.entry(ka).or_default().push(kb);
-        adj.entry(kb).or_default().push(ka);
-    }
-    let mut out: Vec<usize> = vec![];
-    let mut seen: std::collections::HashSet<(i64, i64)> = Default::default();
-    let mut queue = std::collections::VecDeque::from([key(sp.pos)]);
-    while let Some(k) = queue.pop_front() {
-        if !seen.insert(k) {
-            continue;
-        }
-        let here = at.get(&k).cloned().unwrap_or_default();
-        // another connection point of the terminal ends the walk (except where we started)
-        if k != key(sp.pos) && here.iter().any(|&i| d.pins[i].device == stop) {
-            continue;
-        }
-        for i in here {
-            if d.pins[i].device != stop && !out.contains(&i) {
-                out.push(i);
+
+    /// See `reached_from`.
+    pub fn reached_from(&self, d: &Derived, start: usize, stop: Id) -> Vec<usize> {
+        let sp = &d.pins[start];
+        let sheet = sp.sheet;
+        let k0 = pos_key(sp.pos);
+        let mut out: Vec<usize> = vec![];
+        let mut seen: std::collections::HashSet<PosKey> = Default::default();
+        let mut queue = std::collections::VecDeque::from([k0]);
+        while let Some(k) = queue.pop_front() {
+            if !seen.insert(k) {
+                continue;
+            }
+            let here: &[usize] = self.at.get(&(sheet, k)).map(|v| v.as_slice()).unwrap_or(&[]);
+            // another connection point of the terminal ends the walk (except where we started)
+            if k != k0 && here.iter().any(|&i| d.pins[i].device == stop) {
+                continue;
+            }
+            for &i in here {
+                if d.pins[i].device != stop && !out.contains(&i) {
+                    out.push(i);
+                }
+            }
+            for &n in self.adj.get(&(sheet, k)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if !seen.contains(&n) {
+                    queue.push_back(n);
+                }
             }
         }
-        for &n in adj.get(&k).map(|v| v.as_slice()).unwrap_or(&[]) {
-            if !seen.contains(&n) {
-                queue.push_back(n);
-            }
-        }
+        out
     }
-    out
 }
