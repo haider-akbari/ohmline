@@ -737,7 +737,9 @@ pub fn sig_dir(p: &Project, d: &Device) -> Option<SigDir> {
         return None;
     }
     let sym = c.gates.first().map(|g| g.symbol.to_uppercase()).unwrap_or_default();
-    Some(if sym.contains("OUT") || c.name.to_uppercase().contains("OUT") { SigDir::To } else { SigDir::From })
+    // `..._OUT` symbols, and E³'s SOURCE arrows, lead to the other end
+    let to = |n: &str| n.contains("OUT") || n.contains("SOURCE");
+    Some(if to(&sym) || to(&c.name.to_uppercase()) { SigDir::To } else { SigDir::From })
 }
 
 /// Does `id` have a partner of the other direction (same name, or a FROM linked to this TO)?
@@ -912,7 +914,11 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         })
         .collect();
     same.sort_by_key(|e| (e.0, e.1, e.2, e.3.id));
-    let other: Vec<&GateInst> = same.iter().filter(|e| e.4 != Some(dir) && e.3.sheet != g.sheet).map(|e| e.3).collect();
+    // the other ends: on other sheets first; one on this sheet only when there is none elsewhere
+    let mut other: Vec<&GateInst> = same.iter().filter(|e| e.4 != Some(dir) && e.3.sheet != g.sheet).map(|e| e.3).collect();
+    if other.is_empty() {
+        other = same.iter().filter(|e| e.4 != Some(dir) && e.3.id != g.id).map(|e| e.3).collect();
+    }
     let picked: Vec<&GateInst> = if !other.is_empty() {
         other
     } else {
@@ -924,7 +930,15 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         }
         vec![pages[(me + 1) % pages.len()]]
     };
-    let mut refs: Vec<(usize, String)> = picked.into_iter().map(|x| (p.sheet_index(x.sheet.unwrap()), gate_ref(p, x, g.sheet))).collect();
+    // a reference on this same sheet leaves the page out: ".F4"
+    let short = |x: &GateInst| {
+        let r = gate_ref(p, x, g.sheet);
+        match (x.sheet == g.sheet, r.rfind('/').and_then(|k| r[k..].find('.').map(|i| k + i))) {
+            (true, Some(i)) => r[i..].to_string(),
+            _ => r,
+        }
+    };
+    let mut refs: Vec<(usize, String)> = picked.into_iter().map(|x| (p.sheet_index(x.sheet.unwrap()), short(x))).collect();
     refs.sort();
     refs.dedup();
     refs.into_iter().map(|r| r.1).collect::<Vec<_>>().join(" ")

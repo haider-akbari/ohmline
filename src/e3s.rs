@@ -472,7 +472,11 @@ const IDENT: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
 /// 16 and 48), as `[m00, m01, m10, m11]` in E³'s y-up axes. A scaled matrix (E³'s
 /// "Graphical Symbols" slaves) counts as none.
 fn placement_m(db: &Db, y: u32) -> [f64; 4] {
-    let t = db.u(y, 108);
+    xform_m(db, db.u(y, 108))
+}
+
+/// The matrix of a t171 transform record (see `placement_m`).
+fn xform_m(db: &Db, t: u32) -> [f64; 4] {
     if !db.is(t, T_XFORM) {
         return IDENT;
     }
@@ -940,6 +944,10 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     let Some(slot) = sym.texts.get(slot_i) else { continue };
                     let value = db.s(t, 56);
                     match tt {
+                        // a text this placement hides (flag 4 of byte 2)
+                        _ if db.byte(t, 2) & 4 != 0 => {
+                            texts.insert(slot_i as u32, String::new());
+                        }
                         // a tag or master reference E³ shows nowhere (an empty stored string)
                         12 | 16 if value.is_empty() => {
                             texts.insert(slot_i as u32, String::new());
@@ -1241,7 +1249,11 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     for &g in db.all(T_SHEETGR) {
         let Some(&sheet) = sheet_id.get(&db.u(g, 96)) else { continue };
         let kind = db.u(g, 12) >> 16;
-        let (a, b) = (pg.p(db.f8(g, 16), db.f8(g, 24)), pg.p(db.f8(g, 32), db.f8(g, 40)));
+        // the second point is turned about the first by the line's own transform (byte 176):
+        // E³ keeps a turned line as drawn before the turn
+        let (ax, ay) = (db.f8(g, 16), db.f8(g, 24));
+        let (u, v) = m_apply(xform_m(&db, db.u(g, 176)), (db.f8(g, 32) - ax, db.f8(g, 40) - ay));
+        let (a, b) = (pg.p(ax, ay), pg.p(ax + u, ay + v));
         let style = ShapeStyle { width: 0.25, color: color(db.byte(g, 90)), line: line_style(db.byte(g, 88)), fill: None };
         match kind {
             1 | 3 => {
@@ -1413,8 +1425,9 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
     let kind = if raw.starts_with("DESTINATION") || raw.starts_with("SOURCE") { SymKind::SignalRef } else { SymKind::Normal };
     if kind == SymKind::SignalRef {
         // where E³ writes the cross-reference to the other end
-        let at = if raw.starts_with("SOURCE") { sym_p(5.0, 170.0) } else { sym_p(-158.0, -19.0 + 8.0) };
-        texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.0, align: Align::Left, node: None, text: String::new(), vertical: false });
+        // (measured on E³'s PDF: 8.2 mm past the arrow's point, half a millimetre below)
+        let (at, align) = if raw.starts_with("SOURCE") { (sym_p(82.0, -4.6), Align::Left) } else { (sym_p(-82.0, -4.6), Align::Right) };
+        texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.5, align, node: None, text: String::new(), vertical: false });
     }
     let desc = c.attrs.get(&st).and_then(|v| v.iter().find(|(n, _)| n == "Description")).map(|x| x.1.clone()).unwrap_or_default();
     p.library.symbols.retain(|s| s.name != name);
@@ -1862,7 +1875,8 @@ mod fidelity {
             let mut want: Vec<String> = vec![];
             for &t in db.all(T_TEXT) {
                 let tt = db.u(t, 40) & 0xffff;
-                if db.u(t, 64) != sh || matches!(tt, 5 | 7 | 0x455 | 0x3fe) {
+                // (texts E³ hides, flag 4 of byte 2, are not drawn there either)
+                if db.u(t, 64) != sh || matches!(tt, 5 | 7 | 0x455 | 0x3fe) || db.byte(t, 2) & 4 != 0 {
                     continue;
                 }
                 for l in tokens(&db.s(t, 56)).lines() {
