@@ -867,6 +867,14 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             part_number: article.clone(),
             supplier: attr(part, "Supplier"),
             description: attr(part, "Description"),
+            // Description_deutsch, _francais … as the description's translations
+            descriptions: attrs
+                .get(&part)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((lang_code(k.strip_prefix("Description_")?)?, v.clone())))
+                .filter(|(_, v)| !v.is_empty())
+                .collect(),
             // E³'s class ("HVX Circuit Breaker, accessories") as the library folder
             class_path: std::iter::once("E3 import".to_string()).chain(Some(attr(part, "Class")).filter(|c| !c.is_empty())).collect(),
             letter_code: letter,
@@ -1049,6 +1057,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 image_path: String::new(),
                 picture: None,
                 parts: vec![],
+                descriptions: Default::default(),
             });
         }
         let id = p.alloc();
@@ -1738,6 +1747,31 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         zone_x: zx,
         zone_y: zy,
     }
+}
+
+
+/// The language code of an E³ language name (attribute suffixes such as `_deutsch`).
+fn lang_code(name: &str) -> Option<String> {
+    let n = name.to_lowercase();
+    let code = match n.as_str() {
+        "english" => "en",
+        "deutsch" | "german" => "de",
+        "francais" | "français" | "french" => "fr",
+        "castellano" | "espanol" | "español" | "spanish" => "es",
+        "italiano" | "italian" => "it",
+        "russian" | "russkij" => "ru",
+        "chinese" => "zh",
+        "português" | "portugues" | "portuguese" => "pt",
+        "türkçe" | "turkce" | "turkish" => "tr",
+        "polski" | "polish" => "pl",
+        "nederlands" | "dutch" => "nl",
+        "japanese" => "ja",
+        "korean" => "ko",
+        "swedish" | "svenska" => "sv",
+        "czech" | "cesky" | "čeština" => "cs",
+        _ => return None,
+    };
+    Some(code.into())
 }
 
 #[cfg(test)]

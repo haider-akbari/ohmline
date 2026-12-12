@@ -2434,6 +2434,7 @@ mod tests {
             image_path: "vlv.png".into(),
             picture: Some(pic.clone()),
             parts: vec![],
+            descriptions: Default::default(),
         };
         my_lib.components.push(comp);
         p.import_component(&my_lib, "VLV-24DC", 1);
@@ -2835,6 +2836,19 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "off the 4 mm grid: {off:?}");
+    }
+
+    #[test]
+    fn parts_lists_use_the_description_in_the_drawing_language() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let rows = crate::listpages::bom_sheet_rows(&p);
+        let art = rows.iter().find(|r| !r[2].is_empty()).unwrap()[2].clone();
+        let c = p.library.components.iter_mut().find(|c| c.part_number == art).unwrap();
+        c.descriptions.insert("de".into(), "Schütz".into());
+        assert!(p.languages().contains("de"));
+        assert!(!crate::listpages::bom_sheet_rows(&p).iter().any(|r| r.iter().any(|x| x == "Schütz")));
+        p.settings.language = "de".into();
+        assert!(crate::listpages::bom_sheet_rows(&p).iter().any(|r| r[2] == art && r.iter().any(|x| x == "Schütz")));
     }
 
     #[test]

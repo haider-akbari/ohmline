@@ -277,6 +277,10 @@ pub struct ComponentDef {
     /// named after it: `Q1` brings `Q1.F11`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<AsmPart>,
+    /// The description in other languages (language code → text), for parts lists in the
+    /// project's drawing language.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub descriptions: BTreeMap<String, String>,
 }
 
 /// A part of an assembly component.
@@ -671,6 +675,7 @@ impl Project {
                     image_path: String::new(),
                     picture: None,
                     parts: vec![],
+                    descriptions: Default::default(),
                 });
                 let id = self.create_device(&cname, version)?;
                 let d = self.devices.get_mut(&id).unwrap();
@@ -2623,6 +2628,25 @@ impl Project {
     /// Supports:
     /// - `#400` or `{tid:400}` -> looks up `"#400"` or `"400"` in `self.translations` for `self.settings.language` (falling back to `"en"` or first entry if present).
     /// - Plain phrases (e.g. `"Pump 3"`, `"Power supply"`) -> if `self.settings.language` is non-empty and `self.translations` has a translation for that phrase in that language, returns it; otherwise returns `s` unchanged.
+    /// The languages the project has texts in: its translation table and its parts' descriptions.
+    pub fn languages(&self) -> BTreeSet<String> {
+        let mut l: BTreeSet<String> = self.translations.values().flat_map(|m| m.keys().cloned()).collect();
+        l.extend(self.library.components.iter().flat_map(|c| c.descriptions.keys().cloned()));
+        l
+    }
+
+    /// A part's description in the drawing language: its own translation, else the
+    /// project's translation table, else as written.
+    pub fn part_description(&self, c: &ComponentDef) -> String {
+        let lang = self.settings.language.trim();
+        if !lang.is_empty() {
+            if let Some(t) = c.descriptions.get(lang).filter(|t| !t.is_empty()) {
+                return t.clone();
+            }
+        }
+        self.tr(&c.description)
+    }
+
     pub fn tr(&self, s: &str) -> String {
         if self.translations.is_empty() || s.is_empty() {
             return s.to_string();
@@ -4768,6 +4792,7 @@ pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
         image_path: String::new(),
         picture: None,
         parts: vec![],
+        descriptions: Default::default(),
     }
 }
 

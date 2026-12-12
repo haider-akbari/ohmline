@@ -704,12 +704,7 @@ impl App {
                         ui.label("Active language");
                         ui.horizontal(|ui| {
                             let cur_lang = if p.settings.language.is_empty() { "Default (source)".to_string() } else { p.settings.language.clone() };
-                            let mut langs_set = std::collections::BTreeSet::new();
-                            for m in p.translations.values() {
-                                for l in m.keys() {
-                                    langs_set.insert(l.clone());
-                                }
-                            }
+                            let langs_set = p.languages();
                             egui::ComboBox::from_id_salt("proj_lang").selected_text(cur_lang).show_ui(ui, |ui| {
                                 changed |= ui.selectable_value(&mut p.settings.language, String::new(), "Default (source)").changed();
                                 for l in &langs_set {
@@ -984,12 +979,7 @@ impl App {
         let mut open = true;
         let mut close_clicked = false;
         crate::dialog::Dialog::new("Project Translations").open(&mut open).default_width(580.0).resizable(true).show(ctx, |ui| {
-            let mut langs_set = std::collections::BTreeSet::new();
-            for m in self.project.translations.values() {
-                for l in m.keys() {
-                    langs_set.insert(l.clone());
-                }
-            }
+            let langs_set = self.project.languages();
             ui.horizontal(|ui| {
                 ui.label("Active language:");
                 let cur_lang = if self.project.settings.language.is_empty() {

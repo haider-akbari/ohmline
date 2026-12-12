@@ -1245,6 +1245,7 @@ fn comp(
         image_path: String::new(),
         picture: None,
         parts: vec![],
+        descriptions: Default::default(),
     }
 }
 
