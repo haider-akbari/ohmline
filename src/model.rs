@@ -48,6 +48,18 @@ pub enum Graphic {
         #[serde(default, skip_serializing_if = "is_false")]
         vertical: bool,
     },
+    /// A line or polygon with its own line style, colour and fill (imported drawings). No
+    /// colour means the symbol's ink; a fill is drawn in its own colour.
+    Path {
+        pts: Vec<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        closed: bool,
+        line: LineStyle,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<[u8; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 3]>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -148,7 +160,7 @@ impl SymbolDef {
                     add([c[0] - r, c[1] - r]);
                     add([c[0] + r, c[1] + r]);
                 }
-                Graphic::Poly { pts, .. } => pts.iter().for_each(|p| add(*p)),
+                Graphic::Poly { pts, .. } | Graphic::Path { pts, .. } => pts.iter().for_each(|p| add(*p)),
                 Graphic::Label { p, .. } => add(*p),
             }
         }

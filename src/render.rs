@@ -1171,6 +1171,27 @@ pub fn draw_symbol_graphics(sym: &SymbolDef, rot: u8, at: [f32; 2], pen: &mut dy
                 pen.poly(&v, *closed, LW, col, if *fill { Some(col) } else { None })
             }
             Graphic::Label { p, h, text, align, vertical } => pen.text(x(*p), *h, text, *align, *vertical, col, false),
+            Graphic::Path { pts, closed, line, color, fill } => {
+                // own colours only in the normal drawing; a highlight colours everything
+                let own = col == INK;
+                let ink = if own { color.unwrap_or(col) } else { col };
+                let v: Vec<[f32; 2]> = pts.iter().map(|p| x(*p)).collect();
+                if let Some(f) = fill {
+                    pen.poly(&v, true, LW, ink, Some(if own { *f } else { col }));
+                    if *line == LineStyle::Solid {
+                        continue;
+                    }
+                }
+                if *line == LineStyle::Solid {
+                    pen.poly(&v, *closed, LW, ink, None);
+                } else {
+                    let n = v.len();
+                    let segs = if *closed && n > 2 { n } else { n.saturating_sub(1) };
+                    for i in 0..segs {
+                        draw_styled_seg(pen, v[i], v[(i + 1) % n], 0.18 * WEIGHT, *line, ink);
+                    }
+                }
+            }
         }
     }
 }

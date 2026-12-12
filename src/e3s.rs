@@ -34,6 +34,7 @@ const T_STR: u16 = 36;
 const T_LIST: u16 = 71;
 const T_POINTS: u16 = 109;
 const T_PNG: u16 = 143;
+const T_FILL: u16 = 124;
 
 /// The records of an `.e3s` file.
 pub struct Db<'a> {
@@ -206,23 +207,29 @@ fn sym_p(x: f64, y: f64) -> [f32; 2] {
     [(x / 10.0) as f32, (-y / 10.0) as f32]
 }
 
+/// E³ colour number → RGB, as E³ prints it; `None` is the default black ink.
 fn color(idx: u8) -> Option<[u8; 3]> {
     match idx {
-        13 => Some([224, 0, 0]),
-        16 => Some([0, 0, 224]),
-        51 | 58 => Some([0, 158, 77]),
-        14 => Some([0, 160, 160]),
+        13 | 14 => Some([255, 0, 0]),
+        16 => Some([0, 0, 255]),
+        31 => Some([182, 36, 0]),
+        51 => Some([36, 145, 0]),
+        57 => Some([255, 145, 0]),
+        58 => Some([0, 182, 0]),
+        73 => Some([255, 218, 0]),
+        160 => Some([0, 72, 170]),
+        199 => Some([255, 218, 170]),
         11 => Some([160, 0, 160]),
-        73 | 199 => Some([128, 128, 128]),
         _ => None,
     }
 }
 
+/// E³ line style number → line style (2 short dashes, 3 dash-dot, 4 long dashes).
 fn line_style(b: u8) -> LineStyle {
     match b {
-        2 => LineStyle::Dashed,
+        2 => LineStyle::Dotted,
         3 => LineStyle::DashDot,
-        4 => LineStyle::Dotted,
+        4 => LineStyle::Dashed,
         _ => LineStyle::Solid,
     }
 }
@@ -276,8 +283,9 @@ fn place(x: f64, y: f64, h: f64, ha: u8, va: u8, rot: f32, text: &str) -> ((f64,
 /// One drawing primitive of a symbol, in E³ units relative to the symbol origin.
 enum Prim {
     Line { a: (f64, f64), b: (f64, f64), style: u8, color: u8 },
-    Circle { c: (f64, f64), r: f64, color: u8 },
-    Poly { pts: Vec<(f64, f64)>, closed: bool, fill: bool, style: u8, color: u8 },
+    Circle { c: (f64, f64), r: f64, style: u8, color: u8, fill: Option<[u8; 3]> },
+    /// `fill` is the fill colour of a filled shape
+    Poly { pts: Vec<(f64, f64)>, closed: bool, fill: Option<[u8; 3]>, style: u8, color: u8 },
     Image { lo: (f64, f64), hi: (f64, f64), png: Vec<u8> },
 }
 
@@ -286,10 +294,13 @@ fn prims(db: &Db, st: u32) -> Vec<Prim> {
     for g in db.chain(db.u(st, 96), T_GRAPH, 68) {
         let kind = db.u(g, 12) & 0xffff;
         let (style, color) = (db.byte(g, 64), db.byte(g, 66));
+        // a filled shape links a fill record holding the fill colour
+        let fl = db.u(g, 72);
+        let fill = db.is(fl, T_FILL).then(|| self::color(db.byte(fl, 12)).unwrap_or([0, 0, 0]));
         let geo = db.u(g, 76);
         match kind {
             1 => out.push(Prim::Line { a: (db.f8(g, 16), db.f8(g, 24)), b: (db.f8(g, 32), db.f8(g, 40)), style, color }),
-            2 => out.push(Prim::Circle { c: (db.f8(g, 16), db.f8(g, 24)), r: db.f8(g, 48), color }),
+            2 => out.push(Prim::Circle { c: (db.f8(g, 16), db.f8(g, 24)), r: db.f8(g, 48), style, color, fill }),
             4 => {
                 let (cx, cy, r) = (db.f8(g, 16), db.f8(g, 24), db.f8(g, 48));
                 let (a0, mut a1) = (db.f4(g, 80) as f64, db.f4(g, 84) as f64);
@@ -303,16 +314,14 @@ fn prims(db: &Db, st: u32) -> Vec<Prim> {
                         (cx + r * a.cos(), cy + r * a.sin())
                     })
                     .collect();
-                out.push(Prim::Poly { pts, closed: false, fill: false, style, color });
+                out.push(Prim::Poly { pts, closed: false, fill: None, style, color });
             }
             3 | 7 if db.is(geo, T_POINTS) => {
                 let p = db.pay(geo);
                 let pts: Vec<(f64, f64)> = (0..(p.len().saturating_sub(48)) / 16).map(|i| (db.f8(geo, 48 + 16 * i), db.f8(geo, 56 + 16 * i))).collect();
                 if pts.len() >= 2 {
-                    // kind 7 is a filled shape when drawn with a solid line (a dashed one is
-                    // an outline, as the boxes round accessory symbols)
-                    let fill = kind == 7 && style <= 1 && pts.len() > 2;
-                    let closed = fill || pts.first() == pts.last();
+                    let fill = fill.filter(|_| pts.len() > 2);
+                    let closed = kind == 7 || fill.is_some() || pts.first() == pts.last();
                     out.push(Prim::Poly { pts, closed, fill, style, color });
                 }
             }
@@ -1034,12 +1043,35 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
     let mut graphics = vec![];
     for pr in prims(&db, st) {
         match pr {
-            Prim::Line { a, b, style, .. } => {
+            Prim::Line { a, b, style, color: c } => {
                 let (a, b) = (sym_p(a.0, a.1), sym_p(b.0, b.1));
-                graphics.push(if style >= 2 { Graphic::Dashed { a, b } } else { Graphic::Line { a, b } });
+                let (line, color) = (line_style(style), color(c));
+                graphics.push(if line == LineStyle::Solid && color.is_none() { Graphic::Line { a, b } } else { Graphic::Path { pts: vec![a, b], closed: false, line, color, fill: None } });
             }
-            Prim::Circle { c, r, .. } => graphics.push(Graphic::Circle { c: sym_p(c.0, c.1), r: (r / 10.0) as f32, fill: false }),
-            Prim::Poly { pts, closed, fill, .. } => graphics.push(Graphic::Poly { pts: pts.iter().map(|q| sym_p(q.0, q.1)).collect(), closed, fill }),
+            Prim::Circle { c, r, style, color: cc, fill } => {
+                let (line, color) = (line_style(style), color(cc));
+                let (cx, cy) = (c.0, c.1);
+                if line == LineStyle::Solid && color.is_none() && fill.is_none() {
+                    graphics.push(Graphic::Circle { c: sym_p(cx, cy), r: (r / 10.0) as f32, fill: false });
+                } else if line == LineStyle::Solid && color.is_none() && fill == Some([0, 0, 0]) {
+                    graphics.push(Graphic::Circle { c: sym_p(cx, cy), r: (r / 10.0) as f32, fill: true });
+                } else {
+                    let pts = (0..32).map(|i| {
+                        let a = i as f64 * std::f64::consts::TAU / 32.0;
+                        sym_p(cx + r * a.cos(), cy + r * a.sin())
+                    });
+                    graphics.push(Graphic::Path { pts: pts.collect(), closed: true, line, color, fill });
+                }
+            }
+            Prim::Poly { pts, closed, fill, style, color: c } => {
+                let pts: Vec<[f32; 2]> = pts.iter().map(|q| sym_p(q.0, q.1)).collect();
+                let (line, color) = (line_style(style), color(c));
+                graphics.push(if line == LineStyle::Solid && color.is_none() && fill.is_none() {
+                    Graphic::Poly { pts, closed, fill: false }
+                } else {
+                    Graphic::Path { pts, closed, line, color, fill }
+                });
+            }
             Prim::Image { .. } => {}
         }
     }
@@ -1133,13 +1165,13 @@ fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, pr: &[Prim]
                 let st = ShapeStyle { width: 0.25, color: color(*c), line: line_style(*style), fill: None };
                 p.shapes.insert(id, shape(ShapeKind::Line, vec![pg.p(ox + a.0, oy + a.1), pg.p(ox + b.0, oy + b.1)], st));
             }
-            Prim::Circle { c, r, color: col } => {
-                let st = ShapeStyle { width: 0.25, color: color(*col), line: LineStyle::Solid, fill: None };
+            Prim::Circle { c, r, style, color: col, fill } => {
+                let st = ShapeStyle { width: 0.25, color: color(*col), line: line_style(*style), fill: *fill };
                 p.shapes.insert(id, shape(ShapeKind::Ellipse, vec![pg.p(ox + c.0 - r, oy + c.1 + r), pg.p(ox + c.0 + r, oy + c.1 - r)], st));
             }
             Prim::Poly { pts, closed, fill, style, color: c } => {
                 let col = color(*c);
-                let st = ShapeStyle { width: 0.25, color: col, line: line_style(*style), fill: if *fill { Some(col.unwrap_or([0, 0, 0])) } else { None } };
+                let st = ShapeStyle { width: 0.25, color: col, line: line_style(*style), fill: *fill };
                 let v: Vec<[f32; 2]> = pts.iter().map(|q| pg.p(ox + q.0, oy + q.1)).collect();
                 if *closed {
                     p.shapes.insert(id, shape(ShapeKind::Polygon, v, st));
@@ -1220,10 +1252,10 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
     for q in prims(db, st) {
         match q {
             Prim::Line { a, b, style, color: c } => g.push(FrameGraphic::Line { a: pg.p(ox + a.0, oy + a.1), b: pg.p(ox + b.0, oy + b.1), width: 0.25, style: line_style(style), color: color(c), scope }),
-            Prim::Circle { c, r, color: col } => g.push(FrameGraphic::Circle { c: pg.p(ox + c.0, oy + c.1), r: (r / 10.0) as f32, width: 0.25, style: LineStyle::Solid, color: color(col), fill: None, scope }),
+            Prim::Circle { c, r, style, color: col, fill } => g.push(FrameGraphic::Circle { c: pg.p(ox + c.0, oy + c.1), r: (r / 10.0) as f32, width: 0.25, style: line_style(style), color: color(col), fill, scope }),
             Prim::Poly { pts, closed, fill, style, color: c } => {
                 let col = color(c);
-                g.push(FrameGraphic::Poly { pts: pts.iter().map(|q| pg.p(ox + q.0, oy + q.1)).collect(), closed, width: 0.25, style: line_style(style), color: col, fill: if fill { Some(col.unwrap_or([0, 0, 0])) } else { None }, scope })
+                g.push(FrameGraphic::Poly { pts: pts.iter().map(|q| pg.p(ox + q.0, oy + q.1)).collect(), closed, width: 0.25, style: line_style(style), color: col, fill, scope })
             }
             Prim::Image { lo, hi, png } => {
                 if let Some(image) = decode_png(&png) {
@@ -1359,6 +1391,46 @@ mod tests {
     }
 
     #[test]
+    fn g36_fill_colour_and_dash_style_of_symbol_shapes() {
+        let pts = |n: usize| {
+            let mut v = obj(T_POINTS, 48 + 16 * n, &[], &[]);
+            for i in 0..n {
+                v[48 + 16 * i..56 + 16 * i].copy_from_slice(&(i as f64 * 10.0).to_le_bytes());
+                v[56 + 16 * i..64 + 16 * i].copy_from_slice(&((i % 2) as f64 * 10.0).to_le_bytes());
+            }
+            v
+        };
+        let shape = |next: u32, look: u32, fill: u32, geo: u32| obj(T_GRAPH, 100, &[(12, 7), (64, look), (68, next), (72, fill), (76, geo)], &[]);
+        let recs = vec![
+            (50, obj(5, 120, &[(96, 60)], &[])),
+            // a solid black polygon with a fill record (green fill): filled
+            (60, shape(61, 1 | (58 << 16), 70, 80)),
+            // a red long-dashed polygon without one, as a legend table cell: an outline only
+            (61, shape(0, 4 | (13 << 16), 0, 81)),
+            (70, obj(T_FILL, 16, &[(12, 58)], &[])),
+            (80, pts(4)),
+            (81, pts(4)),
+        ];
+        let bytes = file(&recs);
+        let db = Db::parse(&bytes).unwrap();
+        let pr = prims(&db, 50);
+        assert_eq!(pr.len(), 2);
+        let Prim::Poly { fill, closed, .. } = &pr[0] else { panic!() };
+        assert_eq!((*fill, *closed), (Some([0, 182, 0]), true));
+        let Prim::Poly { fill, style, color: c, .. } = &pr[1] else { panic!() };
+        assert_eq!(*fill, None);
+        assert_eq!((line_style(*style), color(*c)), (LineStyle::Dashed, Some([255, 0, 0])));
+        assert_eq!((line_style(2), line_style(3), color(0), color(19)), (LineStyle::Dotted, LineStyle::DashDot, None, None));
+    }
+
+    /// The project saves and opens again unchanged.
+    fn assert_round_trip(p: &Project) {
+        let js = serde_json::to_string(p).unwrap();
+        let back: Project = serde_json::from_str(&js).unwrap();
+        assert!(js == serde_json::to_string(&back).unwrap(), "project changed on save and reopen");
+    }
+
+    #[test]
     fn g36_reads_sheets_and_wires_of_an_e3s_file() {
         let d = file(&[
             (100, string("1#64")),
@@ -1380,8 +1452,7 @@ mod tests {
         assert!(p.nodes.values().any(|n| (n.x - 100.0).abs() < 1e-3 && (n.y - 97.0).abs() < 1e-3));
         assert!(Db::parse(&[0u8; 0x3000]).is_err());
         // it saves and opens as an ordinary project
-        let js = serde_json::to_string(&p).unwrap(); let back: Project = serde_json::from_str(&js).unwrap(); let js2 = serde_json::to_string(&back).unwrap(); if js != js2 { let i = js.bytes().zip(js2.bytes()).position(|(a,b)| a!=b).unwrap_or(0); panic!("{}\n{}", &js[i.saturating_sub(300)..(i+200).min(js.len())], &js2[i.saturating_sub(300)..(i+200).min(js2.len())]); }
-        let _ = back;
+        assert_round_trip(&p);
     }
 
     #[test]
@@ -1407,7 +1478,6 @@ mod tests {
         assert!(p.gates.values().all(|g| p.gate_def(g).is_some()));
         let d = crate::engine::compute(&p);
         assert!(!d.potentials.is_empty());
-        let js = serde_json::to_string(&p).unwrap(); let back: Project = serde_json::from_str(&js).unwrap(); let js2 = serde_json::to_string(&back).unwrap(); if js != js2 { let i = js.bytes().zip(js2.bytes()).position(|(a,b)| a!=b).unwrap_or(0); panic!("{}\n{}", &js[i.saturating_sub(300)..(i+200).min(js.len())], &js2[i.saturating_sub(300)..(i+200).min(js2.len())]); }
-        let _ = back;
+        assert_round_trip(&p);
     }
 }
