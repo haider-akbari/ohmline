@@ -288,10 +288,20 @@ impl App {
                 let net_wires: Vec<Id> = k.map(|k| self.derived.wirenets[k].wires.clone()).unwrap_or_default();
                 let Some(w) = self.project.wires.get(&id).cloned() else { return false };
                 let mut w2 = w.clone();
+                // the conductors along this line: each its own wire, pin to pin
+                let conds: Vec<usize> = self.derived.conductors_of_wire.get(&id).cloned().unwrap_or_default();
+                let mut renumber: Vec<(usize, String)> = vec![];
                 egui::Grid::new("wirep").num_columns(2).show(ui, |ui| {
-                    ui.label("Wire number");
-                    ui.text_edit_singleline(&mut w2.number);
-                    ui.end_row();
+                    for &k in &conds {
+                        let c = &self.derived.conductors[k];
+                        let end = |e: Option<usize>| e.map(|i| crate::reports::pin_label(&self.project, &self.derived, i)).unwrap_or_else(|| "open".into());
+                        ui.label(format!("Wire {} → {}", end(c.ends[0]), end(c.ends[1])));
+                        let mut n = c.number.clone();
+                        if ui.add(egui::TextEdit::singleline(&mut n).desired_width(90.0).hint_text("number")).changed() {
+                            renumber.push((k, n));
+                        }
+                        ui.end_row();
+                    }
                     ui.label("Colour");
                     ui.text_edit_singleline(&mut w2.color);
                     ui.end_row();
@@ -305,11 +315,14 @@ impl App {
                     ui.label(net_wires.len().to_string());
                     ui.end_row();
                 });
-                ui.label("Changes apply to every segment of this connection.");
+                ui.label("Colour and cross-section apply to every segment of this connection.");
+                for (k, n) in renumber {
+                    crate::engine::set_conductor_number(&mut self.project, &self.derived, k, &n);
+                    changed = true;
+                }
                 if w2 != w {
                     for wid in net_wires {
                         if let Some(x) = self.project.wires.get_mut(&wid) {
-                            x.number = w2.number.clone();
                             x.color = w2.color.clone();
                             x.section = w2.section.clone();
                         }

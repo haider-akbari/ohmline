@@ -26,6 +26,8 @@ pub struct Snapshot {
     pub fields: BTreeMap<Id, Field>,
     #[serde(default)]
     pub images: BTreeMap<Id, SheetImage>,
+    #[serde(default)]
+    pub wire_numbers: Vec<WireNo>,
 }
 
 impl Snapshot {
@@ -39,6 +41,7 @@ impl Snapshot {
             texts: p.texts.clone(),
             fields: p.fields.clone(),
             images: p.images.clone(),
+            wire_numbers: p.wire_numbers.clone(),
         }
     }
 }
@@ -209,9 +212,6 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
                 None => push(Some(sid), "Connection".into(), "connection line added".into(), Some(mid(k))),
                 Some(o) => {
                     let mut diffs = vec![];
-                    if o.number != w.number {
-                        diffs.push(format!("wire number '{}' → '{}'", o.number, w.number));
-                    }
                     if o.color != w.color {
                         diffs.push(format!("colour {} → {}", o.color, w.color));
                     }
@@ -219,7 +219,7 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
                         diffs.push(format!("cross-section {} → {}", o.section, w.section));
                     }
                     if !diffs.is_empty() {
-                        push(Some(sid), format!("Wire {}", w.number), diffs.join("; "), Some(mid(k)));
+                        push(Some(sid), "Connection".into(), diffs.join("; "), Some(mid(k)));
                     }
                 }
             }
@@ -228,6 +228,21 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
             if !now.contains_key(k) {
                 push(Some(sid), "Connection".into(), "connection line removed".into(), Some(mid(k)));
             }
+        }
+    }
+    // wire numbers, per conductor
+    let was_no: BTreeMap<_, &str> = old.wire_numbers.iter().map(|n| (n.ends, n.number.as_str())).collect();
+    let now_no: BTreeMap<_, &str> = p.wire_numbers.iter().map(|n| (n.ends, n.number.as_str())).collect();
+    for (k, n) in &now_no {
+        match was_no.get(k) {
+            Some(o) if o == n => {}
+            Some(o) => push(None, format!("Wire {n}"), format!("wire number '{o}' → '{n}'"), None),
+            None => push(None, format!("Wire {n}"), "wire numbered".into(), None),
+        }
+    }
+    for (k, o) in &was_no {
+        if !now_no.contains_key(k) {
+            push(None, format!("Wire {o}"), "wire number removed".into(), None);
         }
     }
     // texts and fields

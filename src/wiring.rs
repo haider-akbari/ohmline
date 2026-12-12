@@ -426,14 +426,13 @@ pub fn panel_wires(p: &Project, d: &Derived, k: usize) -> (Vec<PanelWire>, BTree
     let mut out = vec![];
     let mut fill: BTreeMap<Id, (f32, f32)> = plate.ducts.iter().map(|x| (x.id, (0.0, x.w * x.depth * x.fill))).collect();
     let mut failed = vec![];
-    for wn in &d.wirenets {
-        let ends: Vec<usize> = wn.pins.iter().copied().filter(|&i| centre.contains_key(&d.pins[i].device)).collect();
-        if ends.len() < 2 {
+    for c in &d.conductors {
+        let [Some(a), Some(b)] = c.ends else { continue };
+        if !centre.contains_key(&d.pins[a].device) || !centre.contains_key(&d.pins[b].device) {
             continue;
         }
-        let first = wn.wires.iter().filter_map(|x| p.wires.get(x)).next();
-        for (a, b, wire) in crate::reports::connections(p, d, wn, &ends) {
-            let w = wire.and_then(|w| p.wires.get(&w)).or(first);
+        {
+            let w = c.wires.iter().filter_map(|w| p.wires.get(w)).next();
             let (color, section) = w.map(|w| (w.color.clone(), w.section.clone())).unwrap_or_default();
             let s = section_mm2(&section);
             let (pa, pb) = (centre[&d.pins[a].device], centre[&d.pins[b].device]);
@@ -454,25 +453,6 @@ pub fn panel_wires(p: &Project, d: &Derived, k: usize) -> (Vec<PanelWire>, BTree
     }
     out.sort_by_key(|w| (natural_key(&w.from), natural_key(&w.to)));
     (out, fill, failed)
-}
-
-pub fn wire_list_table(p: &Project, d: &Derived) -> Table {
-    let mut rows = vec![];
-    for k in 0..p.plates.len() {
-        let names: BTreeMap<Id, String> = p.plates[k].ducts.iter().map(|x| (x.id, x.name.clone())).collect();
-        for w in panel_wires(p, d, k).0 {
-            rows.push(vec![
-                format!("{}{}", p.settings.sep_loc, p.plates[k].loc),
-                w.from,
-                w.to,
-                w.color,
-                w.section,
-                w.route.iter().filter_map(|r| names.get(r).cloned()).collect::<Vec<_>>().join(" › "),
-                format!("{:.0}", w.length),
-            ]);
-        }
-    }
-    Table { title: "Panel wire list", header: vec!["Plate", "From", "To", "Colour", "Cross-section", "Route", "Cut length mm"], rows }
 }
 
 fn panel_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {

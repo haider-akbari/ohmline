@@ -260,6 +260,7 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                     let sf = p.sheet_frame(s.id);
                     col.placement = format!("/{}.{}{}", s.name, sf.row_of(g.y), sf.column_of(g.x));
                 }
+                let mut nums: Vec<String> = vec![];
                 for node_no in [1u32, 2] {
                     let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
                     if pot_idx.is_none() && d.pin_connected.get(pi).copied().unwrap_or(false) {
@@ -268,11 +269,16 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                     if col.potential.is_empty() {
                         col.potential = d.potentials[d.pot_of_pin[pi]].signal.clone();
                     }
-                    if let Some(wn) = wirenet_of_pin.get(&pi).map(|&k| &d.wirenets[k]) {
-                        if let Some(num) = wn.wires.iter().filter_map(|w| p.wires.get(w)).map(|w| w.number.clone()).find(|n| !n.is_empty()) {
-                            col.potential = num;
+                    // the numbers of the wires landing on the terminal, inside and outside
+                    for &k in d.conductors_of_pin.get(&pi).into_iter().flatten() {
+                        let n = &d.conductors[k].number;
+                        if !n.is_empty() && !nums.contains(n) {
+                            nums.push(n.clone());
                         }
                     }
+                }
+                if !nums.is_empty() {
+                    col.potential = nums.join(" / ");
                 }
                 let [internal, external] = crate::reports::terminal_sides_dev(&ix, p, d, t, g);
                 col.internal = internal.iter().map(|x| relative_to(p, &x.0, &t.hla, &t.loc)).collect();

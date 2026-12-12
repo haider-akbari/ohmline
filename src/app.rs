@@ -1297,6 +1297,26 @@ impl App {
         }
     }
 
+    /// The wire list for the panel builder, as one CSV file.
+    pub(crate) fn export_panel_wiring(&mut self) {
+        self.refresh();
+        let t = reports::panel_wiring(&self.project, &self.derived);
+        let name = format!("{} - {}.csv", self.project.name, t.title);
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::download(&name, "text/csv", t.to_csv().as_bytes(), false);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return };
+            match std::fs::write(&file, t.to_csv()) {
+                Ok(()) => self.log(format!("I - Wire list for panel builder: {} wires written to {}", t.rows.len(), file.display())),
+                Err(e) => self.log(format!("E - Wire list not written: {e}")),
+            }
+        }
+    }
+
     pub(crate) fn export_csv(&mut self) {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
@@ -1327,6 +1347,7 @@ impl App {
             reports::bom(&self.project),
             reports::devices(&self.project),
             reports::wires(&self.project, &self.derived),
+            reports::panel_wiring(&self.project, &self.derived),
             reports::terminals(&self.project, &self.derived),
             reports::sheets(&self.project),
         ]
@@ -3757,7 +3778,10 @@ mod tests {
         // connected to a numbered wire it takes the wire's signal
         let ids = app.project.add_wire_path(s1, &[[to_pin[0] - 40.0, to_pin[1]], to_pin]);
         for w in &ids {
-            app.project.wires.get_mut(w).unwrap().number = "W7".into();
+            let d = engine::compute(&app.project);
+            for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {
+                engine::set_conductor_number(&mut app.project, &d, k, "W7");
+            }
         }
         app.project.touch();
         app.refresh();
@@ -3780,7 +3804,10 @@ mod tests {
         // paired now: neither is offered any more; a renumbered wire renames both
         assert!(engine::sig_connect_candidates(&app.project, from).is_empty());
         for w in &ids {
-            app.project.wires.get_mut(w).unwrap().number = "W12".into();
+            let d = engine::compute(&app.project);
+            for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {
+                engine::set_conductor_number(&mut app.project, &d, k, "W12");
+            }
         }
         app.project.touch();
         app.refresh();

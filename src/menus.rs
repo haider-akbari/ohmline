@@ -119,6 +119,9 @@ impl App {
                     if item(ui, "Lists as CSV...", "", true) {
                         self.export_csv();
                     }
+                    if item(ui, "Wire List for Panel Builder (CSV)...", "", true) {
+                        self.export_panel_wiring();
+                    }
                     planned(ui, "As Image...", "");
                 });
                 ui.separator();
@@ -585,6 +588,9 @@ impl App {
                     }
                     if item(ui, "Create Panel Wire List", "", true) {
                         self.insert_report_sheets(ReportKind::WireList);
+                    }
+                    if item(ui, "Wire List for Panel Builder (CSV)...", "", true) {
+                        self.export_panel_wiring();
                     }
                 });
                 ui.menu_button("EXCEL Documents", |ui| {

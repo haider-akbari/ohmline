@@ -874,41 +874,67 @@ fn draw_table(p: &Project, sheet: &Sheet, title: &str, header: &[String], rows: 
 /// The wire segments that carry the wire number on a sheet: one per connection (wire net) and
 /// number, on its longest segment (vertical ones preferred), at least 2 × grid long. Numbering
 /// every segment repeats the same number all over the drawing.
-/// What a wire prints, by the project's "wires show" setting: its number, its signal name, or
-/// both (number first). Generated signal names (#n) and a signal equal to the number are left out.
-pub fn wire_texts(p: &Project, d: &Derived, w: &Wire) -> Vec<String> {
-    let signal = d
-        .wirenet_of_wire
-        .get(&w.id)
-        .and_then(|&k| d.wirenets.get(k))
-        .and_then(|n| d.potentials.get(n.potential))
-        .map(|pot| pot.signal.clone())
-        .filter(|s| !s.is_empty() && !s.starts_with('#') && *s != w.number);
-    let number = Some(w.number.clone()).filter(|n| !n.is_empty());
+/// Signal names printed on wires: dark green, apart from the wire numbers.
+pub const SIG_INK: Rgb = [0, 110, 45];
+
+/// What conductor `k` prints, by the project's "wires show" setting: its number, its signal
+/// name, or both (number first). Generated signal names (#n) and a signal equal to the number
+/// are left out.
+pub fn conductor_texts(p: &Project, d: &Derived, k: usize) -> Vec<(String, Rgb)> {
+    let Some(c) = d.conductors.get(k) else { return vec![] };
+    let sig = d.potentials.get(c.potential).map(|pot| pot.signal.clone()).filter(|s| !s.is_empty() && !s.starts_with('#'));
+    // a wire numbered with its signal's name prints in the signal colour
+    let n_ink = if sig.as_deref() == Some(c.number.as_str()) { SIG_INK } else { NUM_INK };
+    let signal = sig.filter(|s| *s != c.number);
+    let number = Some(c.number.clone()).filter(|n| !n.is_empty());
+    let (n, s) = (number.map(|n| (n, n_ink)), signal.map(|s| (s, SIG_INK)));
     match p.settings.wire_label {
-        WireLabel::Number => number.into_iter().collect(),
-        WireLabel::Signal => signal.or(number).into_iter().collect(),
-        WireLabel::Both => number.into_iter().chain(signal).collect(),
+        WireLabel::Number => n.into_iter().collect(),
+        WireLabel::Signal => s.or(n).into_iter().collect(),
+        WireLabel::Both => n.into_iter().chain(s).collect(),
     }
 }
 
-pub fn wire_number_segments(p: &Project, d: &Derived, sheet_id: Id) -> std::collections::HashSet<Id> {
-    let mut best: std::collections::HashMap<(usize, String), (f32, Id)> = std::collections::HashMap::new();
-    for w in p.wires.values().filter(|w| w.sheet == sheet_id && !wire_texts(p, d, w).is_empty()) {
-        let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
-        let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
-        let len = (dx * dx + dy * dy).sqrt();
-        if len < 2.0 * p.settings.grid_mm {
+/// Where the wire labels go on a sheet: each conductor's label on one of its segments there,
+/// preferring a segment no other conductor runs along, then the longest (vertical ones
+/// preferred), at least 2 × grid long. Segment → labels, in order along it.
+pub fn wire_labels(p: &Project, d: &Derived, sheet_id: Id) -> std::collections::HashMap<Id, Vec<Vec<(String, Rgb)>>> {
+    let mut out: std::collections::HashMap<Id, Vec<Vec<(String, Rgb)>>> = Default::default();
+    let mut seen = std::collections::HashSet::new();
+    for (k, c) in d.conductors.iter().enumerate() {
+        let segs: Vec<&Wire> = c.wires.iter().filter_map(|w| p.wires.get(w)).filter(|w| w.sheet == sheet_id).collect();
+        if segs.is_empty() {
             continue;
         }
-        let score = if dx < 0.01 { len * 1.5 } else { len };
-        let net = d.wirenet_of_wire.get(&w.id).copied().unwrap_or(usize::MAX - w.id as usize);
-        let e = best.entry((net, wire_texts(p, d, w).join("\u{1}"))).or_insert((score, w.id));
-        if score > e.0 || (score == e.0 && w.id < e.1) {
-            *e = (score, w.id);
+        let texts = conductor_texts(p, d, k);
+        if texts.is_empty() {
+            continue;
+        }
+        // the same text twice on one connection (a signal name on its own) only once
+        let net = d.wirenet_of_wire.get(&segs[0].id).copied();
+        if !seen.insert((net, texts.iter().map(|t| t.0.clone()).collect::<Vec<_>>())) {
+            continue;
+        }
+        let best = segs
+            .iter()
+            .filter_map(|w| {
+                let (a, b) = (p.nodes.get(&w.a)?, p.nodes.get(&w.b)?);
+                let (dx, dy) = ((b.x - a.x).abs(), (b.y - a.y).abs());
+                let len = (dx * dx + dy * dy).sqrt();
+                let mut score = if dx < 0.01 { len * 1.5 } else { len };
+                if len < 2.0 * p.settings.grid_mm {
+                    score *= 0.05;
+                }
+                let shared = d.conductors_of_wire.get(&w.id).map(|v| v.len()).unwrap_or(1) - 1;
+                let taken = out.get(&w.id).map(|v| v.len()).unwrap_or(0);
+                Some((score / (1.0 + shared as f32 + 2.0 * taken as f32), std::cmp::Reverse(w.id)))
+            })
+            .max_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        if let Some((_, std::cmp::Reverse(w))) = best {
+            out.entry(w).or_default().push(texts);
         }
     }
-    best.into_values().map(|v| v.1).collect()
+    out
 }
 
 pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
@@ -940,24 +966,26 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     }
     // wires
     let mut marked_nets = std::collections::HashSet::new();
-    let labelled = wire_number_segments(p, d, sheet_id);
+    let labels = wire_labels(p, d, sheet_id);
     for w in p.wires.values().filter(|w| w.sheet == sheet_id) {
         let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
         pen.line(pa, pb, LW, WIRE);
         let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
-        if labelled.contains(&w.id) {
-            // one label per connection, at the middle of its chosen segment: the first text left
-            // of / above the wire, a second (the signal) on the other side
-            let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
+        if let Some(list) = labels.get(&w.id) {
+            // spread along the segment; per label the number left of / above the wire, the
+            // signal on the other side
             let vert = (pa[0] - pb[0]).abs() < 0.01;
-            for (k, t) in wire_texts(p, d, w).iter().enumerate().take(2) {
-                let off = if k == 0 { -1.0 } else { 1.0 };
-                if vert {
-                    // a vertical text's glyphs sit left of its point: keep both clear of the line
-                    pen.text([m[0] + if k == 0 { -1.8 } else { 2.2 }, m[1]], 2.0, t, Align::Center, true, NUM_INK, false);
-                } else {
-                    pen.text([m[0], m[1] + off * 1.4 + if k == 0 { 0.0 } else { 0.8 }], 2.0, t, Align::Center, false, NUM_INK, false);
+            for (j, texts) in list.iter().enumerate() {
+                let f = (j + 1) as f32 / (list.len() + 1) as f32;
+                let m = [pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f];
+                for (k, (t, ink)) in texts.iter().enumerate().take(2) {
+                    if vert {
+                        // a vertical text's glyphs sit left of its point: keep both clear of the line
+                        pen.text([m[0] + if k == 0 { -1.8 } else { 2.2 }, m[1]], 2.0, t, Align::Center, true, *ink, false);
+                    } else {
+                        pen.text([m[0], m[1] + if k == 0 { -1.4 } else { 2.2 }], 2.0, t, Align::Center, false, *ink, false);
+                    }
                 }
             }
         }

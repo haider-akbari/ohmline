@@ -1852,11 +1852,28 @@ pub struct Wire {
     pub a: Id,
     pub b: Id,
     #[serde(default)]
-    pub number: String,
-    #[serde(default)]
     pub color: String,
     #[serde(default)]
     pub section: String,
+}
+
+/// One end of a conductor: a device pin (device, pin number); (0, 0) is an open end, and a
+/// connection with no device at all is named by its first wire segment (segment id, u32::MAX).
+pub type WireEnd = (Id, u32);
+
+/// The number of one conductor, the physical wire between two device pins. A drawn connection
+/// joining several pins is several conductors, daisy-chained from pin to pin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireNo {
+    /// both ends, the smaller first
+    pub ends: [WireEnd; 2],
+    pub number: String,
+}
+
+impl WireNo {
+    pub fn key(a: WireEnd, b: WireEnd) -> [WireEnd; 2] {
+        if a <= b { [a, b] } else { [b, a] }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1997,6 +2014,9 @@ pub struct Project {
     /// Cables with numbered cores assigned to device pins (G41).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cables: BTreeMap<Id, Cable>,
+    /// Wire numbers, one per conductor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wire_numbers: Vec<WireNo>,
     /// Mounting plates with rails, ducts and device placements, one per location (G42).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plates: Vec<Plate>,
@@ -2035,6 +2055,7 @@ impl Project {
             translations: BTreeMap::new(),
             options: vec![],
             cables: BTreeMap::new(),
+            wire_numbers: vec![],
             plates: vec![],
             next_id: 1,
             rev: 1,
@@ -3156,7 +3177,7 @@ impl Project {
                 let id = self.alloc();
                 self.wires.insert(
                     id,
-                    Wire { id, sheet, a: pair[0], b: pair[1], number: String::new(), color: String::new(), section: String::new() },
+                    Wire { id, sheet, a: pair[0], b: pair[1], color: String::new(), section: String::new() },
                 );
                 out.push(id);
             }
@@ -3569,7 +3590,7 @@ impl Project {
                     return None;
                 }
                 let (w1, w2) = (self.wires.get(&ws[0])?, self.wires.get(&ws[1])?);
-                if w1.number != w2.number || w1.color != w2.color || w1.section != w2.section {
+                if w1.color != w2.color || w1.section != w2.section {
                     return None;
                 }
                 let far = |w: &Wire| if w.a == *nid { w.b } else { w.a };
