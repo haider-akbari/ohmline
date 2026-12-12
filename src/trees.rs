@@ -90,6 +90,16 @@ enum DevCmd {
     DragDevs(Id),
     /// Properties of a =/+ folder: change the = / + of every device in it
     FolderProps(String, Option<String>),
+    /// Strip Properties: the strip's designation and its own part
+    StripProps(String, String, String),
+    /// Make Assembly from the selected devices (and this one)
+    MakeAssembly(Id),
+    /// a part leaves its assembly
+    LeaveAssembly(Id),
+    /// every part leaves the assembly
+    Dissolve(Id),
+    /// store the assembly in its component and save it to the library
+    SaveAssembly(Id),
 }
 
 /// The Ctrl / Shift state at the moment of this frame's click (the button events carry it),
@@ -1037,7 +1047,8 @@ impl App {
         let mut tree: BTreeMap<String, BTreeMap<String, Loc>> = Default::default();
         for d in self.project.devices.values() {
             let Some(c) = self.project.device_comp(d) else { continue };
-            if c.kind == CompKind::SignalRef {
+            // signal references are not listed; an assembly's parts are listed under it
+            if c.kind == CompKind::SignalRef || self.project.is_assembly_part(d) {
                 continue;
             }
             let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
@@ -1143,7 +1154,7 @@ impl App {
         let mut groups: BTreeMap<String, (Vec<(String, Id)>, Strips)> = BTreeMap::new();
         for d in self.project.devices.values() {
             let Some(c) = self.project.device_comp(d) else { continue };
-            if c.kind == CompKind::SignalRef || c.is_symbolic() {
+            if c.kind == CompKind::SignalRef || c.is_symbolic() || self.project.is_assembly_part(d) {
                 continue;
             }
             let g = groups.entry(letter(&d.name)).or_default();
@@ -1271,7 +1282,15 @@ impl App {
         let gates: Vec<GateInst> = self.project.device_gates(id).into_iter().cloned().collect();
         let (key, open) = open_state(ui, &format!("dev{id}"));
         let sel_here = self.tree_pick == Some(TreePick::Device(id)) || self.dev_sel.contains(&id);
-        let r = row(ui, ind, Some(open), Icon::Device, name, "", "", sel_here).on_hover_text(format!("{}  {}", comp.part_number, comp.description));
+        let parts = self.project.assembly_parts(id);
+        let mut tip = format!("{}  {}", comp.part_number, comp.description);
+        if !parts.is_empty() {
+            tip += &format!("\nAssembly of {} parts", parts.len());
+        }
+        if self.project.is_assembly_part(dev) {
+            tip += if dev.no_bom { "\nPart of its assembly (comes with it)" } else { "\nPart of its assembly (ordered on its own)" };
+        }
+        let r = row(ui, ind, Some(open), Icon::Device, name, if parts.is_empty() { "" } else { "assembly" }, "", sel_here).on_hover_text(tip);
         if self.reveal_dev == Some(id) {
             r.scroll_to_me(Some(egui::Align::Center));
         }
@@ -1293,6 +1312,12 @@ impl App {
         }
         for g in &gates {
             self.symbol_node(ui, dev, comp, g, ind + 16.0, cmd);
+        }
+        // the assembly's parts
+        let sep = self.project.settings.sep_dev.clone();
+        for part in parts {
+            let n = self.project.devices.get(&part).map(|d| d.name.clone()).unwrap_or_default();
+            self.device_node(ui, part, &format!("{sep}{n}"), ind + 16.0, cmd);
         }
     }
 
@@ -1589,6 +1614,27 @@ impl App {
             }
             crate::menus::planned(ui, "Save to Database...", "");
             ui.separator();
+            // assemblies: several devices grouped under one (E³ assemblies)
+            let others = self.dev_sel.iter().filter(|&&d| d != id).count();
+            // (Ctrl+click the devices to group first)
+            if item(ui, "Make Assembly...", "", others > 0) {
+                *cmd = Some(DevCmd::MakeAssembly(id));
+            }
+            let dev = self.project.devices.get(&id);
+            let is_part = dev.map(|d| self.project.is_assembly_part(d)).unwrap_or(false);
+            let has_parts = !self.project.assembly_parts(id).is_empty();
+            if is_part && item(ui, "Take out of Assembly", "", true) {
+                *cmd = Some(DevCmd::LeaveAssembly(id));
+            }
+            if has_parts {
+                if item(ui, "Dissolve Assembly", "", true) {
+                    *cmd = Some(DevCmd::Dissolve(id));
+                }
+                if item(ui, "Save Assembly to Library", "", true) {
+                    *cmd = Some(DevCmd::SaveAssembly(id));
+                }
+            }
+            ui.separator();
             crate::menus::planned(ui, "Ignore for Cabling Table", "");
             crate::menus::planned(ui, "Allow for Cabling Table", "");
             ui.separator();
@@ -1618,7 +1664,10 @@ impl App {
         let first = terms.first().map(|t| t.1);
         let picked = first.is_some() && self.tree_pick == first.map(TreePick::Device);
         let r = row(ui, ind, Some(open), Icon::Strip, &format!("{}{}", sep.sep_dev, strip), "", "", picked)
-            .on_hover_text(format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number", terms.len()));
+            .on_hover_text({
+                let own = self.project.strip_at(strip, hla, loc).filter(|s| !s.part_number.is_empty()).map(|s| format!("\nStrip part: {} {}", s.part_number, s.description)).unwrap_or_default();
+                format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number{own}", terms.len())
+            });
         let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
         if r.double_clicked() || (r.clicked() && exp_hit) {
             ui.data_mut(|d| d.insert_temp(key, !open));
@@ -1645,6 +1694,9 @@ impl App {
             }
             if item(ui, "Sort Terminals...", "", true) {
                 *cmd = Some(DevCmd::SortStrip(s.clone(), h.clone(), l.clone()));
+            }
+            if item(ui, "Strip Properties...", "", true) {
+                *cmd = Some(DevCmd::StripProps(s.clone(), h.clone(), l.clone()));
             }
             ui.separator();
             crate::menus::planned(ui, "Cut", "Shift+Delete");
@@ -1763,6 +1815,41 @@ impl App {
     fn apply_dev_cmd(&mut self, cmd: Option<DevCmd>) {
         let Some(cmd) = cmd else { return };
         match cmd {
+            DevCmd::StripProps(n, h, l) => {
+                self.project.sync_strips();
+                if let Some(st) = self.project.strip_at(&n, &h, &l).cloned() {
+                    self.strip_edit = Some(st);
+                }
+            }
+            DevCmd::MakeAssembly(id) => {
+                let mut members: Vec<Id> = self.dev_sel.iter().copied().collect();
+                if !members.contains(&id) {
+                    members.push(id);
+                }
+                members.retain(|m| self.project.devices.get(m).map(|d| !self.project.is_terminal(d)).unwrap_or(false));
+                members.sort_by_key(|m| crate::reports::natural_key(&self.project.devices[m].name));
+                self.make_asm = Some(crate::dialogs::MakeAsmDialog::new(members, Some(id)));
+            }
+            DevCmd::LeaveAssembly(id) => {
+                self.checkpoint();
+                self.project.leave_assembly(id);
+            }
+            DevCmd::Dissolve(id) => {
+                self.checkpoint();
+                self.project.dissolve_assembly(id);
+                self.dev_sel.clear();
+            }
+            DevCmd::SaveAssembly(id) => {
+                self.checkpoint();
+                if self.project.store_assembly(id) {
+                    let d = &self.project.devices[&id];
+                    let key = (d.component.clone(), d.comp_version);
+                    let done = self.project.save_to_library(&mut self.lib, &[key.clone()], false);
+                    let msg = format!("I - Assembly {} saved to the library as component {} ({} parts; {} components added, {} replaced)", d.name, key.0, self.project.assembly_parts(id).len(), done.components, done.replaced);
+                    self.log(msg);
+                    self.save_library();
+                }
+            }
             DevCmd::Signal(g) => {
                 if let Some(gi) = self.project.gates.get(&g).cloned() {
                     if let Some(s) = gi.sheet {

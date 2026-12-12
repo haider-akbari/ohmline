@@ -380,6 +380,10 @@ pub struct App {
     pub(crate) show_translations: bool,
     /// "Save Components to Library" window: its rows (picked or not), this sheet only, frames too.
     pub(crate) lib_export: Option<crate::dialogs::LibExportDialog>,
+    /// Strip Properties: the strip being edited (its id names the original).
+    pub(crate) strip_edit: Option<Strip>,
+    /// Make Assembly window.
+    pub(crate) make_asm: Option<crate::dialogs::MakeAsmDialog>,
     pub(crate) tr_draft: (String, String, String),
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
@@ -622,6 +626,8 @@ impl App {
             term_plan_dialog: None,
             show_translations: false,
             lib_export: None,
+            strip_edit: None,
+            make_asm: None,
             tr_draft: ("de".into(), String::new(), String::new()),
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
@@ -736,6 +742,8 @@ impl App {
 
     pub(crate) fn refresh(&mut self) {
         if self.derived.rev != self.project.rev {
+            // terminals stay under the strip of their designation
+            self.project.sync_strips();
             if self.project.park_inactive_members() > 0 {
                 self.clear_selection();
             }

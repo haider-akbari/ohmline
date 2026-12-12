@@ -153,6 +153,7 @@ impl CompEditor {
                     gates: vec![GateDef { no: 1, symbol: "FUSE".into(), map: vec![(1, 1), (2, 2)], slaves: vec![], text_pins: Default::default() }],
                     image_path: String::new(),
                     picture: None,
+                    parts: vec![],
                 });
                 self.class_text = "User".into();
                 self.selected = None;

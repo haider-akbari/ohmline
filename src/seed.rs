@@ -1244,6 +1244,7 @@ fn comp(
         gates,
         image_path: String::new(),
         picture: None,
+        parts: vec![],
     }
 }
 

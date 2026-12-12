@@ -21,6 +21,8 @@ impl App {
         self.revision_windows(ctx);
         self.translations_window(ctx);
         self.lib_export_window(ctx);
+        self.strip_window(ctx);
+        self.make_asm_window(ctx);
         let mut open = self.props.is_some();
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
@@ -1182,6 +1184,140 @@ impl LibExportDialog {
             let on = r.state == LibState::New;
             (r, on)
         }).collect();
+    }
+}
+
+/// State of the "Make Assembly" window.
+pub(crate) struct MakeAsmDialog {
+    /// the devices to group
+    pub members: Vec<Id>,
+    /// the device that becomes the assembly; None: a new device
+    pub head: Option<Id>,
+    pub name: String,
+    pub part_number: String,
+    pub supplier: String,
+    pub description: String,
+    /// the parts come with the assembly (off the bill of material)
+    pub supplied: bool,
+    /// the parts are named after the assembly and take its =HLA +location
+    pub follow: bool,
+}
+
+impl MakeAsmDialog {
+    pub fn new(members: Vec<Id>, head: Option<Id>) -> Self {
+        MakeAsmDialog { members, head, name: String::new(), part_number: String::new(), supplier: String::new(), description: String::new(), supplied: true, follow: true }
+    }
+}
+
+impl App {
+    pub(crate) fn strip_window(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.strip_edit.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        let n = self.project.devices.values().filter(|d| d.parent == Some(st.id)).count();
+        crate::dialog::Dialog::new("Strip Properties").open(&mut open).default_width(420.0).show(ctx, |ui| {
+            ui.label(format!("Terminal strip with {n} terminals. Renaming or moving it renames or moves every terminal."));
+            ui.add_space(4.0);
+            egui::Grid::new("strip_props").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                let sep = &self.project.settings;
+                for (label, v) in [(format!("Name ({})", sep.sep_dev), &mut st.name), (format!("Assignment ({})", sep.sep_hla), &mut st.hla), (format!("Location ({})", sep.sep_loc), &mut st.loc)] {
+                    ui.label(label);
+                    ui.text_edit_singleline(v);
+                    ui.end_row();
+                }
+                ui.label("Strip article number");
+                ui.text_edit_singleline(&mut st.part_number).on_hover_text("The strip's own part (rail, end plates, marker carrier): one line of the bill of material. Empty: only the terminals are listed.");
+                ui.end_row();
+                ui.label("Manufacturer");
+                ui.text_edit_singleline(&mut st.supplier);
+                ui.end_row();
+                ui.label("Description");
+                ui.text_edit_singleline(&mut st.description);
+                ui.end_row();
+            });
+            answer = crate::dialog::buttons(ui, &[("OK", !st.name.trim().is_empty()), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                let Some(old) = self.project.strips.get(&st.id).cloned() else { return };
+                self.checkpoint();
+                let (name, hla, loc) = (st.name.trim().to_string(), st.hla.trim().to_string(), st.loc.trim().to_string());
+                let taken = (name.as_str(), hla.as_str(), loc.as_str()) != (old.name.as_str(), old.hla.as_str(), old.loc.as_str()) && self.project.strip_at(&name, &hla, &loc).is_some();
+                if taken {
+                    self.log(format!("W - A strip {name} is already there: its terminals were not moved"));
+                } else {
+                    self.project.rename_strip(st.id, &name, &hla, &loc);
+                }
+                if let Some(s) = self.project.strips.get_mut(&st.id) {
+                    s.part_number = st.part_number.trim().to_string();
+                    s.supplier = st.supplier.trim().to_string();
+                    s.description = st.description.trim().to_string();
+                }
+                self.project.touch();
+            }
+            Some(_) => {}
+            None if open => self.strip_edit = Some(st),
+            None => {}
+        }
+    }
+
+    pub(crate) fn make_asm_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.make_asm.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Make Assembly").open(&mut open).default_width(480.0).show(ctx, |ui| {
+            ui.label("Groups the devices under one assembly: in the Devices tree they open under it, and parts that come with it leave the bill of material.");
+            ui.add_space(4.0);
+            ui.strong("Assembly");
+            let sep = self.project.settings.sep_dev.clone();
+            for &m in &d.members {
+                let Some(dev) = self.project.devices.get(&m) else { continue };
+                let c = self.project.device_comp(dev).map(|c| format!("  {}  {}", c.part_number, c.description)).unwrap_or_default();
+                ui.radio_value(&mut d.head, Some(m), format!("{sep}{}{c}", dev.name));
+            }
+            ui.radio_value(&mut d.head, None, "A new device for the assembly:");
+            ui.add_enabled_ui(d.head.is_none(), |ui| {
+                egui::Grid::new("asm_new").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                    ui.label("Name");
+                    ui.text_edit_singleline(&mut d.name);
+                    ui.end_row();
+                    ui.label("Article number");
+                    ui.text_edit_singleline(&mut d.part_number);
+                    ui.end_row();
+                    ui.label("Manufacturer");
+                    ui.text_edit_singleline(&mut d.supplier);
+                    ui.end_row();
+                    ui.label("Description");
+                    ui.text_edit_singleline(&mut d.description);
+                    ui.end_row();
+                });
+            });
+            ui.separator();
+            ui.checkbox(&mut d.supplied, "The parts come with the assembly (leave them out of the bill of material)");
+            ui.checkbox(&mut d.follow, "Name the parts after the assembly (Q1.F11) and give them its =HLA +location");
+            let parts = d.members.iter().filter(|&&m| Some(m) != d.head).count();
+            let ok = parts > 0 && (d.head.is_some() || !d.name.trim().is_empty());
+            answer = crate::dialog::buttons(ui, &[("Make Assembly", ok), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                self.checkpoint();
+                let head = match d.head {
+                    Some(h) => AsmHead::Device(h),
+                    None => AsmHead::New { name: d.name.trim().to_string(), part_number: d.part_number.trim().to_string(), supplier: d.supplier.trim().to_string(), description: d.description.trim().to_string() },
+                };
+                let parts: Vec<Id> = d.members.iter().copied().filter(|&m| Some(m) != d.head).collect();
+                if let Some(h) = self.project.make_assembly(head, &parts, d.supplied, d.follow) {
+                    let name = self.project.devices.get(&h).map(|x| x.name.clone()).unwrap_or_default();
+                    self.log(format!("I - Assembly {name}: {} parts grouped under it (Devices tree: right-click it to save it to the library)", parts.len()));
+                    self.dev_sel = [h].into_iter().collect();
+                    self.reveal_dev = Some(h);
+                }
+            }
+            Some(_) => {}
+            None if open => self.make_asm = Some(d),
+            None => {}
+        }
     }
 }
 

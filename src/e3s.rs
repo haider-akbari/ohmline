@@ -770,7 +770,28 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
 
     let mut gate_nodes: Vec<(Id, u32, Vec<u32>)> = vec![]; // (gate, placed symbol, nodes)
     let mut parents: Vec<(Id, u32)> = vec![];
+    // terminal strips: the named devices terminals belong to become strips, with their part
+    let mut strip_of_e3: HashMap<u32, Id> = HashMap::new();
+    for r in recs.iter().filter(|r| r.gates.is_empty() && recs.iter().any(|t| t.term && db.u(t.e3, 60) == r.e3)) {
+        let id = p.alloc();
+        let part = r.part;
+        let article = { let a = attr(part, "ArticleNumber"); if a.is_empty() && db.is(part, T_PART) { db.s(part, 12) } else { a } };
+        p.strips.insert(id, Strip {
+            id,
+            name: r.name.clone(),
+            hla: r.hla.clone(),
+            loc: r.loc.clone(),
+            part_number: article,
+            supplier: attr(part, "Supplier"),
+            description: attr(part, "Description"),
+            attributes: BTreeMap::new(),
+        });
+        strip_of_e3.insert(r.e3, id);
+    }
     for r in &recs {
+        if strip_of_e3.contains_key(&r.e3) {
+            continue;
+        }
         let mut pins: Vec<u32> = vec![];
         for &(_, ds) in &r.gates {
             for &pn in pins_of.get(&ds).into_iter().flatten() {
@@ -823,6 +844,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     text_pins.insert(slot as u32, pin);
                 }
             }
+            let mut map = map;
+            map.sort();
             gdefs.push(GateDef { no: gi as u32 + 1, symbol: sname, map, slaves, text_pins });
         }
         let part = r.part;
@@ -844,18 +867,25 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             part_number: article.clone(),
             supplier: attr(part, "Supplier"),
             description: attr(part, "Description"),
-            class_path: vec!["E3 import".into()],
+            // E³'s class ("HVX Circuit Breaker, accessories") as the library folder
+            class_path: std::iter::once("E3 import".to_string()).chain(Some(attr(part, "Class")).filter(|c| !c.is_empty())).collect(),
             letter_code: letter,
             price: 0.0,
             attributes: cattrs,
-            pins: pins.iter().enumerate().map(|(i, &q)| PinDef { no: i as u32 + 1, name: db.s(q, 12) }).collect(),
+            // a terminal's number is the device's (pin_names): the part's pins stay generic,
+            // so the terminals of one part share one component
+            pins: pins.iter().enumerate().map(|(i, &q)| PinDef { no: i as u32 + 1, name: if r.term { (i + 1).to_string() } else { db.s(q, 12) } }).collect(),
             gates: gdefs,
             image_path: String::new(),
             picture: None,
+            parts: vec![],
         };
         // one component per part, as E³ keeps it: devices of the same part share it (a part
         // drawn with other symbols gets a variant)
-        let base = format!("E3:{}", if article.is_empty() { format!("{}{}", if r.term { "terminal " } else { "" }, r.name) } else { article.clone() });
+        // named as E³'s component database names it (its part record), else by the article
+        let part_name = if db.is(part, T_PART) { db.s(part, 12) } else { String::new() };
+        let label = if !part_name.is_empty() { part_name } else { article.clone() };
+        let base = format!("E3:{}", if label.is_empty() { format!("{}{}", if r.term { "terminal " } else { "" }, r.name) } else { label });
         let mut comp_name = base.clone();
         let mut n = 1;
         loop {
@@ -909,7 +939,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 channels: BTreeMap::new(),
                 sig_auto: false,
                 sig_link: None,
-                parent: None,
+                // a terminal under its strip
+                parent: if r.term { strip_of_e3.get(&db.u(r.e3, 60)).copied() } else { None },
                 no_bom: has_attr(r.e3, "NotBOMRelevant"),
             },
         );
@@ -974,11 +1005,19 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
     }
     // assemblies: a device under the device it is part of
+    let mut heads: Vec<Id> = vec![];
     for (id, e3) in parents {
         let parent = dev_of_e3.get(&e3).copied();
         if let Some(d) = p.devices.get_mut(&id) {
             d.parent = parent;
         }
+        heads.extend(parent);
+    }
+    // E³ assembly parts: the assembly's component lists them, so the library keeps the assembly
+    heads.sort();
+    heads.dedup();
+    for h in heads {
+        p.store_assembly(h);
     }
 
     // signal references (DESTINATION / SOURCE arrows): one device per placement, named by
@@ -1008,6 +1047,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 gates: vec![GateDef { no: 1, symbol: sname.clone(), map: (1..=n).map(|i| (i, i)).collect(), slaves: vec![], text_pins: BTreeMap::new() }],
                 image_path: String::new(),
                 picture: None,
+                parts: vec![],
             });
         }
         let id = p.alloc();
