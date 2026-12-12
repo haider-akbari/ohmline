@@ -2510,6 +2510,36 @@ impl Project {
     }
 
     /// Resolve a named plot frame from embedded `project.library.frames` or built-ins.
+    /// The project attributes (`{attr:Name}`) the plot frames in use show, the project's
+    /// frame first, then the frames sheets choose for themselves; each name once.
+    pub fn frame_attribute_names(&self) -> Vec<String> {
+        let mut out = frame_attr_names(&self.frame);
+        let mut seen: Vec<&str> = vec![self.frame.name.as_str()];
+        for s in &self.sheets {
+            if let Some(n) = s.frame_name.as_deref() {
+                if seen.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+                    continue;
+                }
+                seen.push(n);
+                if let Some(f) = self.named_frame(n) {
+                    for a in frame_attr_names(&f) {
+                        if !out.contains(&a) {
+                            out.push(a);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Give the project every attribute `f` shows that it lacks yet (empty), so it can be filled in.
+    pub fn add_frame_attributes(&mut self, f: &FrameDef) {
+        for a in frame_attr_names(f) {
+            self.attributes.entry(a).or_default();
+        }
+    }
+
     pub fn named_frame(&self, name: &str) -> Option<FrameDef> {
         if let Some(f) = self.library.frame(name) {
             return Some(f.clone());
@@ -4157,6 +4187,23 @@ impl ComponentDef {
     pub fn is_symbolic(&self) -> bool {
         self.name.starts_with(SYMBOLIC_PREFIX)
     }
+}
+
+/// The attribute names a frame shows (`{attr:Name}` in its cells, texts and cover sheet), in order, each once.
+pub fn frame_attr_names(f: &FrameDef) -> Vec<String> {
+    let json = serde_json::to_string(f).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    let mut rest = json.as_str();
+    while let Some(i) = rest.find("{attr:") {
+        rest = &rest[i + 6..];
+        let Some(j) = rest.find('}') else { break };
+        let name = rest[..j].to_string();
+        if !name.is_empty() && !name.contains('"') && !out.contains(&name) {
+            out.push(name);
+        }
+        rest = &rest[j..];
+    }
+    out
 }
 
 /// Project attributes the Utility frame and cover sheet use (U14).
