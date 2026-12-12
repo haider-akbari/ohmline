@@ -600,6 +600,10 @@ pub struct Settings {
     pub terminal_plan_start: u32,
     #[serde(default = "default_true")]
     pub terminal_plan_jumpers: bool,
+    /// Lists whose report sheets are numbered with the sheets, continuing the page serial
+    /// (set by Sheet Renumber), instead of BOM.1, TP.1, …
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub serial_reports: Vec<ReportKind>,
     /// G17: how the Sheets and Devices trees are laid out (Tree Control Properties).
     #[serde(default)]
     pub tree_layout: TreeLayout,
@@ -698,6 +702,7 @@ impl Default for Settings {
             terminal_plan_strips: vec![],
             terminal_plan_prefix: default_tp_prefix(),
             terminal_plan_start: 1,
+            serial_reports: vec![],
             terminal_plan_jumpers: true,
             tree_layout: TreeLayout::Structure,
             bom_layout: BomLayout::PerLocation,
@@ -2222,6 +2227,8 @@ impl Project {
 
     /// New names for renumbering `ids` from `start` in project order (Sheet Renumber, guide
     /// p. 3406): (sheet, current name, new name). An error names a new name another sheet uses.
+    /// Report sheets (contents, BOM, terminal plan …) after the first renumbered sheet continue
+    /// the page serial: each takes the number after the sheet before it.
     pub fn renumber_plan(&self, ids: &[Id], start: u32) -> Result<Vec<(Id, String, String)>, String> {
         let mut out = vec![];
         let mut n = start;
@@ -2229,12 +2236,52 @@ impl Project {
             out.push((s.id, s.name.clone(), n.to_string()));
             n += 1;
         }
+        // the report sheets that follow continue the serial
+        if let Some(first) = self.sheets.iter().position(|s| ids.contains(&s.id)) {
+            let renamed: std::collections::HashMap<Id, String> = out.iter().map(|(id, _, new)| (*id, new.clone())).collect();
+            let mut names: Vec<(Id, String)> = self.sheets.iter().map(|s| (s.id, renamed.get(&s.id).cloned().unwrap_or_else(|| s.name.clone()))).collect();
+            let mut last: Option<u32> = None;
+            for (i, s) in self.sheets.iter().enumerate() {
+                if i > first && s.report.is_some() && !ids.contains(&s.id) {
+                    let next = last.map(|l| l + 1).unwrap_or(1);
+                    out.push((s.id, s.name.clone(), next.to_string()));
+                    names[i].1 = next.to_string();
+                }
+                if let Ok(v) = names[i].1.parse::<u32>() {
+                    last = Some(v);
+                }
+            }
+        }
+        let changing: Vec<Id> = out.iter().map(|x| x.0).collect();
         for (_, _, new) in &out {
-            if let Some(o) = self.sheets.iter().find(|s| !ids.contains(&s.id) && &s.name == new) {
+            if let Some(o) = self.sheets.iter().find(|s| !changing.contains(&s.id) && &s.name == new) {
                 return Err(format!("sheet name {} is already used by another sheet ({})", new, o.title));
+            }
+            if out.iter().filter(|x| &x.2 == new).count() > 1 {
+                return Err(format!("sheet name {new} would be given twice"));
             }
         }
         Ok(out)
+    }
+
+    /// Serial names for the report sheets of `kind` (Settings::serial_reports): each takes the
+    /// number after the numbered sheet before it.
+    pub fn serial_report_names(&self, kind: ReportKind) -> Vec<String> {
+        let mut last: Option<u32> = None;
+        let mut out = vec![];
+        for s in &self.sheets {
+            let name = if s.report == Some(kind) {
+                let n = last.map(|l| l + 1).unwrap_or(1).to_string();
+                out.push(n.clone());
+                n
+            } else {
+                s.name.clone()
+            };
+            if let Ok(v) = name.parse::<u32>() {
+                last = Some(v);
+            }
+        }
+        out
     }
 
     pub fn renumber_sheets(&mut self, ids: &[Id], start: u32) -> Result<usize, String> {
@@ -2242,6 +2289,14 @@ impl Project {
         for (id, _, new) in &plan {
             if let Some(s) = self.sheets.iter_mut().find(|s| s.id == *id) {
                 s.name = new.clone();
+            }
+        }
+        // from now on regenerated pages of these lists keep continuing the serial
+        for (id, _, _) in &plan {
+            if let Some(k) = self.sheet(*id).and_then(|s| s.report) {
+                if !self.settings.serial_reports.contains(&k) {
+                    self.settings.serial_reports.push(k);
+                }
             }
         }
         self.touch();

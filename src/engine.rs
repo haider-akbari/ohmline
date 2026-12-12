@@ -1642,6 +1642,31 @@ mod tests {
     }
 
     #[test]
+    fn renumbering_continues_the_serial_on_report_sheets() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let id = |p: &Project, n: &str| p.sheets.iter().find(|s| s.name == n).unwrap().id;
+        let (s1, s2) = (id(&p, "1"), id(&p, "2"));
+        p.renumber_sheets(&[s1, s2], 1).unwrap();
+        let names: Vec<String> = p.sheets.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["0", "TOC.1", "1", "2", "3", "4", "5"], "BOM and terminal plan continue after 2");
+        assert!(p.settings.serial_reports.contains(&ReportKind::Bom) && !p.settings.serial_reports.contains(&ReportKind::Contents));
+        // regenerating keeps the serial, and the lists are up to date
+        crate::reports::regenerate_reports(&mut p, &[]);
+        let names: Vec<String> = p.sheets.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["0", "TOC.1", "1", "2", "3", "4", "5"]);
+        let d = compute(&p);
+        assert!(crate::reports::stale_reports(&p, &d).is_empty(), "{:?}", crate::reports::stale_reports(&p, &d));
+        // renumbering everything from 1 numbers the contents too
+        let all: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+        p.renumber_sheets(&all, 1).unwrap();
+        let names: Vec<String> = p.sheets.iter().map(|s| s.name.clone()).collect();
+        assert_eq!(names, ["1", "2", "3", "4", "5", "6", "7"]);
+        crate::reports::regenerate_reports(&mut p, &[]);
+        assert_eq!(p.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), names);
+    }
+
+    #[test]
     fn g56_move_whole_sheet_selection_preserves_connectivity_and_reroutes() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);

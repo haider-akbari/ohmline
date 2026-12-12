@@ -435,6 +435,22 @@ pub fn pages_needed(p: &Project, d: &Derived, kind: ReportKind) -> usize {
 /// at the end of the project (or where the list already is). Returns the first sheet's id.
 pub use crate::listpages::page_titles;
 
+/// Names for `n` pages of `kind`: BOM.1, TP.1 … or, once renumbered with the sheets
+/// (`serial_reports`), the page serial.
+pub fn report_names(p: &Project, kind: ReportKind, n: usize) -> Vec<String> {
+    if !p.settings.serial_reports.contains(&kind) {
+        return (0..n as u32).map(|pg| report_sheet_name(p, kind, pg)).collect();
+    }
+    let mut v = p.serial_report_names(kind);
+    let mut next = v.last().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0) + 1;
+    while v.len() < n {
+        v.push(next.to_string());
+        next += 1;
+    }
+    v.truncate(n);
+    v
+}
+
 pub fn report_sheet_name(p: &Project, kind: ReportKind, page: u32) -> String {
     if kind == ReportKind::Terminals {
         let pref = p.settings.terminal_plan_prefix.trim();
@@ -494,9 +510,10 @@ fn lay_out_report_pages(p: &mut Project, kind: ReportKind, titles: &[String]) {
         p.sheets.insert(at.min(p.sheets.len()), s);
         at += 1;
     }
-    // number pages and names: BOM.1, BOM.2, ... (or custom prefix/start for Terminals, G43)
+    // number pages and names: BOM.1, BOM.2, ... (or custom prefix/start for Terminals, G43),
+    // or continuing the page serial after Sheet Renumber
     let mut page = 0u32;
-    let names: Vec<String> = (0..need as u32).map(|pg| report_sheet_name(p, kind, pg)).collect();
+    let names = report_names(p, kind, need);
     for s in p.sheets.iter_mut().filter(|s| s.report == Some(kind)) {
         s.report_page = page;
         s.title = titles.get(page as usize).cloned().unwrap_or_else(|| kind.title().to_string());
@@ -517,7 +534,9 @@ pub fn stale_reports(p: &Project, d: &Derived) -> Vec<ReportKind> {
             continue;
         }
         let live = crate::listpages::ReportData::new(p, d, kind);
-        let want: Vec<(String, String)> = live.page_titles(p, kind).into_iter().enumerate().map(|(i, t)| (t, report_sheet_name(p, kind, i as u32))).collect();
+        let titles = live.page_titles(p, kind);
+        let names = report_names(p, kind, titles.len());
+        let want: Vec<(String, String)> = titles.into_iter().zip(names).collect();
         if want != have || p.report_data.get(&kind) != Some(&live) {
             out.push(kind);
         }
