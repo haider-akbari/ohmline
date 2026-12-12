@@ -68,9 +68,28 @@ pub trait Pen {
     }
 }
 
-/// Line weights of frames, symbols and wires: 25 % over the original 0.25 mm pen.
-pub const WEIGHT: f32 = 1.25;
-const LW: f32 = 0.25 * WEIGHT;
+thread_local! {
+    /// Line weight of the project being drawn (`Settings::line_weight`), set by `draw_sheet`.
+    static LINE_WEIGHT: std::cell::Cell<f32> = const { std::cell::Cell::new(1.25) };
+}
+
+/// Line weights of frames, symbols and wires relative to a 0.25 mm pen: the project's line
+/// weight (1.25 by default, 25 % over the pen).
+#[allow(non_snake_case)]
+pub fn WEIGHT() -> f32 {
+    LINE_WEIGHT.with(|w| w.get())
+}
+
+/// Use the project's line weight for what is drawn next.
+pub fn set_line_weight(p: &Project) {
+    let w = if p.settings.line_weight > 0.0 { p.settings.line_weight } else { 1.25 };
+    LINE_WEIGHT.with(|c| c.set(w));
+}
+
+#[allow(non_snake_case)]
+fn LW() -> f32 {
+    0.25 * WEIGHT()
+}
 
 pub fn draw_border(p: &Project, sheet: &Sheet, pen: &mut dyn Pen) {
     let f = p.sheet_frame(sheet.id);
@@ -89,12 +108,12 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     let own = f.border.is_none();
     if own {
     // the frame runs on the grid; column numbers and row letters sit in the margin outside
-    pen.rect(lo, hi, 0.35 * WEIGHT, FRAME_INK, None);
+    pen.rect(lo, hi, 0.35 * WEIGHT(), FRAME_INK, None);
     for i in 0..nc {
         let (x0, x1) = (cb[i], cb[i + 1]);
         if i > 0 {
-            pen.line([x0, 0.0], [x0, lo[1]], 0.18 * WEIGHT, FRAME_INK);
-            pen.line([x0, hi[1]], [x0, size[1]], 0.18 * WEIGHT, FRAME_INK);
+            pen.line([x0, 0.0], [x0, lo[1]], 0.18 * WEIGHT(), FRAME_INK);
+            pen.line([x0, hi[1]], [x0, size[1]], 0.18 * WEIGHT(), FRAME_INK);
         }
         let cx = (x0 + x1) / 2.0;
         pen.text([cx, lo[1] / 2.0], 2.0, &(i + 1).to_string(), Align::Center, false, FRAME_INK, false);
@@ -103,8 +122,8 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     for i in 0..nr {
         let (y0, y1) = (rb[i], rb[i + 1]);
         if i > 0 {
-            pen.line([0.0, y0], [lo[0], y0], 0.18 * WEIGHT, FRAME_INK);
-            pen.line([hi[0], y0], [size[0], y0], 0.18 * WEIGHT, FRAME_INK);
+            pen.line([0.0, y0], [lo[0], y0], 0.18 * WEIGHT(), FRAME_INK);
+            pen.line([hi[0], y0], [size[0], y0], 0.18 * WEIGHT(), FRAME_INK);
         }
         let cy = (y0 + y1) / 2.0;
         let n = f.row_label(i);
@@ -119,8 +138,8 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     if own && strip && sx > lo[0] + 0.5 {
         let ty = if sheet.doc_type == DocType::Cover { hi[1] } else { f.title_y() };
         let note_bottom = ty - 12.5;
-        pen.line([sx, lo[1]], [sx, ty], 0.3 * WEIGHT, FRAME_INK);
-        pen.line([lo[0], note_bottom], [sx, note_bottom], 0.18 * WEIGHT, FRAME_INK);
+        pen.line([sx, lo[1]], [sx, ty], 0.3 * WEIGHT(), FRAME_INK);
+        pen.line([lo[0], note_bottom], [sx, note_bottom], 0.18 * WEIGHT(), FRAME_INK);
         let note = if expand_placeholders {
             expand_frame_text(p, sheet, &p.attributes.get("Disclaimer").cloned().unwrap_or_default())
         } else {
@@ -142,7 +161,7 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
         draw_cells_mode(p, sheet, &f.cover_cells, [0.0, 0.0], 1.0, expand_placeholders, pen);
     } else if f.title_h > 0.0 {
         let y0 = f.title_y();
-        pen.line([lo[0], y0], [hi[0], y0], 0.35 * WEIGHT, FRAME_INK);
+        pen.line([lo[0], y0], [hi[0], y0], 0.35 * WEIGHT(), FRAME_INK);
         let (o, k) = f.title_origin();
         draw_cells_mode(p, sheet, &f.cells, o, k, expand_placeholders, pen);
     }
@@ -272,12 +291,12 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
     match g {
         FrameGraphic::Line { a, b, width, style, color, .. } => {
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT()).clamp(0.08, 5.0);
             draw_styled_seg(pen, map(*a), map(*b), lw, *style, col);
         }
         FrameGraphic::Rect { a, b, width, style, color, fill, .. } => {
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT()).clamp(0.08, 5.0);
             let (ma, mb) = (map(*a), map(*b));
             let lo = [ma[0].min(mb[0]), ma[1].min(mb[1])];
             let hi = [ma[0].max(mb[0]), ma[1].max(mb[1])];
@@ -295,7 +314,7 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
         }
         FrameGraphic::Circle { c, r, width, style, color, fill, .. } => {
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT()).clamp(0.08, 5.0);
             let mc = map(*c);
             let mr = (*r * su).max(0.1);
             if *style == LineStyle::Solid && (sx - sy).abs() < 1e-3 {
@@ -321,7 +340,7 @@ fn draw_frame_graphic(g: &FrameGraphic, ox: f32, oy: f32, sx: f32, sy: f32, pen:
                 return;
             }
             let col = color.unwrap_or(FRAME_INK);
-            let lw = (width * su * WEIGHT).clamp(0.08, 5.0);
+            let lw = (width * su * WEIGHT()).clamp(0.08, 5.0);
             let mpts: Vec<[f32; 2]> = pts.iter().copied().map(map).collect();
             if *style == LineStyle::Solid {
                 pen.poly(&mpts, *closed, lw, col, *fill);
@@ -457,7 +476,7 @@ fn draw_cells_mode(
         if c.fill.is_some() && c.fill == cells.first().and_then(|f| f.fill) && c.ink.is_some() && !std::ptr::eq(c, &cells[0]) {
             pen.rect(a, b, 0.0, c.fill.unwrap(), c.fill);
         } else {
-            pen.rect(a, b, 0.18 * WEIGHT, FRAME_INK, c.fill);
+            pen.rect(a, b, 0.18 * WEIGHT(), FRAME_INK, c.fill);
         }
         let ink = c.ink.unwrap_or(INK);
         let mut top = a[1];
@@ -547,18 +566,22 @@ fn draw_fields(p: &Project, sheet_id: Id, pen: &mut dyn Pen) {
                 LineStyle::Solid => pen.line(w[0], w[1], lw, ink),
             }
         }
+        // like E³, the tag leaves out what the sheet itself already says
+        let (sh_hla, sh_loc) = p.sheet(sheet_id).map(|s| (s.hla.as_str(), s.loc.as_str())).unwrap_or_default();
         let mut tag = String::new();
-        if !f.hla.is_empty() {
+        if !f.hla.is_empty() && f.hla != sh_hla {
             tag += &format!("{}{}", p.settings.sep_hla, f.hla);
         }
-        if !f.loc.is_empty() {
+        if !f.loc.is_empty() && f.loc != sh_loc {
             tag += &format!("{}{}", p.settings.sep_loc, f.loc);
         }
         if !f.text.is_empty() {
             tag += &format!("  {}", p.tr(&f.text));
         }
         if !tag.is_empty() {
-            pen.text([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, ink, false);
+            // a field with its own outline colour has a black tag, as E³ draws it
+            let tc = if f.color.is_some() { INK } else { ink };
+            pen.text_bold([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, tc);
         }
     }
 }
@@ -1043,6 +1066,7 @@ pub fn wire_labels(p: &Project, d: &Derived, sheet_id: Id) -> Vec<PlacedWireLabe
 }
 
 pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
+    set_line_weight(p);
     let Some(sheet) = p.sheet(sheet_id) else { return };
     draw_border(p, sheet, pen);
     if let (DocType::Report, Some(kind)) = (sheet.doc_type, sheet.report) {
@@ -1075,7 +1099,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     for w in p.wires.values().filter(|w| w.sheet == sheet_id) {
         let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let (pa, pb) = ([a.x, a.y], [b.x, b.y]);
-        pen.line(pa, pb, LW, WIRE);
+        pen.line(pa, pb, LW(), WIRE);
         let len = ((pb[0] - pa[0]).powi(2) + (pb[1] - pa[1]).powi(2)).sqrt();
         // G5 / G23: mid-wire wire-type marker when "connect and use default wire" is enabled
         if p.settings.use_default_wire && (!w.color.is_empty() || !w.section.is_empty()) && len >= 2.5 * p.settings.grid_mm {
@@ -1157,38 +1181,49 @@ pub fn draw_symbol_graphics(sym: &SymbolDef, rot: u8, at: [f32; 2], pen: &mut dy
     let x = |p: [f32; 2]| xform(p, rot, at);
     for gr in &sym.graphics {
         match gr {
-            Graphic::Line { a, b } => pen.line(x(*a), x(*b), LW, col),
-            Graphic::Dashed { a, b } => pen.dashed(x(*a), x(*b), 0.18 * WEIGHT, col),
+            Graphic::Line { a, b } => pen.line(x(*a), x(*b), LW(), col),
+            Graphic::Dashed { a, b } => pen.dashed(x(*a), x(*b), 0.18 * WEIGHT(), col),
             Graphic::Rect { a, b, fill } => {
                 let (pa, pb) = (x(*a), x(*b));
                 let lo = [pa[0].min(pb[0]), pa[1].min(pb[1])];
                 let hi = [pa[0].max(pb[0]), pa[1].max(pb[1])];
-                pen.rect(lo, hi, LW, col, if *fill { Some(col) } else { None })
+                pen.rect(lo, hi, LW(), col, if *fill { Some(col) } else { None })
             }
-            Graphic::Circle { c, r, fill } => pen.circle(x(*c), *r, LW, col, if *fill { Some(col) } else { None }),
+            Graphic::Circle { c, r, fill } => pen.circle(x(*c), *r, LW(), col, if *fill { Some(col) } else { None }),
             Graphic::Poly { pts, closed, fill } => {
                 let v: Vec<[f32; 2]> = pts.iter().map(|p| x(*p)).collect();
-                pen.poly(&v, *closed, LW, col, if *fill { Some(col) } else { None })
+                pen.poly(&v, *closed, LW(), col, if *fill { Some(col) } else { None })
             }
-            Graphic::Label { p, h, text, align, vertical } => pen.text(x(*p), *h, text, *align, *vertical, col, false),
+            Graphic::Label { p, h, text, align, vertical } => {
+                // fixed labels turn with the symbol and stay readable: the reading direction
+                // turned by `rot` decides horizontal or upward, and which side the anchor is
+                let d = xform(if *vertical { [0.0, -1.0] } else { [1.0, 0.0] }, rot, [0.0, 0.0]);
+                let (v, back) = if d[0].abs() > 0.5 { (false, d[0] < 0.0) } else { (true, d[1] > 0.0) };
+                let a = match (align, back) {
+                    (Align::Left, true) => Align::Right,
+                    (Align::Right, true) => Align::Left,
+                    (a, _) => *a,
+                };
+                pen.text(x(*p), *h, text, a, v, col, false)
+            }
             Graphic::Path { pts, closed, line, color, fill } => {
                 // own colours only in the normal drawing; a highlight colours everything
                 let own = col == INK;
                 let ink = if own { color.unwrap_or(col) } else { col };
                 let v: Vec<[f32; 2]> = pts.iter().map(|p| x(*p)).collect();
                 if let Some(f) = fill {
-                    pen.poly(&v, true, LW, ink, Some(if own { *f } else { col }));
+                    pen.poly(&v, true, LW(), ink, Some(if own { *f } else { col }));
                     if *line == LineStyle::Solid {
                         continue;
                     }
                 }
                 if *line == LineStyle::Solid {
-                    pen.poly(&v, *closed, LW, ink, None);
+                    pen.poly(&v, *closed, LW(), ink, None);
                 } else {
                     let n = v.len();
                     let segs = if *closed && n > 2 { n } else { n.saturating_sub(1) };
                     for i in 0..segs {
-                        draw_styled_seg(pen, v[i], v[(i + 1) % n], 0.18 * WEIGHT, *line, ink);
+                        draw_styled_seg(pen, v[i], v[(i + 1) % n], 0.18 * WEIGHT(), *line, ink);
                     }
                 }
             }
@@ -1205,6 +1240,8 @@ pub struct GateText {
     pub h: f32,
     pub text: String,
     pub align: Align,
+    /// written upwards
+    pub vertical: bool,
 }
 
 impl GateText {
@@ -1234,13 +1271,32 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
     let slaves = engine::slave_refs(p, g);
     let mut slave_i = 0;
     let mut out = vec![];
+    // a symbol with texts of its own for the location or the =HLA leaves them out of the tag
+    let own_loc = sym.texts.iter().any(|t| t.ttype == TextType::Location);
+    let own_hla = sym.texts.iter().any(|t| t.ttype == TextType::Hla);
+    let (d_hla, d_loc, d_name) = p.designation_parts_drawn(dev, g.sheet, at);
     for (i, t) in sym.texts.iter().enumerate() {
         let mut pos = xform([t.x, t.y], g.rot, at);
         if let Some(m) = g.text_moves.get(&(i as u32)) {
             pos = [pos[0] + m[0], pos[1] + m[1]];
         }
         let s: String = match t.ttype {
+            // a value this placement keeps for itself
+            _ if g.texts.contains_key(&(i as u32)) && t.ttype != TextType::RefToSlave => p.tr(&g.texts[&(i as u32)]),
+            TextType::DeviceTag if own_loc || own_hla => {
+                let mut s = String::new();
+                if !own_hla {
+                    s += &d_hla;
+                }
+                if !own_loc {
+                    s += &d_loc;
+                }
+                s + &d_name
+            }
             TextType::DeviceTag => p.designation_drawn(dev, g.sheet, at),
+            TextType::Location => d_loc.clone(),
+            TextType::Hla => d_hla.clone(),
+            TextType::SlavePin => gd.text_pins.get(&(i as u32)).map(|&pin| p.pin_name(dev, pin)).unwrap_or_default(),
             TextType::ComponentCode => comp.part_number.clone(),
             TextType::Function => p.tr(&dev.function),
             TextType::Fixed => p.tr(&t.text),
@@ -1276,7 +1332,7 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
         } else {
             t.align
         };
-        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align });
+        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align, vertical: t.vertical });
     }
     // U4: ticked attributes, one line each under the designation, on the master symbol (or
     // the first one placed when the device has no master); they move like other texts
@@ -1316,7 +1372,7 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             if let Some(m) = g.text_moves.get(&slot) {
                 pos = [pos[0] + m[0], pos[1] + m[1]];
             }
-            out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align });
+            out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align, vertical: false });
         }
     }
     out
@@ -1354,7 +1410,7 @@ fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
             TextType::RefToMaster | TextType::RefToSlave | TextType::SheetRef => REF_INK,
             _ => INK,
         };
-        pen.text(t.pos, t.h, &t.text, t.align, false, col, false);
+        pen.text(t.pos, t.h, &t.text, t.align, t.vertical, col, false);
     }
 }
 
@@ -1405,8 +1461,8 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
     if g.rot == 0 && p.gate_def(g).map(|(_, gd, _)| gd.symbol == "COIL").unwrap_or(false) {
         let (cx, cy) = (g.x, g.y);
         if (at[0] - cx).abs() < 0.01 {
-            pen.line([cx - 4.0, cy + 6.0], [lx, cy + 6.0], 0.18 * WEIGHT, INK);
-            pen.line([lx, cy + 6.0], [lx, cy + 10.5], 0.18 * WEIGHT, INK);
+            pen.line([cx - 4.0, cy + 6.0], [lx, cy + 6.0], 0.18 * WEIGHT(), INK);
+            pen.line([lx, cy + 6.0], [lx, cy + 10.5], 0.18 * WEIGHT(), INK);
         }
     }
     let mut rows: Vec<(&engine::MirrorLine, usize)> = vec![];
@@ -1424,7 +1480,7 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
         let nc = sym.contains("NC") && !sym.contains("_CO");
         let co = sym.contains("_CO") || l.pin_names.len() == 3;
         let main = l.symbol.contains("3P") || l.symbol.contains("BREAKER");
-        let w = if main { 0.3 * WEIGHT } else { 0.18 * WEIGHT };
+        let w = if main { 0.3 * WEIGHT() } else { 0.18 * WEIGHT() };
         // fixed contact lines with the pin numbers under them
         pen.line([xl, y], [xa, y], w, INK);
         pen.line([xb, y], [xr, y], w, INK);
@@ -1458,7 +1514,7 @@ fn draw_mirror(p: &Project, g: &GateInst, at: [f32; 2], h: f32, pen: &mut dyn Pe
         y += row;
     }
     // the mechanical link through all contacts
-    pen.line([lx, top], [lx, y - row + 1.2], 0.18 * WEIGHT, INK);
+    pen.line([lx, top], [lx, y - row + 1.2], 0.18 * WEIGHT(), INK);
 }
 
 // ───────────────────────────── PDF ─────────────────────────────

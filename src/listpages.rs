@@ -36,7 +36,7 @@ pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     }
     let mut groups: BTreeMap<(String, String, String, u32), Vec<&Device>> = BTreeMap::new();
     for d in p.devices.values() {
-        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
+        if !d.no_bom && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
             groups.entry((d.loc.clone(), d.hla.clone(), d.component.clone(), d.comp_version)).or_default().push(d);
         }
     }
@@ -78,7 +78,7 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
 fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     let mut groups: BTreeMap<((String, u64, String), (String, u64, String)), (String, String, BTreeMap<(String, u32), Vec<&Device>>)> = BTreeMap::new();
     for d in p.devices.values() {
-        if p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
+        if !d.no_bom && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
             groups
                 .entry((natural_key(&d.hla), natural_key(&d.loc)))
                 .or_insert_with(|| (d.hla.clone(), d.loc.clone(), BTreeMap::new()))

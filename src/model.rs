@@ -30,6 +30,12 @@ pub enum TextType {
     RefToSlave,    // 18
     ContactMirror, // contact arrangement under a master
     SheetRef,      // 1037
+    /// The device's location (+…) as a text of its own, when the symbol has one (15)
+    Location,
+    /// The device's higher-level assignment (=…) as a text of its own (14)
+    Hla,
+    /// On a master: the name of a slave's pin, as `GateDef::text_pins` assigns it (1070)
+    SlavePin,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +115,9 @@ pub struct TextSlot {
     pub node: Option<u32>,
     #[serde(default)]
     pub text: String,
+    /// written upwards (turned 90° anticlockwise)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vertical: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +212,10 @@ pub struct GateDef {
     /// Ordered slave gates; non-empty ⇒ this gate is a master.
     #[serde(default)]
     pub slaves: Vec<u32>,
+    /// On a master: the symbol's slave-pin texts (index among the symbol's texts) → the
+    /// component pin whose name they show.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_pins: BTreeMap<u32, u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -681,6 +694,14 @@ pub struct Settings {
     /// with them.
     #[serde(default = "default_true")]
     pub reports_per_hla: bool,
+    /// Line weight of symbols and connection lines: 1.25 draws them 0.3 mm wide, 0.4 draws
+    /// them 0.1 mm wide as E³ prints them.
+    #[serde(default = "default_line_weight")]
+    pub line_weight: f32,
+}
+
+fn default_line_weight() -> f32 {
+    1.25
 }
 
 /// Tree layout (G17): by structure folders (=/+) like the reference project, or flat like the
@@ -783,6 +804,7 @@ impl Default for Settings {
             tree_layout: TreeLayout::Structure,
             bom_layout: BomLayout::PerLocation,
             reports_per_hla: true,
+            line_weight: default_line_weight(),
         }
     }
 }
@@ -1674,6 +1696,13 @@ pub struct Device {
     /// FROM reference: the TO reference it continues ("Connect to").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sig_link: Option<Id>,
+    /// The device this one belongs to: the strip of a terminal, or the assembly of a part
+    /// (a breaker's coils and switches under the breaker).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Id>,
+    /// Left out of the bill of material (a part already supplied with its assembly).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_bom: bool,
 }
 
 /// A device pin (G41 core ends).
@@ -1849,6 +1878,10 @@ pub struct GateInst {
     /// keep the shift when the symbol moves.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub text_moves: BTreeMap<u32, [f32; 2]>,
+    /// Texts of this placement with a value of their own (text slot index → text): a function
+    /// text that differs per symbol, or an empty text the drawing leaves out here.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<u32, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2431,6 +2464,22 @@ impl Project {
     /// against sheet/field", P4; G44). The full designation stays in lists and the project.
     /// The designation as drawn on a sheet: `designation_at` without the parts the user
     /// unticked in Device Properties (U3).
+    /// The designation as drawn, in its three parts `(=hla, +loc, -name)`, each with its
+    /// sign and empty where the drawing leaves it out (shortened by the area it sits in, or
+    /// hidden by the device).
+    pub fn designation_parts_drawn(&self, dev: &Device, sheet: Option<Id>, at: [f32; 2]) -> (String, String, String) {
+        let s = &self.settings;
+        let (ah, al) = match sheet {
+            Some(sh) if s.shorten_designation => self.area_at(sh, at),
+            _ => (String::new(), String::new()),
+        };
+        let is_sig = self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+        let hla = if dev.hla.is_empty() || dev.hide_hla || (s.shorten_designation && sheet.is_some() && dev.hla == ah) { String::new() } else { format!("{}{}", s.sep_hla, dev.hla) };
+        let loc = if dev.loc.is_empty() || dev.hide_loc || (s.shorten_designation && sheet.is_some() && dev.loc == al) { String::new() } else { format!("{}{}", s.sep_loc, dev.loc) };
+        let name = if dev.hide_name { String::new() } else if is_sig { dev.name.clone() } else { format!("{}{}", s.sep_dev, dev.name) };
+        (hla, loc, name)
+    }
+
     pub fn designation_drawn(&self, dev: &Device, sheet: Option<Id>, at: [f32; 2]) -> String {
         let full = match sheet {
             Some(s) => self.designation_at(dev, s, at),
@@ -2917,6 +2966,8 @@ impl Project {
             channels: BTreeMap::new(),
             sig_auto: comp.kind == CompKind::SignalRef,
             sig_link: None,
+            parent: None,
+            no_bom: false,
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -2929,7 +2980,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() },
             );
         }
         self.touch();
@@ -4199,7 +4250,7 @@ pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
         price: 0.0,
         attributes: BTreeMap::new(),
         pins: nodes.iter().map(|n| PinDef { no: *n, name: n.to_string() }).collect(),
-        gates: vec![GateDef { no: 1, symbol: sym.name.clone(), map: nodes.iter().map(|n| (*n, *n)).collect(), slaves: vec![] }],
+        gates: vec![GateDef { no: 1, symbol: sym.name.clone(), map: nodes.iter().map(|n| (*n, *n)).collect(), slaves: vec![], text_pins: Default::default() }],
         image_path: String::new(),
         picture: None,
     }

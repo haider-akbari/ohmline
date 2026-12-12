@@ -592,6 +592,11 @@ pub fn compute(p: &Project) -> Derived {
 /// "/sheet.column" with "=HLA+LOC" prefix when it differs from the viewing sheet.
 pub fn gate_ref(p: &Project, g: &GateInst, from_sheet: Option<Id>) -> String {
     let Some(sid) = g.sheet else { return String::new() };
+    place_ref(p, sid, [g.x, g.y], from_sheet)
+}
+
+/// Reference to a point of a sheet, as `gate_ref` writes it.
+pub fn place_ref(p: &Project, sid: Id, at: [f32; 2], from_sheet: Option<Id>) -> String {
     let Some(sheet) = p.sheet(sid) else { return String::new() };
     let mut s = String::new();
     let view = from_sheet.and_then(|f| p.sheet(f));
@@ -601,7 +606,7 @@ pub fn gate_ref(p: &Project, g: &GateInst, from_sheet: Option<Id>) -> String {
     let unique = p.sheets.iter().filter(|x| x.name == sheet.name).count() <= 1;
     if unique {
         let sf = p.sheet_frame(sid);
-        return format!("/{}.{}{}", sheet.name, sf.row_of(g.y), sf.column_of(g.x));
+        return format!("/{}.{}{}", sheet.name, sf.row_of(at[1]), sf.column_of(at[0]));
     }
     if !sheet.hla.is_empty() && sheet.hla != vh {
         s += &p.settings.sep_hla;
@@ -612,18 +617,28 @@ pub fn gate_ref(p: &Project, g: &GateInst, from_sheet: Option<Id>) -> String {
         s += &sheet.loc;
     }
     let sf = p.sheet_frame(sid);
-    format!("{s}/{}.{}{}", sheet.name, sf.row_of(g.y), sf.column_of(g.x))
+    format!("{s}/{}.{}{}", sheet.name, sf.row_of(at[1]), sf.column_of(at[0]))
 }
 
 /// Reference to master for a slave gate (text type 16).
 pub fn master_ref(p: &Project, g: &GateInst) -> String {
     let Some((comp, _, _)) = p.gate_def(g) else { return String::new() };
     let Some(m) = comp.master_of(g.gate_no) else { return String::new() };
-    p.gates
-        .values()
-        .find(|x| x.device == g.device && x.gate_no == m)
-        .map(|mg| gate_ref(p, mg, g.sheet))
-        .unwrap_or_default()
+    let Some(mg) = p.gates.values().find(|x| x.device == g.device && x.gate_no == m) else { return String::new() };
+    // like E³: the place on the master that lists this slave (its n-th slave reference
+    // text), else the master itself
+    if let (Some(sid), Some((_, gd, sym))) = (mg.sheet, p.gate_def(mg)) {
+        if let Some(k) = gd.slaves.iter().position(|&s| s == g.gate_no) {
+            if let Some((i, t)) = sym.texts.iter().enumerate().filter(|(_, t)| t.ttype == TextType::RefToSlave).nth(k) {
+                let mut at = xform([t.x, t.y], mg.rot, [mg.x, mg.y]);
+                if let Some(d) = mg.text_moves.get(&(i as u32)) {
+                    at = [at[0] + d[0], at[1] + d[1]];
+                }
+                return place_ref(p, sid, at, g.sheet);
+            }
+        }
+    }
+    gate_ref(p, mg, g.sheet)
 }
 
 /// References to slaves, positional (n-th text ↔ n-th slave), text type 18.
@@ -635,10 +650,23 @@ pub fn slave_refs(p: &Project, g: &GateInst) -> Vec<String> {
             p.gates
                 .values()
                 .find(|x| x.device == g.device && x.gate_no == *s)
-                .map(|sg| gate_ref(p, sg, g.sheet))
+                .map(|sg| ref_text_place(p, sg, TextType::RefToMaster).and_then(|(sid, at)| Some(place_ref(p, sid, at, g.sheet))).unwrap_or_else(|| gate_ref(p, sg, g.sheet)))
                 .unwrap_or_default()
         })
         .collect()
+}
+
+/// Where a placed gate shows its first visible text of a type (moves included): E³ points a
+/// cross-reference at the other end's reference text rather than at the symbol's origin.
+fn ref_text_place(p: &Project, g: &GateInst, tt: TextType) -> Option<(Id, [f32; 2])> {
+    let sid = g.sheet?;
+    let (_, _, sym) = p.gate_def(g)?;
+    let (i, t) = sym.texts.iter().enumerate().find(|(i, t)| t.ttype == tt && g.texts.get(&(*i as u32)).map(|v| !v.is_empty()).unwrap_or(true))?;
+    let mut at = xform([t.x, t.y], g.rot, [g.x, g.y]);
+    if let Some(d) = g.text_moves.get(&(i as u32)) {
+        at = [at[0] + d[0], at[1] + d[1]];
+    }
+    Some((sid, at))
 }
 
 #[derive(Clone, Debug)]
@@ -1136,7 +1164,7 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     for g in &new_comp.gates {
         if !have.contains(&g.no) {
             let gid = p_sim.alloc();
-            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default() });
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
         }
     }
     if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
@@ -2356,7 +2384,7 @@ mod tests {
                 SymNode { no: 2, x: 0.0, y: 8.0, dir: PinDir::Down },
             ],
             graphics: vec![Graphic::Rect { a: [-4.0, -4.0], b: [4.0, 4.0], fill: false }],
-            texts: vec![TextSlot { x: 6.0, y: 0.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Left, node: None }],
+            texts: vec![TextSlot { x: 6.0, y: 0.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Left, node: None, vertical: false }],
         };
         my_lib.save_symbol(sym.clone());
         assert_eq!(sym.bbox(), ([-6.0, -8.0], [6.0, 8.0]));
@@ -2375,7 +2403,7 @@ mod tests {
             price: 42.0,
             attributes: Default::default(),
             pins: vec![PinDef { no: 1, name: "A1".into() }, PinDef { no: 2, name: "A2".into() }],
-            gates: vec![GateDef { no: 1, symbol: "VALVE_COIL".into(), map: vec![(1, 1), (2, 2)], slaves: vec![] }],
+            gates: vec![GateDef { no: 1, symbol: "VALVE_COIL".into(), map: vec![(1, 1), (2, 2)], slaves: vec![], text_pins: Default::default() }],
             image_path: "vlv.png".into(),
             picture: Some(pic.clone()),
         };

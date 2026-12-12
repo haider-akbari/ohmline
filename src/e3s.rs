@@ -34,6 +34,8 @@ const T_STR: u16 = 36;
 const T_LIST: u16 = 71;
 const T_POINTS: u16 = 109;
 const T_PNG: u16 = 143;
+const T_PART: u16 = 2;
+const T_ITEM: u16 = 3;
 const T_FILL: u16 = 124;
 
 /// The records of an `.e3s` file.
@@ -389,8 +391,11 @@ fn slot_type(t: u32) -> Option<TextType> {
         3 => Some(TextType::PinName),
         12 => Some(TextType::DeviceTag),
         13 => Some(TextType::Function),
+        14 => Some(TextType::Hla),
+        15 => Some(TextType::Location),
         16 => Some(TextType::RefToMaster),
         18 => Some(TextType::RefToSlave),
+        0x42e => Some(TextType::SlavePin),
         _ => None,
     }
 }
@@ -399,8 +404,102 @@ struct SymInfo {
     name: String,
     /// node positions relative to the symbol origin (E³ units), numbered from 1
     nodes: Vec<(f64, f64)>,
-    /// text slots: (E³ text type, occurrence) → slot index
-    slots: Vec<(u32, usize)>,
+    /// text slots, in the order of the symbol's texts: (E³ text type, occurrence, E³ slot
+    /// number)
+    slots: Vec<(u32, usize, u32)>,
+}
+
+/// A library symbol for a symbol type the drawing never places (a slave kept off the
+/// sheets): its name only.
+fn stub_symbol(p: &mut Project, raw: &str) -> String {
+    let name = format!("E3:{}", raw.replace('\u{b6}', " "));
+    if p.library.symbol(&name).is_none() {
+        p.library.symbols.push(SymbolDef { name: name.clone(), version: 1, class: "E3 import".into(), description: "Not placed in the drawing".into(), kind: SymKind::Normal, graphics: vec![], nodes: vec![], texts: vec![], bounds: None });
+    }
+    name
+}
+
+/// Where E³ draws a placed text: its stored box when it has one (E³ keeps the box the text
+/// takes on the sheet), else from its anchor. Returns the sheet point Ohmline anchors the
+/// text on (vertical centre of the first line; for upward text the middle of its column),
+/// the alignment along the line, and whether it is written upwards.
+fn text_at(db: &Db, t: u32, pg: Page) -> ([f32; 2], Align, bool) {
+    let ((x, y), a, v) = text_e3(db, t);
+    (pg.p(x, y), a, v)
+}
+
+/// `text_at` in E³ units (y up).
+fn text_e3(db: &Db, t: u32) -> ((f64, f64), Align, bool) {
+    let (x, y, h) = (db.f8(t, 16), db.f8(t, 24), db.f8(t, 32));
+    let rot = db.f4(t, 92);
+    let al = align(db.byte(t, 42));
+    let text = db.s(t, 56);
+    let mut bx = (db.f8(t, 96), db.f8(t, 104), db.f8(t, 112), db.f8(t, 120));
+    let r = ((rot.round() as i32 % 360) + 360) % 360;
+    // a turned text whose box E³ kept unturned (one line high, from the anchor up): turn
+    // the box about the anchor
+    if r != 0 && (bx.1 - y).abs() < 0.5 && (bx.3 - bx.1 - h).abs() < 0.5 && bx.2 > bx.0 {
+        let (c, sn) = ((r as f64).to_radians().cos().round(), (r as f64).to_radians().sin().round());
+        let turn = |px: f64, py: f64| (x + (px - x) * c - (py - y) * sn, y + (px - x) * sn + (py - y) * c);
+        let (a, b) = (turn(bx.0, bx.1), turn(bx.2, bx.3));
+        bx = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+    }
+    if bx.2 > bx.0 && bx.3 > bx.1 {
+        if (45..=134).contains(&r) || (225..=314).contains(&r) {
+            return (((bx.0 + bx.2) / 2.0, (bx.1 + bx.3) / 2.0), Align::Center, true);
+        }
+        let ax = match al {
+            Align::Left => bx.0,
+            Align::Center => (bx.0 + bx.2) / 2.0,
+            Align::Right => bx.2,
+        };
+        // the first line at the top of the box
+        return ((ax, bx.3 - h / 2.0), al, false);
+    }
+    place(x, y, h, db.byte(t, 42), db.byte(t, 44), rot, &text)
+}
+
+const T_XFORM: u16 = 171;
+const IDENT: [f64; 4] = [1.0, 0.0, 0.0, 1.0];
+
+/// The turn and mirror of a placement (its t171 record: angle, then a matrix with rows at
+/// 16 and 48), as `[m00, m01, m10, m11]` in E³'s y-up axes. A scaled matrix (E³'s
+/// "Graphical Symbols" slaves) counts as none.
+fn placement_m(db: &Db, y: u32) -> [f64; 4] {
+    let t = db.u(y, 108);
+    if !db.is(t, T_XFORM) {
+        return IDENT;
+    }
+    let m = [db.f8(t, 16), db.f8(t, 24), db.f8(t, 48), db.f8(t, 56)];
+    let det = m[0] * m[3] - m[1] * m[2];
+    if (det.abs() - 1.0).abs() > 0.01 {
+        return IDENT;
+    }
+    m.map(|v| v.round())
+}
+
+/// A symbol-local E³ offset turned onto the sheet by `m`.
+fn m_apply(m: [f64; 4], (x, y): (f64, f64)) -> (f64, f64) {
+    (m[0] * x + m[1] * y, m[2] * x + m[3] * y)
+}
+
+/// A sheet offset from the placement point back into the symbol's own axes.
+fn m_local(m: [f64; 4], (x, y): (f64, f64)) -> (f64, f64) {
+    (m[0] * x + m[2] * y, m[1] * x + m[3] * y)
+}
+
+/// Ohmline's gate `rot` (quarter turns, mirror bit; y down) for an E³ matrix.
+fn m_rot(m: [f64; 4]) -> u8 {
+    // the matrix in y-down axes
+    let want = [m[0] as f32, -m[1] as f32, -m[2] as f32, m[3] as f32];
+    (0..8u8)
+        .map(|k| if k >= 4 { (k - 4) | crate::geom::MIRROR } else { k })
+        .find(|&r| {
+            let a = crate::geom::xform([1.0, 0.0], r, [0.0, 0.0]);
+            let b = crate::geom::xform([0.0, 1.0], r, [0.0, 0.0]);
+            [a[0], b[0], a[1], b[1]].iter().zip(want).all(|(u, v)| (u - v).abs() < 0.01)
+        })
+        .unwrap_or(0)
 }
 
 /// Read an `.e3s` file into a new project. `lib` is the library the project starts with;
@@ -412,6 +511,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     let stem = stem.strip_suffix(".e3s").or_else(|| stem.strip_suffix(".E3S")).unwrap_or(stem);
     let mut p = Project::new(stem);
     p.library = lib;
+    // E³ draws every line 0.1 mm wide
+    p.settings.line_weight = 0.4;
 
     // attributes: owner → [(name, value)]
     let mut attrs: HashMap<u32, Vec<(String, String)>> = HashMap::new();
@@ -523,10 +624,46 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for &pn in db.all(T_PIN) {
             m.entry(db.u(pn, 32)).or_default().push(pn);
         }
+        // a symbol lists its pins from its first (t11 @28) along the pins' back links (@4)
+        for (&ds, v) in m.iter_mut() {
+            let mut order = vec![];
+            let mut pn = db.u(ds, 28);
+            while db.is(pn, T_PIN) && db.u(pn, 32) == ds && !order.contains(&pn) {
+                order.push(pn);
+                pn = db.u(pn, 4);
+            }
+            for &x in v.iter() {
+                if !order.contains(&x) {
+                    order.push(x);
+                }
+            }
+            *v = order;
+        }
         m
     };
 
     let ctx = Ctx { db: &db, nodes_of: &nodes_of, texts_of: &texts_of, attrs: &attrs };
+    let has_attr = |o: u32, k: &str| attrs.get(&o).map(|v| v.iter().any(|(n, _)| n == k)).unwrap_or(false);
+    // the part of a device: a part of its own, or the part of an assembly item (a breaker's
+    // coil is an item of the breaker's part list)
+    let part_of = |dv: u32| -> u32 {
+        let pt = db.u(dv, 24);
+        if db.is(pt, T_ITEM) {
+            let own = db.u(pt, 32);
+            if db.is(own, T_PART) {
+                own
+            } else {
+                db.u(pt, 56)
+            }
+        } else {
+            pt
+        }
+    };
+    // a placement of every symbol type, to make the library symbol of an unplaced one from
+    let mut placement_of_type: HashMap<String, u32> = HashMap::new();
+    for &y in &placed {
+        placement_of_type.entry(sym_name(y)).or_insert(y);
+    }
     // device records: named devices and terminals (nameless, their strip as parent)
     struct DevRec {
         e3: u32,
@@ -535,8 +672,12 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         loc: String,
         term: bool,
         part: u32,
-        /// placed symbols with their device-symbol record
-        gates: Vec<(u32, u32)>,
+        /// the device it belongs to (an assembly), when that is a named device
+        parent: u32,
+        /// symbols: (placement if placed, device-symbol record)
+        gates: Vec<(Option<u32>, u32)>,
+        /// gate (index into `gates`) → its slaves, as gate indices, in reference order
+        slaves: HashMap<usize, Vec<usize>>,
     }
     let mut recs: Vec<DevRec> = vec![];
     for &dv in db.all(T_DEV) {
@@ -552,16 +693,57 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         if name.is_empty() {
             continue;
         }
-        let mut gates: Vec<(u32, u32)> = devsyms_of.get(&dv).into_iter().flatten().filter_map(|ds| placed_of_devsym.get(ds).map(|&y| (y, *ds))).collect();
-        if gates.is_empty() {
+        let devsyms: Vec<u32> = devsyms_of.get(&dv).cloned().unwrap_or_default();
+        let item_of: HashMap<u32, u32> = devsyms.iter().map(|&ds| (db.u(ds, 12), ds)).collect();
+        // masters: an item listing its slave items
+        let slaves_of = |ds: u32| -> Vec<u32> { db.list(db.u(db.u(ds, 12), 52)).into_iter().filter_map(|it| item_of.get(&it).copied()).collect() };
+        let mut placed_ds: Vec<(Option<u32>, u32)> = devsyms.iter().filter_map(|ds| placed_of_devsym.get(ds).map(|&y| (Some(y), *ds))).collect();
+        if placed_ds.is_empty() && term {
             continue;
         }
-        // master symbol first
-        gates.sort_by_key(|&(y, _)| !sym_name(y).to_uppercase().contains("MASTER"));
-        recs.push(DevRec { e3: dv, name: strip(&name, '-'), hla: strip(&hla, '='), loc: strip(&loc, '+'), term, part: db.u(dv, 24), gates });
+        // masters first
+        placed_ds.sort_by_key(|&(_, ds)| slaves_of(ds).is_empty());
+        let mut gates = placed_ds.clone();
+        // slaves a placed master refers to are symbols of the device even when not placed
+        for &(_, ds) in &placed_ds {
+            for s in slaves_of(ds) {
+                if !gates.iter().any(|g| g.1 == s) {
+                    gates.push((None, s));
+                }
+            }
+        }
+        let mut slaves: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (gi, &(y, ds)) in gates.iter().enumerate() {
+            let list = slaves_of(ds);
+            if list.is_empty() {
+                continue;
+            }
+            let idx = |s: u32| gates.iter().position(|g| g.1 == s);
+            // the master's slave references in slot order, each naming its slave
+            let mut order: Vec<usize> = vec![];
+            if let Some(y) = y {
+                let mut refs: Vec<u32> = texts_of.get(&y).into_iter().flatten().copied().filter(|&t| ttype(t) == 18).collect();
+                refs.sort_by_key(|&t| db.u(t, 52) & 0xffff);
+                for (k, t) in refs.iter().enumerate() {
+                    let target = db.u(*t, 80);
+                    let s = if db.is(target, T_DEVSYM) { idx(target) } else { list.get(k).and_then(|&s| idx(s)) };
+                    if let Some(s) = s.filter(|s| !order.contains(s)) {
+                        order.push(s);
+                    }
+                }
+            }
+            for s in list {
+                if let Some(s) = idx(s).filter(|s| !order.contains(s)) {
+                    order.push(s);
+                }
+            }
+            slaves.insert(gi, order);
+        }
+        recs.push(DevRec { e3: dv, name: strip(&name, '-'), hla: strip(&hla, '='), loc: strip(&loc, '+'), term, part: part_of(dv), parent: if !term && db.is(parent, T_DEV) && !db.s(parent, 12).is_empty() { parent } else { 0 }, gates, slaves });
     }
 
     let mut gate_nodes: Vec<(Id, u32, Vec<u32>)> = vec![]; // (gate, placed symbol, nodes)
+    let mut parents: Vec<(Id, u32)> = vec![];
     for r in &recs {
         let mut pins: Vec<u32> = vec![];
         for &(_, ds) in &r.gates {
@@ -572,33 +754,54 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             }
         }
         let pin_no = |pn: u32| pins.iter().position(|&q| q == pn).map(|i| i as u32 + 1);
-        let comp_name = format!("E3:{}{}", if r.term { "terminal " } else { "" }, [r.hla.as_str(), r.loc.as_str(), r.name.as_str()].join("|"));
         let mut gdefs = vec![];
-        let mut placements = vec![];
-        for (gi, &(y, _)) in r.gates.iter().enumerate() {
-            let sname = make_symbol(&ctx, &mut syms, y, &mut p, &mut sum);
-            let si = &syms[&db.u(y, 60)];
-            let (ox, oy) = (db.f8(y, 32), db.f8(y, 40));
+        for (gi, &(y, ds)) in r.gates.iter().enumerate() {
+            let sname = match y {
+                Some(y) => make_symbol(&ctx, &mut syms, y, &mut p, &mut sum),
+                None => match placement_of_type.get(&db.s(ds, 48)) {
+                    Some(&y) => make_symbol(&ctx, &mut syms, y, &mut p, &mut sum),
+                    None => stub_symbol(&mut p, &db.s(ds, 48)),
+                },
+            };
             let mut map = vec![];
-            for &n in nodes_of.get(&y).into_iter().flatten() {
-                let q = (db.f8(n, 16) - ox, db.f8(n, 24) - oy);
-                let Some(no) = si.nodes.iter().position(|m| (m.0 - q.0).abs() < 0.5 && (m.1 - q.1).abs() < 0.5) else { continue };
-                let pin = db.list(db.u(n, 80)).into_iter().find(|&v| db.is(v, T_PIN)).and_then(pin_no);
-                match pin {
-                    Some(pn) if !map.iter().any(|m: &(u32, u32)| m.0 == no as u32 + 1) => map.push((no as u32 + 1, pn)),
-                    Some(_) => {}
-                    None => sum.unmapped_nodes += 1,
+            if let Some(y) = y {
+                let si = &syms[&db.u(y, 60)];
+                let (ox, oy) = (db.f8(y, 32), db.f8(y, 40));
+                let m = placement_m(&db, y);
+                for &n in nodes_of.get(&y).into_iter().flatten() {
+                    let q = m_local(m, (db.f8(n, 16) - ox, db.f8(n, 24) - oy));
+                    let Some(no) = si.nodes.iter().position(|m| (m.0 - q.0).abs() < 0.5 && (m.1 - q.1).abs() < 0.5) else { continue };
+                    let pin = db.list(db.u(n, 80)).into_iter().find(|&v| db.is(v, T_PIN)).and_then(pin_no);
+                    match pin {
+                        Some(pn) if !map.iter().any(|m: &(u32, u32)| m.0 == no as u32 + 1) => map.push((no as u32 + 1, pn)),
+                        Some(_) => {}
+                        None => sum.unmapped_nodes += 1,
+                    }
                 }
             }
-            gdefs.push(GateDef { no: gi as u32 + 1, symbol: sname, map, slaves: vec![] });
-            placements.push(y);
-        }
-        if gdefs.len() > 1 && sym_name(placements[0]).to_uppercase().contains("MASTER") {
-            gdefs[0].slaves = (2..=gdefs.len() as u32).collect();
+            let slaves: Vec<u32> = r.slaves.get(&gi).into_iter().flatten().map(|&s| s as u32 + 1).collect();
+            // the master's texts naming a slave's pin: "1070,slot,slave,pin" (slave as listed
+            // by the master, pin as the slave lists its pins)
+            let mut text_pins = BTreeMap::new();
+            if let (Some(y), false) = (y, slaves.is_empty()) {
+                let si = &syms[&db.u(y, 60)];
+                let listed: Vec<u32> = db.list(db.u(db.u(ds, 12), 52));
+                for (k, v) in attrs.get(&db.u(ds, 12)).into_iter().flatten() {
+                    let f: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    if k != ".TEXT_DEPENDENCIES" || f.len() < 4 || f[0] != 1070 {
+                        continue;
+                    }
+                    let Some(slot) = si.slots.iter().position(|s| s.0 == 1070 && s.2 == f[1]) else { continue };
+                    let Some(slave_ds) = listed.get(f[2] as usize - 1).and_then(|it| r.gates.iter().find(|g| db.u(g.1, 12) == *it)).map(|g| g.1) else { continue };
+                    let Some(pin) = pins_of.get(&slave_ds).and_then(|v| v.get(f[3] as usize - 1)).and_then(|&pn| pin_no(pn)) else { continue };
+                    text_pins.insert(slot as u32, pin);
+                }
+            }
+            gdefs.push(GateDef { no: gi as u32 + 1, symbol: sname, map, slaves, text_pins });
         }
         let part = r.part;
-        let pn = db.s(part, 12);
-        let is_ref = r.gates.iter().all(|&(y, _)| { let n = sym_name(y); n.starts_with("DESTINATION") || n.starts_with("SOURCE") });
+        let article = { let a = attr(part, "ArticleNumber"); if a.is_empty() { db.s(part, 12) } else { a } };
+        let is_ref = !r.gates.is_empty() && r.gates.iter().all(|&(y, _)| y.map(|y| { let n = sym_name(y); n.starts_with("DESTINATION") || n.starts_with("SOURCE") }).unwrap_or(false));
         let kind = if r.term { CompKind::Terminal } else if is_ref { CompKind::SignalRef } else { CompKind::Device };
         let mut cattrs: BTreeMap<String, String> = BTreeMap::new();
         for (k, v) in attrs.get(&part).into_iter().flatten() {
@@ -607,14 +810,14 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             }
         }
         let letter: String = r.name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-        p.library.components.push(ComponentDef {
-            name: comp_name.clone(),
+        let comp = ComponentDef {
+            name: String::new(),
             version: 1,
             status: VersionStatus::Current,
             kind,
-            part_number: pn,
+            part_number: article.clone(),
             supplier: attr(part, "Supplier"),
-            description: { let d = attr(part, "Description_english"); if d.is_empty() { attr(part, "Description") } else { d } },
+            description: attr(part, "Description"),
             class_path: vec!["E3 import".into()],
             letter_code: letter,
             price: 0.0,
@@ -623,7 +826,25 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             gates: gdefs,
             image_path: String::new(),
             picture: None,
-        });
+        };
+        // one component per part, as E³ keeps it: devices of the same part share it (a part
+        // drawn with other symbols gets a variant)
+        let base = format!("E3:{}", if article.is_empty() { format!("{}{}", if r.term { "terminal " } else { "" }, r.name) } else { article.clone() });
+        let mut comp_name = base.clone();
+        let mut n = 1;
+        loop {
+            match p.library.component(&comp_name, 1) {
+                Some(c) if c.pins == comp.pins && c.gates == comp.gates && c.kind == comp.kind && c.description == comp.description => break,
+                Some(_) => {
+                    n += 1;
+                    comp_name = format!("{base} ({n})");
+                }
+                None => {
+                    p.library.components.push(ComponentDef { name: comp_name.clone(), ..comp.clone() });
+                    break;
+                }
+            }
+        }
         let id = p.alloc();
         let mut dattrs = BTreeMap::new();
         for (k, v) in attrs.get(&r.e3).into_iter().flatten() {
@@ -631,8 +852,15 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 dattrs.insert(k.clone(), v.clone());
             }
         }
-        // the function text written at the first symbol
-        let function = placements.iter().flat_map(|y| texts_of.get(y).into_iter().flatten()).find(|&&t| ttype(t) == 13).map(|&t| db.s(t, 56)).unwrap_or_default();
+        // the device's function: its function text where a symbol has only one
+        let function = r
+            .gates
+            .iter()
+            .filter_map(|g| g.0)
+            .map(|y| texts_of.get(&y).into_iter().flatten().copied().filter(|&t| ttype(t) == 13).collect::<Vec<_>>())
+            .find(|v| v.len() == 1)
+            .map(|v| db.s(v[0], 56))
+            .unwrap_or_default();
         let pin_names = if r.term { pins.iter().enumerate().map(|(i, &q)| (i as u32 + 1, db.s(q, 12))).collect() } else { BTreeMap::new() };
         p.devices.insert(
             id,
@@ -643,7 +871,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 loc: r.loc.clone(),
                 component: comp_name,
                 comp_version: 1,
-                function,
+                function: function.clone(),
                 attributes: dattrs,
                 pin_names,
                 strip_order: None,
@@ -655,47 +883,71 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 channels: BTreeMap::new(),
                 sig_auto: false,
                 sig_link: None,
+                parent: None,
+                no_bom: has_attr(r.e3, "NotBOMRelevant"),
             },
         );
+        if r.parent != 0 {
+            parents.push((id, r.parent));
+        }
         dev_of_e3.insert(r.e3, id);
         sum.devices += 1;
-        for (gi, &y) in placements.iter().enumerate() {
+        for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
+            let Some(y) = y else {
+                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+                continue;
+            };
             let sheet = sheet_id[&db.u(y, 56)];
             let (ox, oy) = (db.f8(y, 32), db.f8(y, 40));
             let [x, yy] = pg.p(ox, oy);
-            // texts this placement shows elsewhere than the symbol's slot: moves
+            let rot = m_rot(placement_m(&db, y));
+            // texts this placement shows elsewhere than the symbol's slot (moves), and the
+            // ones with a value of their own (function texts) or left out here (empty tags)
             let si = &syms[&db.u(y, 60)];
             let sym = p.library.symbol(&si.name).cloned();
             let mut text_moves = BTreeMap::new();
+            let mut texts = BTreeMap::new();
             if let Some(sym) = &sym {
-                let mut seen: HashMap<u32, usize> = HashMap::new();
                 for &t in texts_of.get(&y).into_iter().flatten() {
                     let tt = ttype(t);
                     if slot_type(tt).is_none() || tt == 3 {
                         continue;
                     }
-                    let k = seen.entry(tt).or_insert(0);
-                    let occ = *k;
-                    *k += 1;
-                    let Some(si_idx) = si.slots.iter().position(|&s| s == (tt, occ)) else { continue };
-                    // the slot's index among the symbol's texts
-                    let slot_i = si_idx;
+                    let Some(slot_i) = si.slots.iter().position(|s| s.0 == tt && s.2 == db.u(t, 52) & 0xffff) else { continue };
                     let Some(slot) = sym.texts.get(slot_i) else { continue };
-                    let h = db.f8(t, 32);
-                    let want = pg.p(db.f8(t, 16), centre_y(db.f8(t, 24), h, db.byte(t, 44)));
-                    let d = [want[0] - (x + slot.x), want[1] - (yy + slot.y)];
+                    let value = db.s(t, 56);
+                    match tt {
+                        // a tag or master reference E³ shows nowhere (an empty stored string)
+                        12 | 16 if value.is_empty() => {
+                            texts.insert(slot_i as u32, String::new());
+                        }
+                        13 if value != function => {
+                            texts.insert(slot_i as u32, value);
+                        }
+                        _ => {}
+                    }
+                    let (want, _, _) = text_at(&db, t, pg);
+                    let at = crate::geom::xform([slot.x, slot.y], rot, [x, yy]);
+                    let d = [want[0] - at[0], want[1] - at[1]];
                     if d[0].abs() > 0.05 || d[1].abs() > 0.05 {
                         text_moves.insert(slot_i as u32, d);
                     }
                 }
             }
-            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot: 0, text_moves });
+            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts });
             // pictures in the symbol (logos): sheet images at the placement
             let pics: Vec<Prim> = prims(&db, db.u(y, 60)).into_iter().filter(|q| matches!(q, Prim::Image { .. })).collect();
-            add_prims(&mut p, sheet, pg, ox, oy, &pics);
+            add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &pics);
             gate_nodes.push((gid, y, nodes_of.get(&y).cloned().unwrap_or_default()));
             sum.gates += 1;
+        }
+    }
+    // assemblies: a device under the device it is part of
+    for (id, e3) in parents {
+        let parent = dev_of_e3.get(&e3).copied();
+        if let Some(d) = p.devices.get_mut(&id) {
+            d.parent = parent;
         }
     }
 
@@ -723,7 +975,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 price: 0.0,
                 attributes: BTreeMap::new(),
                 pins: (1..=n).map(|i| PinDef { no: i, name: i.to_string() }).collect(),
-                gates: vec![GateDef { no: 1, symbol: sname.clone(), map: (1..=n).map(|i| (i, i)).collect(), slaves: vec![] }],
+                gates: vec![GateDef { no: 1, symbol: sname.clone(), map: (1..=n).map(|i| (i, i)).collect(), slaves: vec![], text_pins: BTreeMap::new() }],
                 image_path: String::new(),
                 picture: None,
             });
@@ -752,34 +1004,17 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 channels: BTreeMap::new(),
                 sig_auto: false,
                 sig_link: None,
+                parent: None,
+                no_bom: false,
             },
         );
         let gid = p.alloc();
         let [x, yy] = pg.p(db.f8(y, 32), db.f8(y, 40));
-        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot: 0, text_moves: BTreeMap::new() });
+        let rot = m_rot(placement_m(&db, y));
+        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
         sum.gates += 1;
     }
     let _ = gate_nodes;
-
-    // a terminal right next to one of the same strip (to its left, on the same line) shows
-    // its terminal number only, as E³ draws it
-    let term_pos: Vec<(Id, Id, String, f32, f32)> = p
-        .gates
-        .values()
-        .filter_map(|g| {
-            let d = &p.devices[&g.device];
-            let c = p.device_comp(d)?;
-            let sheet = g.sheet?;
-            (c.kind == CompKind::Terminal).then(|| (g.device, sheet, format!("{}|{}|{}", d.hla, d.loc, d.name), g.x, g.y))
-        })
-        .collect();
-    for (dev, sheet, key, x, y) in &term_pos {
-        if term_pos.iter().any(|(d2, s2, k2, x2, y2)| d2 != dev && s2 == sheet && k2 == key && (y2 - y).abs() < 0.5 && x - x2 > 0.5 && x - x2 < 15.0) {
-            if let Some(d) = p.devices.get_mut(dev) {
-                d.hide_name = true;
-            }
-        }
-    }
 
     // --- frames: graphics and fixed texts of the frame symbol, per symbol type ---
     let mut frames: HashMap<u32, String> = HashMap::new();
@@ -823,7 +1058,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
 
     // --- texts that are not symbol slots: frame title blocks, free texts, other symbols ---
     let total = sheets.len();
-    let device_placed: std::collections::HashSet<u32> = recs.iter().flat_map(|r| r.gates.iter().map(|g| g.0)).collect();
+    let device_placed: std::collections::HashSet<u32> = recs.iter().flat_map(|r| r.gates.iter().filter_map(|g| g.0)).collect();
     for &t in db.all(T_TEXT) {
         let s_e3 = db.u(t, 64);
         let Some(&sheet) = sheet_id.get(&s_e3) else { continue };
@@ -873,6 +1108,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let id = p.alloc();
         let boxed = db.byte(t, 89) == 1;
         let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false };
+        // the text's own colour (byte 46); E³'s default black leaves the style plain
+        ft.style.color = color(db.byte(t, 46));
         let lines = ft.text.lines().count().max(1) as f64;
         if rot.abs() > 1.0 {
             let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, ha, va, rot, &ft.text);
@@ -896,6 +1133,13 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             ft.y = lo[1] + hh * 0.7;
             ft.style.align = align(ha);
             ft.style.valign = match va { 2 => VAlign::Middle, 1 => VAlign::Bottom, _ => VAlign::Top };
+        } else if db.f8(t, 112) > db.f8(t, 96) {
+            // E³'s own drawn box: the first line at its top
+            let ((ax, ay), al, _) = text_e3(&db, t);
+            let [x, y] = pg.p(ax, ay);
+            let w = ft.text.lines().map(|l| crate::render::styled_text_width(l, hh, &ft.style)).fold(0.0f32, f32::max);
+            ft.x = match al { Align::Left => x, Align::Center => x - w / 2.0, Align::Right => x - w };
+            ft.y = y;
         } else {
             // the anchor is the bottom line's baseline (va 1), the middle or the top
             let pitch = h * 1.4;
@@ -921,7 +1165,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
         let sheet = sheet_id[&db.u(y, 56)];
         let (ox, oy) = (db.f8(y, 32), db.f8(y, 40));
-        add_prims(&mut p, sheet, pg, ox, oy, &prims(&db, db.u(y, 60)));
+        add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &prims(&db, db.u(y, 60)));
     }
 
     // --- wires ---
@@ -962,8 +1206,11 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let (x1, y1, x2, y2) = (db.f8(f, 80), db.f8(f, 88), db.f8(f, 96), db.f8(f, 104));
         let a = pg.p(x1.min(x2), y1.max(y2));
         let b = pg.p(x1.max(x2), y1.min(y2));
+        // the outline: style 5 is E³'s orange dotted field line; any other is drawn black dashed
+        let g = db.u(top, 80);
+        let (color, style) = if db.is(g, T_SHEETGR) && db.byte(g, 88) != 5 { (Some([0, 0, 0]), LineStyle::Dashed) } else { (Some([255, 145, 0]), LineStyle::Dotted) };
         let id = p.alloc();
-        p.fields.insert(id, Field { id, sheet, lo: a, hi: b, hla: strip(&db.s(f, 64), '='), loc: strip(&db.s(f, 68), '+'), text: String::new(), color: None, style: LineStyle::Dashed, width: 0.0 });
+        p.fields.insert(id, Field { id, sheet, lo: a, hi: b, hla: strip(&db.s(f, 64), '='), loc: strip(&db.s(f, 68), '+'), text: String::new(), color, style, width: 0.0 });
     }
 
     // --- sheet-level lines, boxes and pictures ---
@@ -1040,6 +1287,9 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
     let raw = db.s(st, 12);
     let name = format!("E3:{}", raw.replace('\u{b6}', " "));
     let (ox, oy) = (db.f8(y, 32), db.f8(y, 40));
+    // this placement's turn: its sheet offsets go back into the symbol's own axes
+    let m = placement_m(db, y);
+    let loc = |x: f64, y: f64| m_local(m, (x - ox, y - oy));
     let mut graphics = vec![];
     for pr in prims(&db, st) {
         match pr {
@@ -1093,7 +1343,7 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
     // connection points from the placement
     let mut nodes: Vec<(f64, f64)> = vec![];
     for &n in nodes_of.get(&y).into_iter().flatten() {
-        let q = (db.f8(n, 16) - ox, db.f8(n, 24) - oy);
+        let q = loc(db.f8(n, 16), db.f8(n, 24));
         if !nodes.iter().any(|m| (m.0 - q.0).abs() < 0.5 && (m.1 - q.1).abs() < 0.5) {
             nodes.push(q);
         }
@@ -1101,19 +1351,22 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
     let mut texts = vec![];
     let mut slots = vec![];
     let mut seen: HashMap<u32, usize> = HashMap::new();
-    for &t in texts_of.get(&y).into_iter().flatten() {
+    let mut own: Vec<u32> = texts_of.get(&y).cloned().unwrap_or_default();
+    own.sort_by_key(|&t| db.u(t, 52) & 0xffff);
+    for t in own {
         let tt = ttype(t);
         let Some(kind) = slot_type(tt) else { continue };
-        if kind == TextType::PinName || (kind == TextType::DeviceTag && raw.to_uppercase().contains("MASTER")) {
+        if kind == TextType::PinName {
             continue;
         }
         let k = seen.entry(tt).or_insert(0);
-        slots.push((tt, *k));
+        slots.push((tt, *k, db.u(t, 52) & 0xffff));
         *k += 1;
         let h = db.f8(t, 32);
-        let (x, ty) = (db.f8(t, 16) - ox, centre_y(db.f8(t, 24), h, db.byte(t, 44)) - oy);
-        let [sx, sy] = sym_p(x, ty);
-        texts.push(TextSlot { ttype: kind, x: sx, y: sy, h: (h / 10.0) as f32, align: align(db.byte(t, 42)), node: None, text: String::new() });
+        let ((x, ty), al, vertical) = text_e3(db, t);
+        let (lx, ly) = loc(x, ty);
+        let [sx, sy] = sym_p(lx, ly);
+        texts.push(TextSlot { ttype: kind, x: sx, y: sy, h: (h / 10.0) as f32, align: al, node: None, text: String::new(), vertical });
     }
     // pin names: the texts on the placement's connection points
     for &n in nodes_of.get(&y).into_iter().flatten() {
@@ -1121,21 +1374,23 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
             if ttype(t) != 3 {
                 continue;
             }
-            let q = (db.f8(n, 16) - ox, db.f8(n, 24) - oy);
+            let q = loc(db.f8(n, 16), db.f8(n, 24));
             let Some(no) = nodes.iter().position(|m| (m.0 - q.0).abs() < 0.5 && (m.1 - q.1).abs() < 0.5) else { continue };
             if texts.iter().any(|s: &TextSlot| s.node == Some(no as u32 + 1)) {
                 continue;
             }
             let h = db.f8(t, 32);
-            let [sx, sy] = sym_p(db.f8(t, 16) - ox, centre_y(db.f8(t, 24), h, db.byte(t, 44)) - oy);
-            texts.push(TextSlot { ttype: TextType::PinName, x: sx, y: sy, h: (h / 10.0) as f32, align: align(db.byte(t, 42)), node: Some(no as u32 + 1), text: String::new() });
+            let ((x, ty), al, vertical) = text_e3(db, t);
+            let (lx, ly) = loc(x, ty);
+            let [sx, sy] = sym_p(lx, ly);
+            texts.push(TextSlot { ttype: TextType::PinName, x: sx, y: sy, h: (h / 10.0) as f32, align: al, node: Some(no as u32 + 1), text: String::new(), vertical });
         }
     }
     let kind = if raw.starts_with("DESTINATION") || raw.starts_with("SOURCE") { SymKind::SignalRef } else { SymKind::Normal };
     if kind == SymKind::SignalRef {
         // where E³ writes the cross-reference to the other end
         let at = if raw.starts_with("SOURCE") { sym_p(5.0, 170.0) } else { sym_p(-158.0, -19.0 + 8.0) };
-        texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.0, align: Align::Left, node: None, text: String::new() });
+        texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.0, align: Align::Left, node: None, text: String::new(), vertical: false });
     }
     let desc = c.attrs.get(&st).and_then(|v| v.iter().find(|(n, _)| n == "Description")).map(|x| x.1.clone()).unwrap_or_default();
     p.library.symbols.retain(|s| s.name != name);
@@ -1156,23 +1411,30 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
 }
 
 /// Symbol graphics drawn as sheet shapes (and pictures) at an E³ origin.
-fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, pr: &[Prim]) {
+fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, m: [f64; 4], pr: &[Prim]) {
+    let at = |x: f64, y: f64| {
+        let (u, v) = m_apply(m, (x, y));
+        pg.p(ox + u, oy + v)
+    };
     for q in pr {
         let id = p.alloc();
         let shape = |kind, pts, style| SheetShape { id, sheet, kind, pts, style };
         match q {
             Prim::Line { a, b, style, color: c } => {
                 let st = ShapeStyle { width: 0.25, color: color(*c), line: line_style(*style), fill: None };
-                p.shapes.insert(id, shape(ShapeKind::Line, vec![pg.p(ox + a.0, oy + a.1), pg.p(ox + b.0, oy + b.1)], st));
+                p.shapes.insert(id, shape(ShapeKind::Line, vec![at(a.0, a.1), at(b.0, b.1)], st));
             }
             Prim::Circle { c, r, style, color: col, fill } => {
                 let st = ShapeStyle { width: 0.25, color: color(*col), line: line_style(*style), fill: *fill };
-                p.shapes.insert(id, shape(ShapeKind::Ellipse, vec![pg.p(ox + c.0 - r, oy + c.1 + r), pg.p(ox + c.0 + r, oy + c.1 - r)], st));
+                p.shapes.insert(id, shape(ShapeKind::Ellipse, {
+                    let (u, v) = m_apply(m, *c);
+                    vec![pg.p(ox + u - r, oy + v + r), pg.p(ox + u + r, oy + v - r)]
+                }, st));
             }
             Prim::Poly { pts, closed, fill, style, color: c } => {
                 let col = color(*c);
                 let st = ShapeStyle { width: 0.25, color: col, line: line_style(*style), fill: *fill };
-                let v: Vec<[f32; 2]> = pts.iter().map(|q| pg.p(ox + q.0, oy + q.1)).collect();
+                let v: Vec<[f32; 2]> = pts.iter().map(|q| at(q.0, q.1)).collect();
                 if *closed {
                     p.shapes.insert(id, shape(ShapeKind::Polygon, v, st));
                 } else {
@@ -1185,8 +1447,9 @@ fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, pr: &[Prim]
             }
             Prim::Image { lo, hi, png } => {
                 if let Some(img) = decode_png(png) {
-                    let (a, b) = (pg.p(ox + lo.0, oy + hi.1), pg.p(ox + hi.0, oy + lo.1));
-                    p.images.insert(id, SheetImage { id, sheet, x: a[0], y: a[1], w: b[0] - a[0], h: b[1] - a[1], name: "image".into(), image: img, dxf: None });
+                    let (a, b) = (at(lo.0, hi.1), at(hi.0, lo.1));
+                    let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
+                    p.images.insert(id, SheetImage { id, sheet, x: x0, y: y0, w: (b[0] - a[0]).abs(), h: (b[1] - a[1]).abs(), name: "image".into(), image: img, dxf: None });
                 }
             }
         }
@@ -1234,8 +1497,7 @@ fn frame_placed_texts(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Ve
             continue;
         }
         let h = db.f8(t, 32);
-        let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, db.byte(t, 42), db.byte(t, 44), db.f4(t, 92), &text);
-        let at = pg.p(px, py);
+        let (at, al, vertical) = text_at(db, t, pg);
         out.push(FrameText { x: at[0], y: at[1], text, size: (h / 10.0) as f32, align: al, vertical, color: None, scope: FrameScope::All, bold: false });
     }
     taken
@@ -1293,8 +1555,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         if tt != 0x441 && tt != 0x442 {
             continue;
         }
-        let h = db.f8(t, 32);
-        let at = pg.p(db.f8(t, 16), centre_y(db.f8(t, 24), h, db.byte(t, 44)));
+        let (at, _, _) = text_at(db, t, pg);
         if tt == 0x441 { cols.push(at[0]) } else { rows.push(at[1]) }
     }
     // zones: boundaries half-way between the grid labels
@@ -1479,5 +1740,79 @@ mod tests {
         let d = crate::engine::compute(&p);
         assert!(!d.potentials.is_empty());
         assert_round_trip(&p);
+    }
+}
+
+#[cfg(test)]
+mod fidelity {
+    use super::*;
+    use crate::render::Pen;
+
+    struct Texts(Vec<String>);
+    impl Pen for Texts {
+        fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: crate::render::Rgb) {}
+        fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: crate::render::Rgb, _: Option<crate::render::Rgb>) {}
+        fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: crate::render::Rgb, _: Option<crate::render::Rgb>) {}
+        fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: crate::render::Rgb, _: Option<crate::render::Rgb>) {}
+        fn text(&mut self, _: [f32; 2], _: f32, s: &str, _: Align, _: bool, _: crate::render::Rgb, _: bool) {
+            for l in s.lines() {
+                let l = l.trim();
+                if !l.is_empty() {
+                    self.0.push(l.to_string());
+                }
+            }
+        }
+    }
+
+    /// Every text E³ stored on a drawing sheet against the texts Ohmline draws there: what
+    /// is missing and what is extra, sheet by sheet. Run with E3S_FILE and --nocapture.
+    #[test]
+    #[ignore]
+    fn g36_text_fidelity() {
+        let Ok(path) = std::env::var("E3S_FILE") else { return };
+        let bytes = std::fs::read(&path).unwrap();
+        let db = Db::parse(&bytes).unwrap();
+        let (p, _) = import(&path, &bytes, Library::default()).unwrap();
+        let d = crate::engine::compute(&p);
+        let (mut miss_all, mut extra_all) = (0, 0);
+        for &sh in db.all(T_SHEET) {
+            let sname = db.s(sh, 12);
+            let Some(no) = sname.split('#').next().filter(|n| n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty()) else { continue };
+            let Some(s) = p.sheets.iter().find(|s| s.name == no) else { continue };
+            if s.report.is_some() {
+                continue;
+            }
+            let mut want: Vec<String> = vec![];
+            for &t in db.all(T_TEXT) {
+                let tt = db.u(t, 40) & 0xffff;
+                if db.u(t, 64) != sh || matches!(tt, 5 | 7 | 0x455 | 0x3fe) {
+                    continue;
+                }
+                for l in tokens(&db.s(t, 56)).lines() {
+                    let l = l.trim();
+                    if !l.is_empty() {
+                        want.push(format!("{tt:x}:{l}"));
+                    }
+                }
+            }
+            let mut pen = Texts(vec![]);
+            crate::render::draw_sheet(&p, &d, s.id, &mut pen);
+            let mut got = pen.0.clone();
+            let mut missing = vec![];
+            for w in &want {
+                let txt = w.split_once(':').unwrap().1;
+                if let Some(i) = got.iter().position(|g| g == txt) {
+                    got.remove(i);
+                } else {
+                    missing.push(w.clone());
+                }
+            }
+            miss_all += missing.len();
+            extra_all += got.len();
+            println!("== sheet {no}: {} E3 texts, {} missing, {} extra", want.len(), missing.len(), got.len());
+            println!("   missing: {:?}", missing);
+            println!("   extra:   {:?}", got);
+        }
+        println!("TOTAL missing {miss_all} extra {extra_all}");
     }
 }
