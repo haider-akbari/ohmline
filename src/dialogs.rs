@@ -294,11 +294,25 @@ impl App {
                 egui::Grid::new("wirep").num_columns(2).show(ui, |ui| {
                     for &k in &conds {
                         let c = &self.derived.conductors[k];
-                        let end = |e: Option<usize>| e.map(|i| crate::reports::pin_label(&self.project, &self.derived, i)).unwrap_or_else(|| "open".into());
-                        ui.label(format!("Wire {} → {}", end(c.ends[0]), end(c.ends[1])));
-                        let mut n = c.number.clone();
-                        if ui.add(egui::TextEdit::singleline(&mut n).desired_width(90.0).hint_text("number")).changed() {
-                            renumber.push((k, n));
+                        ui.label(format!("Wire {}", crate::engine::conductor_name(&self.project, &self.derived, k)));
+                        // edited in a buffer and applied on Enter / leaving the field, so typing
+                        // "12" does not stop at an existing "1"
+                        let id = egui::Id::unique(("wire_no_edit", c.key));
+                        let mut n = ui.data(|m| m.get_temp::<String>(id)).unwrap_or_else(|| c.number.clone());
+                        let taken = crate::engine::wire_number_holder(&self.derived, k, &n);
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut n)
+                                .desired_width(90.0)
+                                .hint_text("number")
+                                .text_color_opt(taken.map(|_| egui::Color32::from_rgb(200, 30, 30))),
+                        );
+                        if r.changed() {
+                            ui.data_mut(|m| m.insert_temp(id, n.clone()));
+                        }
+                        if let Some(j) = taken {
+                            r.on_hover_text(format!("Already the number of the wire {}", crate::engine::conductor_name(&self.project, &self.derived, j)));
+                        } else if r.lost_focus() && n.trim() != c.number {
+                            renumber.push((k, n.clone()));
                         }
                         ui.end_row();
                     }
@@ -317,8 +331,12 @@ impl App {
                 });
                 ui.label("Colour and cross-section apply to every segment of this connection.");
                 for (k, n) in renumber {
-                    crate::engine::set_conductor_number(&mut self.project, &self.derived, k, &n);
-                    changed = true;
+                    match crate::engine::set_conductor_number(&mut self.project, &self.derived, k, &n) {
+                        Ok(()) => changed = true,
+                        Err(e) => self.log(format!("E - {e}")),
+                    }
+                    let key = self.derived.conductors[k].key;
+                    ui.data_mut(|m| m.remove::<String>(egui::Id::unique(("wire_no_edit", key))));
                 }
                 if w2 != w {
                     for wid in net_wires {
@@ -675,9 +693,8 @@ impl App {
                         });
                         ui.end_row();
                         ui.label("Signal name = wire number");
-                        let can = p.settings.numbering != WireNumbering::Signal;
                         changed |= ui
-                            .add_enabled(can, egui::Checkbox::new(&mut p.settings.signal_from_wire, ""))
+                            .checkbox(&mut p.settings.signal_from_wire, "")
                             .on_hover_text("Signals without a name of their own are named after the wire number of their first connection")
                             .changed();
                         ui.end_row();
@@ -686,9 +703,6 @@ impl App {
                         ui.end_row();
                         ui.label("Terminals interrupt numbering");
                         changed |= ui.checkbox(&mut p.settings.terminals_interrupt, "").changed();
-                        ui.end_row();
-                        ui.label("Number user signals too");
-                        changed |= ui.checkbox(&mut p.settings.number_all, "").changed();
                         ui.end_row();
                         ui.label("Allow inserting symbol in connection");
                         changed |= ui.checkbox(&mut p.settings.insert_into_wire, "").changed();

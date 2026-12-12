@@ -1467,7 +1467,8 @@ impl App {
         self.checkpoint();
         let n = engine::number_wires(&mut self.project);
         let mode = self.project.settings.numbering.label();
-        self.log(format!("I - Wire numbering ({mode}) completed: {n} new numbers"));
+        let rep = if n.repaired > 0 { format!(", {} repeated numbers replaced", n.repaired) } else { String::new() };
+        self.log(format!("I - Wire numbering ({mode}) completed: {} new numbers{rep}", n.new));
     }
 
     pub(crate) fn open_props_for_sel(&mut self) {

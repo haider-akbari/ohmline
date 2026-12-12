@@ -2300,6 +2300,8 @@ pub fn starters_project(lib: &Library) -> Project {
 
     let mut p = d.p;
     p.settings = Settings::default();
+    // every wire its own number; the rails still read 24V / 0V beside it
+    p.settings.wire_label = WireLabel::Both;
     engine::number_wires(&mut p);
     let power: Vec<Id> = sheets.iter().map(|s| s.0).collect();
     for w in p.wires.values_mut() {

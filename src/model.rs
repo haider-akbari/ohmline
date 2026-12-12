@@ -544,13 +544,11 @@ pub enum WireNumbering {
     DevicePin,
     /// both ends of the connection: -K1:13/-X1:2
     DevicePinBoth,
-    /// the signal name the connection carries
-    Signal,
 }
 
 impl WireNumbering {
-    pub const ALL: [WireNumbering; 6] =
-        [WireNumbering::Number, WireNumbering::SheetNumber, WireNumbering::SheetColumn, WireNumbering::DevicePin, WireNumbering::DevicePinBoth, WireNumbering::Signal];
+    pub const ALL: [WireNumbering; 5] =
+        [WireNumbering::Number, WireNumbering::SheetNumber, WireNumbering::SheetColumn, WireNumbering::DevicePin, WireNumbering::DevicePinBoth];
     pub fn label(self) -> &'static str {
         match self {
             WireNumbering::Number => "Serial (1, 2, 3)",
@@ -558,7 +556,6 @@ impl WireNumbering {
             WireNumbering::SheetColumn => "Page.column (3.4)",
             WireNumbering::DevicePin => "Device pin (-K1:13)",
             WireNumbering::DevicePinBoth => "From/to pins (-K1:13/-X1:2)",
-            WireNumbering::Signal => "Signal name",
         }
     }
 }
@@ -594,8 +591,6 @@ pub struct Settings {
     pub number_start: u32,
     /// Terminals interrupt wire numbering (reference default; "IgnoreTerminals" = false here).
     pub terminals_interrupt: bool,
-    /// Number user-named signals too (reference "All" option).
-    pub number_all: bool,
     /// What wires print on the drawing.
     #[serde(default)]
     pub wire_label: WireLabel,
@@ -743,7 +738,6 @@ impl Default for Settings {
             numbering: WireNumbering::Number,
             number_start: 1,
             terminals_interrupt: true,
-            number_all: false,
             wire_label: WireLabel::Number,
             signal_from_wire: false,
             sep_hla: "=".into(),
