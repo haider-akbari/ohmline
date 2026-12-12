@@ -3169,6 +3169,9 @@ mod tests {
                 rot: 0,
                 text_moves: Default::default(),
                 texts: Default::default(),
+                hidden: Default::default(),
+                scale: 1.0,
+                variant: false,
             },
         );
         let later_gate = project.alloc();
@@ -3184,6 +3187,9 @@ mod tests {
                 rot: 0,
                 text_moves: Default::default(),
                 texts: Default::default(),
+                hidden: Default::default(),
+                scale: 1.0,
+                variant: false,
             },
         );
 
