@@ -2013,6 +2013,32 @@ mod tests {
     }
 
     #[test]
+    fn starters_sample_three_hlas_on_the_daci_frame() {
+        let p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let d = compute(&p);
+        let bad: Vec<_> = d.checks.iter().filter(|c| c.severity != Severity::Info).map(|c| c.text.clone()).collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        assert_eq!(p.frame.name, "DACI A3");
+        assert_eq!(p.sheets[0].doc_type, DocType::Cover);
+        for h in ["DOL", "RDOL", "SD"] {
+            assert_eq!(p.sheets.iter().filter(|s| s.hla == h && s.doc_type == DocType::Schematic).count(), 2, "{h}");
+            assert!(p.devices.values().any(|x| x.hla == h && x.name == "M1"), "{h}");
+        }
+        for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
+            assert!(p.sheets.iter().any(|s| s.report == Some(k)), "{k:?}");
+        }
+        assert!(crate::reports::stale_reports(&p, &d).is_empty());
+        // star-delta: U2 V2 W2 meet at the star contactor, and each joins the delta contactor
+        let m1 = p.devices.values().find(|x| x.hla == "SD" && x.name == "M1").unwrap().id;
+        let k3 = p.devices.values().find(|x| x.hla == "SD" && x.name == "K3").unwrap().id;
+        let pot = |dev: Id, pin: u32| d.pins.iter().enumerate().find(|(_, pp)| pp.device == dev && pp.pin_no == pin).map(|(i, _)| d.pot_of_pin[i]).unwrap();
+        assert_eq!(pot(k3, 4), pot(k3, 6));
+        assert_eq!(pot(k3, 6), pot(k3, 8));
+        assert_ne!(pot(m1, 4), pot(m1, 1));
+        assert!([pot(k3, 3), pot(k3, 5), pot(k3, 7)].contains(&pot(m1, 4)));
+    }
+
+    #[test]
     fn g13_g17_g18_templates_tree_layout_and_bom_1() {
         use crate::seed::new_project;
         let r = new_project(ProjectTemplate::ReferenceA3);

@@ -3082,7 +3082,7 @@ mod tests {
         let t = std::time::Instant::now();
         app.refresh();
         println!("open: refresh {:?}", t.elapsed());
-        let mut frame = |app: &mut super::App, label: &str| {
+        let frame = |app: &mut super::App, label: &str| {
             let t = std::time::Instant::now();
             let mut out = ctx.run_ui(eframe::egui::RawInput { screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1600.0, 900.0))), ..Default::default() }, |ui| {
                 eframe::egui::Panel::left("tree").show(ui, |ui| app.left_panel(ui));

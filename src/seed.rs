@@ -308,6 +308,30 @@ fn two(v: &mut Vec<SymbolDef>, name: &str, class: &str, desc: &str, body: Vec<Gr
 /// meters, earthing, transformers, switching and protection, sensors, signalling, connectors,
 /// PLC and single-line (HV) symbols.
 fn extra_symbols(v: &mut Vec<SymbolDef>) {
+    // three-phase motor with both winding ends brought out (U1 V1 W1 / U2 V2 W2), for star-delta
+    simple(
+        v,
+        "MOTOR_3P_6",
+        "Motors",
+        "Motor 3-phase, 6 terminals (star-delta)",
+        vec![
+            l(0.0, 0.0, 0.0, 6.0),
+            l(0.0, 6.0, 3.0, 8.4),
+            l(8.0, 0.0, 8.0, 5.0),
+            l(16.0, 0.0, 16.0, 6.0),
+            l(16.0, 6.0, 13.0, 8.4),
+            l(0.0, 24.0, 0.0, 16.0),
+            l(0.0, 16.0, 3.0, 13.6),
+            l(8.0, 24.0, 8.0, 17.0),
+            l(16.0, 24.0, 16.0, 16.0),
+            l(16.0, 16.0, 13.0, 13.6),
+            circ(8.0, 11.0, 6.0),
+            label(8.0, 9.8, 4.0, "M"),
+            label(8.0, 13.6, 2.4, "3~"),
+        ],
+        &[[0.0, 0.0], [8.0, 0.0], [16.0, 0.0], [0.0, 24.0], [8.0, 24.0], [16.0, 24.0]],
+        [-2.0, 11.0],
+    );
     let pas = "Passive components";
     let semi = "Semiconductors";
     let src = "Sources & meters";
@@ -1318,6 +1342,19 @@ pub fn components() -> Vec<ComponentDef> {
             vec![gate(1, "MOTOR_3P", &[(1, 1), (2, 2), (3, 3)], &[])],
         ),
         comp(
+            "MOT-2.2KW-400D",
+            Device,
+            "OL-M22-4P-SD",
+            "Generic Drives",
+            "Three-phase motor 2.2 kW 400 V Δ, 4-pole, 6 terminals for star-delta starting",
+            &["Motors"],
+            "M",
+            290.00,
+            &[("Power", "2.2 kW"), ("Voltage", "400 V Δ"), ("Rated current", "4.7 A")],
+            &["U1", "V1", "W1", "U2", "V2", "W2"],
+            vec![gate(1, "MOTOR_3P_6", &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)], &[])],
+        ),
+        comp(
             "TB-2.5-GY",
             Terminal,
             "OL-TB25-GY",
@@ -2006,6 +2043,8 @@ pub fn library() -> Library {
 struct Demo<'a> {
     p: Project,
     lib: &'a Library,
+    /// higher-level assignment (=) given to every new device (not to signal references)
+    hla: String,
 }
 
 impl<'a> Demo<'a> {
@@ -2016,7 +2055,13 @@ impl<'a> Demo<'a> {
         d.name = name.into();
         // a reference named here keeps its name
         d.sig_auto = false;
+        if self.lib.component(comp, 1).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true) {
+            d.hla = self.hla.clone();
+        }
         id
+    }
+    fn func(&mut self, dev: Id, f: &str) {
+        self.p.devices.get_mut(&dev).unwrap().function = f.into();
     }
     fn term(&mut self, comp: &str, strip: &str, no: &str) -> Id {
         let id = self.dev(comp, strip);
@@ -2067,7 +2112,7 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     let s1 = p.add_sheet("1", "Power circuit conveyor motor", DocType::Schematic);
     let s2 = p.add_sheet("2", "Control circuit conveyor motor", DocType::Schematic);
     let _ = s0;
-    let mut d = Demo { p, lib };
+    let mut d = Demo { p, lib, hla: String::new() };
 
     // ── sheet 1: power ──
     for (name, y) in [("L1", 40.0), ("L2", 48.0), ("L3", 56.0), ("N", 64.0)] {
@@ -2189,11 +2234,343 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
     p
 }
 
+// ───────────────────────────── motor starters sample ─────────────────────────────
+
+/// Sample project on the DACI A3 frame with its cover: three motor starters, each under its own
+/// higher-level assignment (=DOL direct-on-line, =RDOL reversing direct-on-line, =SD star-delta),
+/// a power and a control sheet each, then contents, parts list and terminal plan. All data is
+/// fictional.
+pub fn starters_project(lib: &Library) -> Project {
+    let mut p = Project::new("Motor Starters");
+    p.order_no = "2026-0512".into();
+    if let Some(f) = crate::frames_daci::frames().into_iter().find(|f| f.name == "DACI A3") {
+        for (k, v) in utility_attributes() {
+            p.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+        }
+        p.library.save_frame(f.clone());
+        p.frame = f;
+    }
+    for (k, v) in [
+        ("Company", "OHMLINE ENGINEERING"),
+        ("Client", "SAMPLE WATER UTILITY LTD."),
+        ("Client ref.", "SWU-PS-0042"),
+        ("Client address", "1 Reservoir Road, Sample Town, ST1 2AB"),
+        ("Contact", "Site Engineer, +00 (0)123 456 700"),
+        ("Site name", "NORTH PUMPING STATION"),
+        ("Site address", "Pumping Station Lane, Sample Town, ST3 4CD"),
+        ("Set title", "MOTOR CONTROL CENTRE - MOTOR STARTERS"),
+        ("Drawing set", "ELECTRICAL SCHEMATICS"),
+        ("Description", "DOL, REVERSING DOL AND STAR-DELTA STARTERS"),
+        ("Drawing number", "OHM-2026-0512-EL-01"),
+        ("DACI no.", "D-0000-SAMPLE"),
+        ("System voltage", "400/230 V AC 50 Hz, 24 V DC control"),
+        ("Suitability", "S2 - For information"),
+        ("Scale", "NTS"),
+        ("Grid ref.", "SX 000 000"),
+        ("DNO", "Sample Networks"),
+        ("IDNO", "-"),
+        ("DNO / IDNO ref.", "-"),
+        ("Created", "2026-05-12"),
+        ("Checked by", "QA"),
+        ("Approved by", "PM"),
+        ("Replacement of", "-"),
+        ("Replaced by", "-"),
+    ] {
+        p.attributes.insert(k.to_string(), v.to_string());
+    }
+    p.add_sheet("0", "Cover sheet", DocType::Cover);
+    let mut sheets = vec![];
+    for (i, (hla, what)) in [("DOL", "DOL starter"), ("RDOL", "reversing DOL"), ("SD", "star-delta starter")].iter().enumerate() {
+        let n = 2 * i + 1;
+        let a = p.add_sheet(&n.to_string(), &format!("Power circuit, {what}"), DocType::Schematic);
+        let b = p.add_sheet(&(n + 1).to_string(), &format!("Control circuit, {what}"), DocType::Schematic);
+        for s in p.sheets.iter_mut().filter(|s| s.id == a || s.id == b) {
+            s.hla = hla.to_string();
+        }
+        sheets.push((a, b));
+    }
+    let mut d = Demo { p, lib, hla: String::new() };
+    d.hla = "DOL".into();
+    starter_dol(&mut d, sheets[0].0, sheets[0].1);
+    d.hla = "RDOL".into();
+    starter_rdol(&mut d, sheets[1].0, sheets[1].1);
+    d.hla = "SD".into();
+    starter_sd(&mut d, sheets[2].0, sheets[2].1);
+
+    let mut p = d.p;
+    p.settings = Settings::default();
+    engine::number_wires(&mut p);
+    let power: Vec<Id> = sheets.iter().map(|s| s.0).collect();
+    for w in p.wires.values_mut() {
+        if power.contains(&w.sheet) {
+            w.section = "1.5".into();
+            w.color = "BK".into();
+        } else {
+            w.section = "0.75".into();
+            w.color = "BU".into();
+        }
+    }
+    p.touch();
+    for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
+        let d = engine::compute(&p);
+        crate::reports::update_report_sheets(&mut p, &d, k);
+    }
+    p.release(crate::revision::ReleaseKind::Project, "For Info.", "Engineer");
+    crate::reports::regenerate_reports(&mut p, &[]);
+    p.touch();
+    p
+}
+
+/// Supply side of a power sheet: L1 L2 L3 N from the busbar into the motor protection breaker Q1
+/// at (120, 80), and the starter's own 24 V DC control supply (MCB F1, power supply G1) at
+/// x 320, sent to the control sheet as `24V-<hla>` / `0V-<hla>`; returns Q1.
+fn starter_feed(d: &mut Demo, s: Id) -> Id {
+    for (name, y) in [("L1", 40.0), ("L2", 48.0), ("L3", 56.0), ("N", 64.0)] {
+        let id = d.dev("SIG-IN", name);
+        d.place(id, 1, s, 28.0, y, 0);
+    }
+    d.wire(s, &[[28.0, 40.0], [320.0, 40.0], [320.0, 80.0]]);
+    d.wire(s, &[[120.0, 40.0], [120.0, 80.0]]);
+    d.wire(s, &[[28.0, 48.0], [128.0, 48.0], [128.0, 80.0]]);
+    d.wire(s, &[[28.0, 56.0], [136.0, 56.0], [136.0, 80.0]]);
+    d.wire(s, &[[28.0, 64.0], [328.0, 64.0], [328.0, 112.0]]);
+    let q1 = d.dev("MPCB-6.3A", "Q1");
+    d.func(q1, "Motor protection");
+    d.place(q1, 1, s, 120.0, 80.0, 0);
+    let f1 = d.dev("MCB-1P-C6", "F1");
+    d.func(f1, "Control supply");
+    d.place(f1, 1, s, 320.0, 80.0, 0);
+    let g1 = d.dev("PSU-24DC-5A", "G1");
+    d.func(g1, "24 V DC control");
+    d.place(g1, 1, s, 320.0, 112.0, 0);
+    d.wire(s, &[[320.0, 92.0], [320.0, 112.0]]);
+    d.wire(s, &[[320.0, 136.0], [320.0, 152.0], [352.0, 152.0]]);
+    d.wire(s, &[[328.0, 136.0], [328.0, 164.0], [352.0, 164.0]]);
+    let hla = d.hla.clone();
+    let o24 = d.dev("SIG-OUT", &format!("24V-{hla}"));
+    d.place(o24, 1, s, 352.0, 152.0, 0);
+    let o0 = d.dev("SIG-OUT", &format!("0V-{hla}"));
+    d.place(o0, 1, s, 352.0, 164.0, 0);
+    q1
+}
+
+/// Three terminals X1:first.. at (x, y) and (x+8, y), (x+16, y).
+fn starter_terms(d: &mut Demo, s: Id, x: f32, y: f32, first: usize) {
+    for i in 0..3 {
+        let t = d.term("TB-2.5-GY", "X1", &(first + i).to_string());
+        // one strip tag per group; the terminal numbers tell the rest apart
+        d.p.devices.get_mut(&t).unwrap().hide_name = i > 0;
+        d.place(t, 1, s, x + 8.0 * i as f32, y, 0);
+    }
+}
+
+/// Control sheet supply from the power sheet: 24 V rail at y 40 (to x `top`) and 0 V rail at
+/// y 256 (to x `bottom`).
+fn starter_supply(d: &mut Demo, s: Id, top: f32, bottom: f32) {
+    let hla = d.hla.clone();
+    let i24 = d.dev("SIG-IN", &format!("24V-{hla}"));
+    d.place(i24, 1, s, 28.0, 40.0, 0);
+    let i0 = d.dev("SIG-IN", &format!("0V-{hla}"));
+    d.place(i0, 1, s, 28.0, 256.0, 0);
+    d.wire(s, &[[28.0, 40.0], [top, 40.0]]);
+    d.wire(s, &[[28.0, 256.0], [bottom, 256.0]]);
+}
+
+/// Q1 auxiliary contact, stop S1 and the first start button down the column x = 100; returns
+/// (Q1 ready contact placed, S1). The start button sits at y 100..112.
+fn starter_stop_start(d: &mut Demo, s: Id, q1: Id, start: &str) -> Id {
+    d.place(q1, 2, s, 100.0, 52.0, 0);
+    let s1 = d.dev("PB-NC-RD", "S1");
+    d.func(s1, "Stop");
+    d.place(s1, 1, s, 100.0, 76.0, 0);
+    let s2 = d.dev("PB-NO-GN", "S2");
+    d.func(s2, start);
+    d.place(s2, 1, s, 100.0, 100.0, 0);
+    d.wire(s, &[[100.0, 40.0], [100.0, 52.0]]);
+    d.wire(s, &[[100.0, 64.0], [100.0, 76.0]]);
+    d.wire(s, &[[100.0, 88.0], [100.0, 100.0]]);
+    s2
+}
+
+/// Self-holding contact (gate 3, NO) of `k` beside a start button at (x, 100): taps the column
+/// above (y 92) and below (y 124) the button.
+fn starter_seal(d: &mut Demo, s: Id, k: Id, x: f32) {
+    d.place(k, 3, s, x + 24.0, 100.0, 0);
+    d.wire(s, &[[x, 92.0], [x + 24.0, 92.0], [x + 24.0, 100.0]]);
+    d.wire(s, &[[x + 24.0, 112.0], [x + 24.0, 124.0], [x, 124.0]]);
+}
+
+fn starter_dol(d: &mut Demo, s1: Id, s2: Id) {
+    // ── power ──
+    let q1 = starter_feed(d, s1);
+    let k1 = d.dev("CTR-09-24DC", "K1");
+    d.func(k1, "Line contactor");
+    d.place(k1, 2, s1, 120.0, 108.0, 0);
+    starter_terms(d, s1, 120.0, 136.0, 1);
+    let m1 = d.dev("MOT-1.5KW-400V", "M1");
+    d.func(m1, "Pump P1");
+    d.p.devices.get_mut(&m1).unwrap().loc = "FIELD".into();
+    d.place(m1, 1, s1, 120.0, 168.0, 0);
+    for x in [120.0, 128.0, 136.0] {
+        d.wire(s1, &[[x, 96.0], [x, 108.0]]);
+        d.wire(s1, &[[x, 120.0], [x, 136.0]]);
+        d.wire(s1, &[[x, 144.0], [x, 168.0]]);
+    }
+    // ── control ──
+    starter_supply(d, s2, 196.0, 196.0);
+    starter_stop_start(d, s2, q1, "Start");
+    d.wire(s2, &[[100.0, 112.0], [100.0, 196.0]]);
+    d.place(k1, 1, s2, 100.0, 196.0, 0);
+    d.wire(s2, &[[100.0, 208.0], [100.0, 256.0]]);
+    starter_seal(d, s2, k1, 100.0);
+    // running lamp across the coil
+    let p1 = d.dev("LMP-24V-GN", "P1");
+    d.func(p1, "Running");
+    d.place(p1, 1, s2, 148.0, 196.0, 0);
+    d.wire(s2, &[[100.0, 172.0], [148.0, 172.0], [148.0, 196.0]]);
+    d.wire(s2, &[[148.0, 208.0], [148.0, 256.0]]);
+    // stopped lamp through the contactor's NC contact
+    d.place(k1, 4, s2, 196.0, 100.0, 0);
+    let p2 = d.dev("LMP-24V-RD", "P2");
+    d.func(p2, "Stopped");
+    d.place(p2, 1, s2, 196.0, 196.0, 0);
+    d.wire(s2, &[[196.0, 40.0], [196.0, 100.0]]);
+    d.wire(s2, &[[196.0, 112.0], [196.0, 196.0]]);
+    d.wire(s2, &[[196.0, 208.0], [196.0, 256.0]]);
+}
+
+fn starter_rdol(d: &mut Demo, s1: Id, s2: Id) {
+    // ── power: K1 forward, K2 reverse with L1 and L3 swapped ──
+    let q1 = starter_feed(d, s1);
+    let k1 = d.dev("CTR-09-24DC", "K1");
+    d.func(k1, "Forward");
+    d.place(k1, 2, s1, 120.0, 120.0, 0);
+    let k2 = d.dev("CTR-09-24DC", "K2");
+    d.func(k2, "Reverse");
+    d.place(k2, 2, s1, 200.0, 120.0, 0);
+    for x in [120.0, 128.0, 136.0] {
+        d.wire(s1, &[[x, 96.0], [x, 120.0]]);
+        d.wire(s1, &[[x, 132.0], [x, 160.0]]);
+        d.wire(s1, &[[x, 168.0], [x, 192.0]]);
+    }
+    d.wire(s1, &[[120.0, 100.0], [216.0, 100.0], [216.0, 120.0]]);
+    d.wire(s1, &[[128.0, 104.0], [208.0, 104.0], [208.0, 120.0]]);
+    d.wire(s1, &[[136.0, 108.0], [200.0, 108.0], [200.0, 120.0]]);
+    d.wire(s1, &[[200.0, 132.0], [200.0, 148.0], [120.0, 148.0]]);
+    d.wire(s1, &[[208.0, 132.0], [208.0, 152.0], [128.0, 152.0]]);
+    d.wire(s1, &[[216.0, 132.0], [216.0, 156.0], [136.0, 156.0]]);
+    starter_terms(d, s1, 120.0, 160.0, 1);
+    let m1 = d.dev("MOT-1.5KW-400V", "M1");
+    d.func(m1, "Penstock actuator");
+    d.p.devices.get_mut(&m1).unwrap().loc = "FIELD".into();
+    d.place(m1, 1, s1, 120.0, 192.0, 0);
+    // ── control: start forward / reverse, each locked out by the other contactor ──
+    starter_supply(d, s2, 100.0, 228.0);
+    let s2f = starter_stop_start(d, s2, q1, "Start forward");
+    let _ = s2f;
+    d.wire(s2, &[[100.0, 112.0], [100.0, 136.0]]);
+    d.place(k2, 4, s2, 100.0, 136.0, 0);
+    d.wire(s2, &[[100.0, 148.0], [100.0, 196.0]]);
+    d.place(k1, 1, s2, 100.0, 196.0, 0);
+    d.wire(s2, &[[100.0, 208.0], [100.0, 256.0]]);
+    starter_seal(d, s2, k1, 100.0);
+    let s3 = d.dev("PB-NO-GN", "S3");
+    d.func(s3, "Start reverse");
+    d.wire(s2, &[[124.0, 92.0], [180.0, 92.0], [180.0, 100.0]]);
+    d.place(s3, 1, s2, 180.0, 100.0, 0);
+    d.wire(s2, &[[180.0, 112.0], [180.0, 136.0]]);
+    d.place(k1, 4, s2, 180.0, 136.0, 0);
+    d.wire(s2, &[[180.0, 148.0], [180.0, 196.0]]);
+    d.place(k2, 1, s2, 180.0, 196.0, 0);
+    d.wire(s2, &[[180.0, 208.0], [180.0, 256.0]]);
+    d.place(k2, 3, s2, 204.0, 100.0, 0);
+    d.wire(s2, &[[180.0, 96.0], [204.0, 96.0], [204.0, 100.0]]);
+    d.wire(s2, &[[204.0, 112.0], [204.0, 124.0], [180.0, 124.0]]);
+    // direction lamps across the coils
+    for (x, tap, name, what) in [(148.0, 100.0, "P1", "Running forward"), (228.0, 180.0, "P2", "Running reverse")] {
+        let lp = d.dev("LMP-24V-GN", name);
+        d.func(lp, what);
+        d.place(lp, 1, s2, x, 196.0, 0);
+        d.wire(s2, &[[tap, 172.0], [x, 172.0], [x, 196.0]]);
+        d.wire(s2, &[[x, 208.0], [x, 256.0]]);
+    }
+}
+
+fn starter_sd(d: &mut Demo, s1: Id, s2: Id) {
+    // ── power: K1 line, K2 delta, K3 star ──
+    let q1 = starter_feed(d, s1);
+    let k1 = d.dev("CTR-09-24DC", "K1");
+    d.func(k1, "Line contactor");
+    d.place(k1, 2, s1, 120.0, 108.0, 0);
+    let k2 = d.dev("CTR-09-24DC", "K2");
+    d.func(k2, "Delta contactor");
+    d.place(k2, 2, s1, 200.0, 140.0, 0);
+    let k3 = d.dev("CTR-09-24DC", "K3");
+    d.func(k3, "Star contactor");
+    d.place(k3, 2, s1, 264.0, 188.0, 0);
+    for x in [120.0, 128.0, 136.0] {
+        d.wire(s1, &[[x, 96.0], [x, 108.0]]);
+        d.wire(s1, &[[x, 120.0], [x, 136.0]]);
+        d.wire(s1, &[[x, 144.0], [x, 168.0]]);
+    }
+    starter_terms(d, s1, 120.0, 136.0, 1);
+    let m1 = d.dev("MOT-2.2KW-400D", "M1");
+    d.func(m1, "Blower");
+    d.p.devices.get_mut(&m1).unwrap().loc = "FIELD".into();
+    d.place(m1, 1, s1, 120.0, 168.0, 0);
+    // delta: U1-W2, V1-U2, W1-V2 through K2 and X1:4..6
+    d.wire(s1, &[[120.0, 132.0], [200.0, 132.0], [200.0, 140.0]]);
+    d.wire(s1, &[[128.0, 128.0], [208.0, 128.0], [208.0, 140.0]]);
+    d.wire(s1, &[[136.0, 124.0], [216.0, 124.0], [216.0, 140.0]]);
+    starter_terms(d, s1, 200.0, 164.0, 4);
+    for x in [200.0, 208.0, 216.0] {
+        d.wire(s1, &[[x, 152.0], [x, 164.0]]);
+    }
+    d.wire(s1, &[[200.0, 172.0], [200.0, 204.0], [136.0, 204.0], [136.0, 192.0]]);
+    d.wire(s1, &[[208.0, 172.0], [208.0, 212.0], [120.0, 212.0], [120.0, 192.0]]);
+    d.wire(s1, &[[216.0, 172.0], [216.0, 220.0], [128.0, 220.0], [128.0, 192.0]]);
+    // star point: K3 joins U2 V2 W2
+    d.wire(s1, &[[200.0, 176.0], [280.0, 176.0], [280.0, 188.0]]);
+    d.wire(s1, &[[208.0, 180.0], [272.0, 180.0], [272.0, 188.0]]);
+    d.wire(s1, &[[216.0, 184.0], [264.0, 184.0], [264.0, 188.0]]);
+    d.wire(s1, &[[264.0, 200.0], [272.0, 200.0]]);
+    d.wire(s1, &[[272.0, 200.0], [280.0, 200.0]]);
+    // ── control ──
+    starter_supply(d, s2, 100.0, 268.0);
+    starter_stop_start(d, s2, q1, "Start");
+    d.wire(s2, &[[100.0, 112.0], [100.0, 196.0]]);
+    d.place(k1, 1, s2, 100.0, 196.0, 0);
+    d.wire(s2, &[[100.0, 208.0], [100.0, 256.0]]);
+    starter_seal(d, s2, k1, 100.0);
+    // on-delay block on K1: star first, delta after the delay; star and delta lock each other out
+    let kt = d.dev("LADT2", "K4");
+    d.func(kt, "Star-delta delay (on K1)");
+    d.wire(s2, &[[100.0, 140.0], [160.0, 140.0], [160.0, 148.0]]);
+    d.wire(s2, &[[160.0, 140.0], [220.0, 140.0], [220.0, 148.0]]);
+    for (x, delay_gate, lock, coil) in [(160.0, 1, k2, k3), (220.0, 2, k3, k2)] {
+        d.place(kt, delay_gate, s2, x, 148.0, 0);
+        d.wire(s2, &[[x, 160.0], [x, 168.0]]);
+        d.place(lock, 4, s2, x, 168.0, 0);
+        d.wire(s2, &[[x, 180.0], [x, 196.0]]);
+        d.place(coil, 1, s2, x, 196.0, 0);
+        d.wire(s2, &[[x, 208.0], [x, 256.0]]);
+    }
+    let p1 = d.dev("LMP-24V-GN", "P1");
+    d.func(p1, "Running (delta)");
+    d.place(p1, 1, s2, 268.0, 196.0, 0);
+    d.wire(s2, &[[220.0, 188.0], [268.0, 188.0], [268.0, 196.0]]);
+    d.wire(s2, &[[268.0, 208.0], [268.0, 256.0]]);
+}
+
 /// A new project from one of the File ▸ New templates (G13). The template also sets the tree
 /// layout (G17) and the bill-of-material layout (G18).
 pub fn new_project(t: ProjectTemplate) -> Project {
+    if t == ProjectTemplate::StartersSample {
+        return starters_project(&library());
+    }
     let mut p = Project::new("Untitled");
     match t {
+        ProjectTemplate::StartersSample => unreachable!(),
         ProjectTemplate::ReferenceA3 => {
             p.add_sheet("0", "Cover sheet", DocType::Cover);
             p.add_sheet("1", "Circuit diagram", DocType::Schematic);

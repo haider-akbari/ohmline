@@ -642,15 +642,19 @@ pub enum ProjectTemplate {
     IecA3,
     /// Cover, table of contents, circuit diagram, BOM and terminal list on the utility frame.
     UtilitySet,
+    /// Sample: DOL, reversing DOL and star-delta starters, each under its own =HLA, on the DACI
+    /// A3 frame with its cover.
+    StartersSample,
 }
 
 impl ProjectTemplate {
-    pub const ALL: [ProjectTemplate; 3] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet];
+    pub const ALL: [ProjectTemplate; 4] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet, ProjectTemplate::StartersSample];
     pub fn label(self) -> &'static str {
         match self {
             ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
             ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
             ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
+            ProjectTemplate::StartersSample => "Sample – DOL, reversing DOL and star-delta starters (DACI A3)",
         }
     }
 }
