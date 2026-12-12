@@ -269,7 +269,7 @@ impl App {
     pub(crate) fn set_orientation(&mut self, rot: u8) {
         let target = rot;
         if let Some(Sel::Gate(gid)) = self.sel {
-            let cur = self.project.gates.get(&gid).map(|g| g.rot).unwrap_or(0);
+            let cur = self.project.gates.get(&gid).map(|g| self.project.gate_look(g)).unwrap_or(0);
             if cur == target {
                 return;
             }
@@ -593,7 +593,7 @@ impl App {
                 gate_no: g.gate_no,
                 dx: g.x - g0.x,
                 dy: g.y - g0.y,
-                rot: g.rot,
+                rot: self.project.gate_look(g),
                 function: d.function.clone(),
                 hla: d.hla.clone(),
                 loc: d.loc.clone(),
@@ -731,6 +731,7 @@ impl App {
                 g.x = at[0] + it.dx;
                 g.y = at[1] + it.dy;
                 g.rot = it.rot;
+                self.project.orient_gate(gid, it.rot);
                 first.get_or_insert(gid);
                 placed.push(gid);
             }
@@ -1348,6 +1349,7 @@ impl App {
                                     gi.x = at[0];
                                     gi.y = at[1];
                                     gi.rot = rot;
+                                    self.project.orient_gate(gid, rot);
                                     self.sel = Some(Sel::Gate(gid));
                                     self.extra_sel.clear();
                                 }
@@ -1393,6 +1395,7 @@ impl App {
                             gi.y = at[1];
                             gi.rot = rot;
                         }
+                        self.project.orient_gate(gate, rot);
                         self.project.touch();
                         if !self.settle_symbols(&[gate], "Placing") {
                             return;
@@ -1434,6 +1437,7 @@ impl App {
                                 gi.x = snap(mm[0], g);
                                 gi.y = snap(mm[1], g);
                                 gi.rot = rot;
+                                self.project.orient_gate(gid, rot);
                                 self.sel = Some(Sel::Gate(gid));
                                 self.extra_sel.clear();
                             }

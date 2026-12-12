@@ -923,6 +923,15 @@ impl Library {
     pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
         self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)
     }
+    /// The symbol drawn for vertical use (E³'s `NAME¶Vertical`; `NAME@Vertical` is typed
+    /// more easily), if the library has one.
+    pub fn vertical_variant(&self, base: &str) -> Option<&SymbolDef> {
+        let base = base.split(['¶', '@']).next().unwrap_or(base);
+        self.symbols
+            .iter()
+            .filter(|s| s.name.len() > base.len() && s.name.starts_with(base) && { let rest = &s.name[base.len()..]; (rest.starts_with('¶') || rest.starts_with('@')) && rest[rest.chars().next().unwrap().len_utf8()..].eq_ignore_ascii_case("vertical") })
+            .max_by_key(|s| s.version)
+    }
     pub fn component(&self, name: &str, version: u32) -> Option<&ComponentDef> {
         self.components.iter().find(|c| c.name == name && c.version == version)
     }
@@ -2533,6 +2542,10 @@ pub struct GateInst {
     /// Drawn this many times the symbol's size (legends, overviews); 1 = as drawn.
     #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
     pub scale: f32,
+    /// Drawn with the symbol's vertical variant (`NAME¶Vertical`), which stands for the
+    /// symbol turned a quarter further than `rot`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub variant: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2810,6 +2823,25 @@ impl Project {
         let mut l: BTreeSet<String> = self.translations.values().flat_map(|m| m.keys().cloned()).collect();
         l.extend(self.library.components.iter().flat_map(|c| c.descriptions.keys().cloned()));
         l
+    }
+
+    /// The orientation a placement looks like, as the base symbol would be turned.
+    pub fn gate_look(&self, g: &GateInst) -> u8 {
+        if g.variant { crate::geom::rot_next(g.rot) } else { g.rot }
+    }
+    /// Turn a placement to look like the base symbol at `look`: a vertical look uses the
+    /// symbol's vertical variant (drawn a quarter turn back) when the library has one.
+    pub fn orient_gate(&mut self, gid: Id, look: u8) {
+        let has = self.gates.get(&gid).and_then(|g| self.devices.get(&g.device).and_then(|d| self.device_comp(d)).and_then(|c| c.gate(g.gate_no)).map(|gd| gd.symbol.clone())).map(|s| self.library.vertical_variant(&s).is_some()).unwrap_or(false);
+        if let Some(g) = self.gates.get_mut(&gid) {
+            if has && look & 1 == 1 {
+                g.variant = true;
+                g.rot = (look & crate::geom::MIRROR) | ((look + 3) & 3);
+            } else {
+                g.variant = false;
+                g.rot = look;
+            }
+        }
     }
 
     /// The attribute definition of a name: the project's own, else the built-in one.
@@ -3518,7 +3550,7 @@ impl Project {
         let dev = self.devices.get(&g.device)?;
         let comp = self.device_comp(dev)?;
         let gd = comp.gate(g.gate_no)?;
-        let sym = self.library.symbol(&gd.symbol)?;
+        let sym = if g.variant { self.library.vertical_variant(&gd.symbol).or_else(|| self.library.symbol(&gd.symbol))? } else { self.library.symbol(&gd.symbol)? };
         if g.scale > 0.0 && (g.scale - 1.0).abs() > 1e-4 {
             Some((comp, gd, std::borrow::Cow::Owned(sym.scaled(g.scale))))
         } else {
@@ -3745,7 +3777,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false },
             );
         }
         self.touch();

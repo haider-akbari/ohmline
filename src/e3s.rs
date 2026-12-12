@@ -961,7 +961,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
             let Some(y) = y else {
-                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0 });
+                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false });
                 continue;
             };
             let sheet = sheet_id[&db.u(y, 56)];
@@ -1006,7 +1006,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     }
                 }
             }
-            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0 });
+            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0, variant: false });
             // pictures in the symbol (logos): sheet images at the placement
             let pics: Vec<Prim> = prims(&db, db.u(y, 60)).into_iter().filter(|q| matches!(q, Prim::Image { .. })).collect();
             add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &pics);
@@ -1093,7 +1093,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let gid = p.alloc();
         let [x, yy] = pg.p(db.f8(y, 32), db.f8(y, 40));
         let rot = m_rot(placement_m(&db, y));
-        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0 });
+        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false });
         sum.gates += 1;
     }
     let _ = gate_nodes;

@@ -1482,7 +1482,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -1713,8 +1713,9 @@ impl App {
         let Some(Sel::Gate(gid)) = self.sel else { return };
         self.checkpoint();
         let att = self.attached_nodes(gid);
-        if let Some(g) = self.project.gates.get_mut(&gid) {
-            g.rot = f(g.rot);
+        if let Some(g) = self.project.gates.get(&gid) {
+            let look = f(self.project.gate_look(g));
+            self.project.orient_gate(gid, look);
         }
         let g = self.project.gates[&gid].clone();
         let pos = self.gate_pin_positions(&g);

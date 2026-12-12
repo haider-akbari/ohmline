@@ -1191,7 +1191,7 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     for g in &new_comp.gates {
         if !have.contains(&g.no) {
             let gid = p_sim.alloc();
-            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0 });
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false });
         }
     }
     if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
