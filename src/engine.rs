@@ -630,11 +630,7 @@ pub fn master_ref(p: &Project, g: &GateInst) -> String {
     if let (Some(sid), Some((_, gd, sym))) = (mg.sheet, p.gate_def(mg)) {
         if let Some(k) = gd.slaves.iter().position(|&s| s == g.gate_no) {
             if let Some((i, t)) = sym.texts.iter().enumerate().filter(|(_, t)| t.ttype == TextType::RefToSlave).nth(k) {
-                let mut at = xform([t.x, t.y], mg.rot, [mg.x, mg.y]);
-                if let Some(d) = mg.text_moves.get(&(i as u32)) {
-                    at = [at[0] + d[0], at[1] + d[1]];
-                }
-                return place_ref(p, sid, at, g.sheet);
+                return place_ref(p, sid, text_centre(mg, i, t), g.sheet);
             }
         }
     }
@@ -662,11 +658,28 @@ fn ref_text_place(p: &Project, g: &GateInst, tt: TextType) -> Option<(Id, [f32; 
     let sid = g.sheet?;
     let (_, _, sym) = p.gate_def(g)?;
     let (i, t) = sym.texts.iter().enumerate().find(|(i, t)| t.ttype == tt && g.texts.get(&(*i as u32)).map(|v| !v.is_empty()).unwrap_or(true))?;
+    Some((sid, text_centre(g, i, t)))
+}
+
+/// Where a placed symbol text stands, as E³ takes it for references: its anchor, inside the
+/// zone the text is written in.
+fn text_centre(g: &GateInst, i: usize, t: &TextSlot) -> [f32; 2] {
     let mut at = xform([t.x, t.y], g.rot, [g.x, g.y]);
     if let Some(d) = g.text_moves.get(&(i as u32)) {
         at = [at[0] + d[0], at[1] + d[1]];
     }
-    Some((sid, at))
+    // the anchor, nudged into the text: one ending on a zone border is written in the zone
+    // before it
+    let half = 0.05;
+    let ax = xform([1.0, 0.0], g.rot, [0.0, 0.0]);
+    let flip = ax[0] < -0.5;
+    let dx = match (t.align, flip) {
+        (Align::Center, _) => 0.0,
+        (Align::Left, false) | (Align::Right, true) => half,
+        _ => -half,
+    };
+    // upward text stands on its baseline at the right of its middle line
+    if t.vertical { [at[0] + t.h / 2.0 - half, at[1] - dx] } else { [at[0] + dx, at[1]] }
 }
 
 #[derive(Clone, Debug)]

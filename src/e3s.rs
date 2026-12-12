@@ -36,6 +36,7 @@ const T_POINTS: u16 = 109;
 const T_PNG: u16 = 143;
 const T_PART: u16 = 2;
 const T_ITEM: u16 = 3;
+const T_ITEMPIN: u16 = 4;
 const T_FILL: u16 = 124;
 
 /// The records of an `.e3s` file.
@@ -637,6 +638,12 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     order.push(x);
                 }
             }
+            // E³'s own pin order: the sequence number of each pin's item pin (t4 @24), which
+            // the master's slave-pin texts count by
+            order.sort_by_key(|&pn| {
+                let ip = db.u(pn, 16);
+                if db.is(ip, T_ITEMPIN) { db.u(ip, 24) } else { u32::MAX }
+            });
             *v = order;
         }
         m
@@ -1568,7 +1575,59 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         let step = (v[v.len() - 1] - v[0]) / (v.len() - 1) as f32;
         (0..=v.len()).map(|i| v[0] - step / 2.0 + step * i as f32).collect()
     };
-    let (zx, zy) = (bounds(cols), bounds(rows));
+    let distinct = |v: &[f32]| {
+        let mut v = v.to_vec();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+        v.len()
+    };
+    let (ncols, nrows) = (distinct(&cols), distinct(&rows));
+    let (mut zx, mut zy) = (bounds(cols), bounds(rows));
+    // better: E³'s own zone borders, the short tick lines on the frame's edge, between the
+    // frame's outer lines (the first and last zones are often narrower than the rest)
+    // (x of a column tick, inner end of the tick) and (y of a row tick, inner end)
+    let (mut tx, mut ty): (Vec<(f32, f32)>, Vec<(f32, f32)>) = (vec![], vec![]);
+    let (pw, ph) = ((4200.0 / 10.0) as f32, (pg.h / 10.0) as f32);
+    for q in &g {
+        if let FrameGraphic::Line { a, b, .. } = q {
+            let (dx, dy) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+            if dx < 0.2 && dy > 1.0 && dy < 12.0 {
+                let (lo, hi) = (a[1].min(b[1]), a[1].max(b[1]));
+                if lo < 1.0 {
+                    tx.push((a[0], hi));
+                } else if hi > ph - 1.0 {
+                    tx.push((a[0], lo));
+                }
+            } else if dy < 0.2 && dx > 1.0 && dx < 12.0 {
+                let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+                if lo < 1.0 {
+                    ty.push((a[1], hi));
+                } else if hi > pw - 1.0 {
+                    ty.push((a[1], lo));
+                }
+            }
+        }
+    }
+    // the border: where the ticks end inside the page
+    let inner = |v: &[(f32, f32)], half: f32| {
+        let lo = v.iter().filter(|t| t.1 < half).map(|t| t.1).fold(f32::MIN, f32::max);
+        let hi = v.iter().filter(|t| t.1 > half).map(|t| t.1).fold(f32::MAX, f32::min);
+        (lo > f32::MIN && hi < f32::MAX).then_some((lo, hi))
+    };
+    let ticks = |v: &[(f32, f32)], lo: f32, hi: f32, n: usize| -> Option<Vec<f32>> {
+        let mut v: Vec<f32> = v.iter().map(|t| t.0).filter(|&x| x > lo + 1.0 && x < hi - 1.0).collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        (n >= 2 && v.len() + 1 == n).then(|| std::iter::once(lo).chain(v).chain(std::iter::once(hi)).collect())
+    };
+    if let (Some((x0, x1)), Some((y0, y1))) = (inner(&ty, pw / 2.0), inner(&tx, ph / 2.0)) {
+        if let Some(z) = ticks(&tx, x0, x1, ncols) {
+            zx = z;
+        }
+        if let Some(z) = ticks(&ty, y0, y1, nrows) {
+            zy = z;
+        }
+    }
     let border = if zx.len() > 1 && zy.len() > 1 { [zx[0], zy[0], zx[zx.len() - 1], zy[zy.len() - 1]] } else { [0.0, 0.0, (4200.0 / 10.0) as f32, (pg.h / 10.0) as f32] };
     // the title block: the highest long horizontal line in the bottom quarter; the note strip:
     // the leftmost long vertical line in the left tenth
