@@ -737,6 +737,15 @@ impl App {
         }
         // the copied connections, re-drawn between the pasted symbols (G30)
         let from_macro = self.paste_macro.take();
+        // every device of this insertion remembers the macro and the insertion (history IDs)
+        if let Some(m) = from_macro.as_ref().and_then(|n| self.lib.macro_def(n).or_else(|| self.project.library.macro_def(n))) {
+            let origin = MacroOrigin { guid: if m.guid.is_empty() { format!("name:{}", m.name) } else { m.guid.clone() }, name: m.name.clone(), revision: m.revision, instance: new_guid() };
+            for d in map.values() {
+                if let Some(dv) = self.project.devices.get_mut(d) {
+                    dv.origin = Some(origin.clone());
+                }
+            }
+        }
         let wires = if self.paste_wires.is_empty() && from_macro.is_none() { self.clip_wires.clone() } else { std::mem::take(&mut self.paste_wires) };
         let nwires = wires.len();
         for cw in wires {

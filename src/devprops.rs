@@ -257,6 +257,9 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(key_id, new_attr));
                 // the original's bottom options; "Don't purge if device is unused" works here
                 // (Purge leaves such devices alone), the others aren't available yet
+                if let Some(o) = &d.origin {
+                    ui.label(format!("From macro {} (revision {})", o.name, o.revision)).on_hover_text(format!("Macro ID {}\nInsertion {}", o.guid, o.instance));
+                }
                 ui.separator();
                 let mut keep = d.attributes.get("Don't purge").map(|v| v == "1").unwrap_or(false);
                 ui.horizontal(|ui| {

@@ -950,6 +950,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 // a terminal under its strip
                 parent: if r.term { strip_of_e3.get(&db.u(r.e3, 60)).copied() } else { None },
                 no_bom: has_attr(r.e3, "NotBOMRelevant"),
+                origin: None,
             },
         );
         if r.parent != 0 {
@@ -1086,6 +1087,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 sig_link: None,
                 parent: None,
                 no_bom: false,
+                origin: None,
             },
         );
         let gid = p.alloc();

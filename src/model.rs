@@ -506,7 +506,12 @@ pub struct MacroDef {
     pub description: String,
     pub items: Vec<MacroItem>,
     #[serde(default)]
-    pub wires: Vec<MacroWire>,
+    pub wires: Vec<MacroWire>,    /// The macro's identity, kept across renames and edits; given when first stored.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guid: String,
+    /// Counts up each time the macro is stored again.
+    #[serde(default)]
+    pub revision: u32,
 }
 
 /// A terminal strip: its terminals are devices whose `parent` is the strip. The strip's
@@ -965,10 +970,17 @@ impl Library {
         self.macros.iter().find(|m| m.name == name)
     }
     /// Store or replace a macro by name (G37).
-    pub fn save_macro(&mut self, m: MacroDef) {
+    pub fn save_macro(&mut self, mut m: MacroDef) {
         if let Some(x) = self.macros.iter_mut().find(|x| x.name == m.name) {
+            // the same macro, one revision on
+            m.guid = if x.guid.is_empty() { new_guid() } else { x.guid.clone() };
+            m.revision = x.revision + 1;
             *x = m;
         } else {
+            if m.guid.is_empty() {
+                m.guid = new_guid();
+            }
+            m.revision = m.revision.max(1);
             self.macros.push(m);
         }
     }
@@ -2176,6 +2188,20 @@ pub struct Device {
     /// Left out of the bill of material (a part already supplied with its assembly).
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_bom: bool,
+    /// The macro this device was inserted from, and which insertion (E³'s history IDs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MacroOrigin>,
+}
+
+/// Where a device came from: a macro (by its GUID, as it was at that revision) and the one
+/// insertion it was part of, so every reuse of a circuit can be found and compared.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroOrigin {
+    pub guid: String,
+    pub name: String,
+    pub revision: u32,
+    /// one GUID per insertion: the devices dropped together share it
+    pub instance: String,
 }
 
 /// A device pin (G41 core ends).
@@ -2633,6 +2659,20 @@ impl Project {
         let mut l: BTreeSet<String> = self.translations.values().flat_map(|m| m.keys().cloned()).collect();
         l.extend(self.library.components.iter().flat_map(|c| c.descriptions.keys().cloned()));
         l
+    }
+
+    /// Every insertion of a macro in the project: instance GUID → (revision, devices).
+    pub fn macro_uses(&self, m: &MacroDef) -> BTreeMap<String, (u32, Vec<Id>)> {
+        let mut out: BTreeMap<String, (u32, Vec<Id>)> = BTreeMap::new();
+        for d in self.devices.values() {
+            let Some(o) = &d.origin else { continue };
+            let same = if m.guid.is_empty() { o.guid == format!("name:{}", m.name) } else { o.guid == m.guid };
+            if same {
+                let e = out.entry(o.instance.clone()).or_insert((o.revision, vec![]));
+                e.1.push(d.id);
+            }
+        }
+        out
     }
 
     /// A part's description in the drawing language: its own translation, else the
@@ -3506,6 +3546,7 @@ impl Project {
             sig_link: None,
             parent: None,
             no_bom: false,
+            origin: None,
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -4872,6 +4913,25 @@ impl Project {
             self.attributes.entry(k).or_insert(v);
         }
     }
+}
+
+/// A new random GUID (8-4-4-4-12 hex), from the clock and a per-run counter.
+pub fn new_guid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    #[cfg(not(target_arch = "wasm32"))]
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    #[cfg(target_arch = "wasm32")]
+    let t = (crate::web::now_ms() * 1000.0) as u64;
+    let next = || {
+        // splitmix64 over clock + counter
+        let mut z = STATE.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed).wrapping_add(t);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let (a, b) = (next(), next());
+    format!("{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}", a >> 32, (a >> 16) & 0xffff, a & 0xfff, 0x8000 | (b >> 48) & 0x3fff, b & 0xffff_ffff_ffff)
 }
 
 pub fn today() -> String {

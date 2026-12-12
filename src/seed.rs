@@ -1965,7 +1965,7 @@ pub fn add_missing_components(lib: &mut Library) -> usize {
 fn macro_chain(name: &str, desc: &str, parts: &[(&str, u32)], lead: f32) -> MacroDef {
     let syms = symbols();
     let comps = components();
-    let mut m = MacroDef { name: name.into(), description: desc.into(), items: vec![], wires: vec![] };
+    let mut m = MacroDef { name: name.into(), description: desc.into(), items: vec![], wires: vec![], guid: String::new(), revision: 0 };
     let mut prev_bottom: Vec<[f32; 2]> = vec![];
     let mut y = 0.0;
     for (i, (cn, gno)) in parts.iter().enumerate() {

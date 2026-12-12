@@ -2839,6 +2839,26 @@ mod tests {
     }
 
     #[test]
+    fn macros_keep_their_id_and_insertions_are_traced() {
+        let mut lib = Library::default();
+        lib.save_macro(MacroDef { name: "DOL".into(), ..Default::default() });
+        let g = lib.macros[0].guid.clone();
+        assert_eq!((g.len(), lib.macros[0].revision), (36, 1));
+        lib.save_macro(MacroDef { name: "DOL".into(), ..Default::default() });
+        assert_eq!((lib.macros[0].guid.clone(), lib.macros[0].revision), (g.clone(), 2));
+        assert_ne!(new_guid(), new_guid());
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let ids: Vec<Id> = p.devices.keys().take(3).copied().collect();
+        for (k, id) in ids.iter().enumerate() {
+            p.devices.get_mut(id).unwrap().origin = Some(MacroOrigin { guid: g.clone(), name: "DOL".into(), revision: 1, instance: if k < 2 { "a".into() } else { "b".into() } });
+        }
+        let uses = p.macro_uses(&lib.macros[0]);
+        assert_eq!(uses.len(), 2);
+        assert_eq!(uses["a"].1.len(), 2);
+        assert!(uses.values().all(|u| u.0 < lib.macros[0].revision));
+    }
+
+    #[test]
     fn wires_must_fit_their_terminal() {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let d = compute(&p);

@@ -68,6 +68,7 @@ impl App {
             description: desc.trim().to_string(),
             items,
             wires: mwires,
+            ..Default::default()
         })
     }
 
@@ -141,6 +142,7 @@ impl App {
         let mut open = true;
         let mut insert = None;
         let mut delete = None;
+        let mut where_used: Option<String> = None;
         let mut save = false;
         let has_sel = !self.selected_gates().is_empty();
         crate::dialog::Dialog::new("Macros").open(&mut open).default_width(420.0).show(ctx, |ui| {
@@ -152,7 +154,16 @@ impl App {
                 for m in &self.lib.macros {
                     let on = st.pick.as_deref() == Some(m.name.as_str());
                     let devs = m.items.iter().map(|i| i.dev).collect::<std::collections::BTreeSet<_>>().len();
-                    let r = ui.selectable_label(on, format!("{}  ·  {} devices, {} wires", m.name, devs, m.wires.len())).on_hover_text(&m.description);
+                    // how often this project uses it, and how many of those are older revisions
+                    let uses = self.project.macro_uses(m);
+                    let old = uses.values().filter(|u| u.0 < m.revision).count();
+                    let used = match (uses.len(), old) {
+                        (0, _) => String::new(),
+                        (n, 0) => format!("  ·  used {n}×"),
+                        (n, o) => format!("  ·  used {n}× ({o} older revision)"),
+                    };
+                    let tip = format!("{}\nRevision {}  ·  ID {}", m.description, m.revision, if m.guid.is_empty() { "-" } else { &m.guid });
+                    let r = ui.selectable_label(on, format!("{}  ·  {} devices, {} wires{used}", m.name, devs, m.wires.len())).on_hover_text(tip);
                     if r.clicked() {
                         st.pick = Some(m.name.clone());
                     }
@@ -165,6 +176,9 @@ impl App {
                 let picked = st.pick.clone();
                 if ui.add_enabled(picked.is_some() && self.cur_sheet != 0, egui::Button::new("Insert")).clicked() {
                     insert = picked.clone();
+                }
+                if ui.add_enabled(picked.is_some(), egui::Button::new("Where used")).on_hover_text("List every insertion of this macro in the project").clicked() {
+                    where_used = picked.clone();
                 }
                 if ui.add_enabled(picked.is_some(), egui::Button::new("Delete")).clicked() {
                     delete = picked;
@@ -189,6 +203,18 @@ impl App {
                 ui.label(egui::RichText::new("Select symbols on the sheet first (frame-select to take the outgoing legs).").small());
             }
         });
+        if let Some(m) = where_used.and_then(|n| self.lib.macro_def(&n).cloned()) {
+            let uses = self.project.macro_uses(&m);
+            if uses.is_empty() {
+                self.log(format!("I - Macro {} is not used in this project", m.name));
+            }
+            for (inst, (rev, devs)) in uses {
+                let mut names: Vec<String> = devs.iter().filter_map(|d| self.project.devices.get(d)).map(|d| self.project.designation(d)).collect();
+                names.sort_by_key(|n| crate::reports::natural_key(n));
+                let note = if rev < m.revision { format!(" (revision {rev}, library has {})", m.revision) } else { String::new() };
+                self.log(format!("I - Macro {} insertion {}{note}: {}", m.name, &inst[..inst.len().min(8)], names.join(", ")));
+            }
+        }
         if let Some(n) = delete {
             self.lib.macros.retain(|m| m.name != n);
             self.save_library();
