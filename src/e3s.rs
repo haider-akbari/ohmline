@@ -1300,6 +1300,10 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     }
 
     // --- sheet-level lines, boxes and pictures ---
+    // In the supplied project, kind-6 graphics on schematic sheets are linked to FIELD_SHEET
+    // placements and have already become native `Field` objects above. The remaining kind-4/6
+    // graphics are on generated report pages, whose tables are rebuilt below; do not flatten them
+    // into guesses about generic shape kinds here.
     for &g in db.all(T_SHEETGR) {
         let Some(&sheet) = sheet_id.get(&db.u(g, 96)) else { continue };
         let kind = db.u(g, 12) >> 16;
@@ -1858,6 +1862,42 @@ mod tests {
         let js = serde_json::to_string(p).unwrap();
         let back: Project = serde_json::from_str(&js).unwrap();
         assert!(js == serde_json::to_string(&back).unwrap(), "project changed on save and reopen");
+    }
+
+    #[test]
+    fn g36_kind6_field_outline_is_an_editable_field_not_a_duplicate_shape() {
+        let d = file(&[
+            (100, string("1#64")),
+            (101, string("FIELD_SHEET#1")),
+            (200, obj(T_SHEET, 220, &[(12, 100)], &[])),
+            (
+                300,
+                obj(
+                    T_SHEET,
+                    220,
+                    &[(12, 101), (196, 400)],
+                    &[(80, 800.0), (88, 2100.0), (96, 1400.0), (104, 2600.0)],
+                ),
+            ),
+            (400, obj(T_PLACED, 144, &[(56, 200), (80, 500)], &[])),
+            (
+                500,
+                obj(
+                    T_SHEETGR,
+                    200,
+                    &[(12, ((6u32) << 16) | T_SHEETGR as u32), (88, 5), (96, 200), (124, 400)],
+                    &[],
+                ),
+            ),
+        ]);
+        let (mut p, _) = import("field.e3s", &d, Library::default()).unwrap();
+        assert_eq!(p.fields.len(), 1);
+        assert!(p.shapes.is_empty());
+        let field_id = *p.fields.keys().next().unwrap();
+        assert_eq!((p.fields[&field_id].lo, p.fields[&field_id].hi), ([80.0, 37.0], [140.0, 87.0]));
+        p.fields.get_mut(&field_id).unwrap().hi[0] += 10.0;
+        assert_eq!(p.fields[&field_id].hi[0], 150.0);
+        assert_round_trip(&p);
     }
 
     #[test]

@@ -18,6 +18,23 @@ pub(crate) const TITLE_ACTIVE: Color32 = Color32::from_rgb(196, 64, 52);
 const SEL: Rgb = [230, 110, 0];
 const NET_HI: Rgb = [0, 150, 60];
 
+/// Select the first imported sheet that contains actual schematic content, not merely a
+/// legend/layout page that E³ leaves classified as a schematic.
+fn initial_e3_sheet(project: &Project) -> Id {
+    project
+        .sheets
+        .iter()
+        .find(|sheet| {
+            sheet.doc_type == DocType::Schematic
+                && (project.wires.values().any(|wire| wire.sheet == sheet.id)
+                    || project.gates.values().any(|gate| gate.sheet == Some(sheet.id)))
+        })
+        .or_else(|| project.sheets.iter().find(|sheet| sheet.doc_type == DocType::Schematic))
+        .or_else(|| project.sheets.first())
+        .map(|sheet| sheet.id)
+        .unwrap_or(0)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Sel {
     Gate(Id),
@@ -922,7 +939,7 @@ impl App {
                 self.undo.clear();
                 self.redo.clear();
                 self.clear_selection();
-                self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).or(self.project.sheets.first()).map(|s| s.id).unwrap_or(0);
+                self.cur_sheet = initial_e3_sheet(&self.project);
                 self.open_sheets = if self.cur_sheet != 0 { vec![self.cur_sheet] } else { vec![] };
                 self.need_fit = true;
                 self.log(format!(
@@ -1180,8 +1197,8 @@ impl App {
             self.log("W - Open a sheet first before inserting a DXF drawing");
             return;
         }
-        let dg = match crate::dxf::import_dxf(name, text, 1.0) {
-            Ok(dg) => dg,
+        let (dg, omitted) = match crate::dxf::import_dxf_with_diagnostics(name, text, 1.0) {
+            Ok(result) => result,
             Err(e) => {
                 self.log(format!("E - Could not import DXF {name}: {e}"));
                 return;
@@ -1206,6 +1223,12 @@ impl App {
         self.clear_selection();
         self.sel = Some(Sel::Image(id));
         self.log(format!("I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}", n.0, n.1, if k < 1.0 { format!(", scaled to {:.0} %", k * 100.0) } else { String::new() }));
+        if !omitted.is_empty() {
+            self.log(format!(
+                "W - DXF '{name}' omitted unsupported or unresolved entities: {}",
+                crate::dxf::summarize_omitted(&omitted)
+            ));
+        }
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
@@ -2338,12 +2361,24 @@ pub(crate) fn c32(c: Rgb) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+fn canvas_stroke_width(width_mm: f32, zoom: f32) -> f32 {
+    // Keep sub-point engineering pen widths sub-point. A 1-point floor makes fine imported
+    // drawings much heavier on the canvas than they are in the PDF.
+    (width_mm * zoom).clamp(0.25, 6.0)
+}
+
+fn canvas_text_size(height_mm: f32, zoom: f32, em_scale: f32) -> f32 {
+    // Do not cull small but valid E3 labels at fit-to-view zoom. Keep them at a 1-point
+    // minimum instead of discarding everything below the old 3.2-point cutoff.
+    (height_mm * zoom * em_scale).max(1.0)
+}
+
 impl EguiPen {
     fn p(&self, q: [f32; 2]) -> Pos2 {
         self.origin + vec2(q[0] * self.z, q[1] * self.z)
     }
     fn w(&self, w: f32) -> f32 {
-        (w * self.z).clamp(1.0, 6.0)
+        canvas_stroke_width(w, self.z)
     }
 }
 
@@ -2445,8 +2480,8 @@ impl EguiPen {
     /// Text in a drawing font face; the em is 1.25 × the text height, as in the PDF.
     #[allow(clippy::too_many_arguments)]
     fn text_face(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, font: TextFont, bold: bool, italic: bool) {
-        let size = h * self.z * if crate::fonts::ready() { 1.25 } else { 1.3 };
-        if size < 3.2 || s.is_empty() {
+        let size = canvas_text_size(h, self.z, if crate::fonts::ready() { 1.25 } else { 1.3 });
+        if s.is_empty() {
             return;
         }
         let fam = crate::fonts::family(font, bold, italic);
@@ -2504,8 +2539,8 @@ impl EguiPen {
         self.painter.add(Shape::mesh(mesh));
     }
     fn text_styled_fallback(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
-        let size = h * self.z * 1.3;
-        if size < 3.2 || s.is_empty() {
+        let size = canvas_text_size(h, self.z, 1.3);
+        if s.is_empty() {
             return;
         }
         let fam = if st.font == TextFont::Mono { FontFamily::Monospace } else { FontFamily::Proportional };
@@ -3112,6 +3147,74 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn e3_import_starts_on_the_first_sheet_with_circuit_content() {
+        use crate::model::{DocType, GateInst, Project};
+
+        let mut project = Project::new("imported");
+        let _cover = project.add_sheet("1", "Cover", DocType::Cover);
+        let legend = project.add_sheet("3", "Symbol legend", DocType::Schematic);
+        let circuit = project.add_sheet("7", "Panel auxiliaries", DocType::Schematic);
+        let later_circuit = project.add_sheet("8", "Next circuit", DocType::Schematic);
+        let gate = project.alloc();
+        project.gates.insert(
+            gate,
+            GateInst {
+                id: gate,
+                device: 99,
+                gate_no: 1,
+                sheet: Some(circuit),
+                x: 0.0,
+                y: 0.0,
+                rot: 0,
+                text_moves: Default::default(),
+                texts: Default::default(),
+            },
+        );
+        let later_gate = project.alloc();
+        project.gates.insert(
+            later_gate,
+            GateInst {
+                id: later_gate,
+                device: 100,
+                gate_no: 1,
+                sheet: Some(later_circuit),
+                x: 0.0,
+                y: 0.0,
+                rot: 0,
+                text_moves: Default::default(),
+                texts: Default::default(),
+            },
+        );
+
+        assert_eq!(super::initial_e3_sheet(&project), circuit);
+        project.gates.clear();
+        let wire = project.alloc();
+        project.wires.insert(
+            wire,
+            crate::model::Wire {
+                id: wire,
+                sheet: circuit,
+                a: 0,
+                b: 0,
+                color: String::new(),
+                section: String::new(),
+            },
+        );
+        assert_eq!(super::initial_e3_sheet(&project), circuit);
+        project.wires.clear();
+        assert_eq!(super::initial_e3_sheet(&project), legend);
+    }
+
+    #[test]
+    fn fit_to_view_keeps_small_text_and_scales_fine_strokes() {
+        assert_eq!(super::canvas_text_size(1.0, 0.5, 1.25), 1.0);
+        assert_eq!(super::canvas_text_size(4.0, 0.5, 1.25), 2.5);
+        assert_eq!(super::canvas_stroke_width(0.25, 0.5), 0.25);
+        assert!(super::canvas_stroke_width(0.25, 0.5) < 1.0);
+        assert_eq!(super::canvas_stroke_width(20.0, 1.0), 6.0);
+    }
+
     #[test]
     fn g27_safe_save_replaces_the_file_and_leaves_no_temp() {
         let dir = std::env::temp_dir().join(format!("ohmline-save-{}", std::process::id()));
