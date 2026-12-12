@@ -343,6 +343,8 @@ pub struct App {
     pub(crate) show_status: bool,
     /// which side panels are open (kept between runs)
     pub(crate) layout: PanelLayout,
+    /// a pane's ✕ was clicked this frame (0 tree, 1 database, 2 messages)
+    pub(crate) pane_close: Option<u8>,
     /// Focus on the drawing: the layout to go back to
     pub(crate) focus_saved: Option<PanelLayout>,
     pub(crate) show_device_table: bool,
@@ -595,6 +597,7 @@ impl App {
             show_status: true,
             layout: crate::prefs::load("layout").unwrap_or_else(|| PanelLayout::for_width(ctx.content_rect().width())),
             focus_saved: None,
+            pane_close: None,
             show_device_table: false,
             devtable_filter: Default::default(),
             new_sheet: None,
@@ -2762,12 +2765,7 @@ impl eframe::App for App {
                 .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
                 .resizable(true)
                 .default_size(222.0)
-                .show(ui, |ui| {
-                    if Self::panel_close(ui, "Hide the messages and tables") {
-                        l.output = false;
-                    }
-                    self.bottom_area(ui)
-                });
+                .show(ui, |ui| self.bottom_area(ui));
         } else {
             egui::Panel::bottom("output_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2782,12 +2780,7 @@ impl eframe::App for App {
                 .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
                 .resizable(true)
                 .default_size(372.0)
-                .show(ui, |ui| {
-                    if Self::panel_close(ui, "Hide the project tree") {
-                        l.tree = false;
-                    }
-                    self.left_panel(ui)
-                });
+                .show(ui, |ui| self.left_panel(ui));
         } else {
             egui::Panel::left("tree_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
                 if Self::panel_strip(ui, "▸", "Show the project tree") {
@@ -2800,18 +2793,19 @@ impl eframe::App for App {
                 .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 4)))
                 .resizable(true)
                 .default_size(366.0)
-                .show(ui, |ui| {
-                    if Self::panel_close(ui, "Hide the component database") {
-                        l.database = false;
-                    }
-                    self.right_panel(ui)
-                });
+                .show(ui, |ui| self.right_panel(ui));
         } else {
             egui::Panel::right("database_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
                 if Self::panel_strip(ui, "◂", "Show the component database") {
                     l.database = true;
                 }
             });
+        }
+        match self.pane_close.take() {
+            Some(0) => l.tree = false,
+            Some(1) => l.database = false,
+            Some(2) => l.output = false,
+            _ => {}
         }
         if l != self.layout {
             self.focus_saved = None;
@@ -2894,14 +2888,6 @@ impl App {
         ui.add(egui::Button::new(egui::RichText::new(glyph).size(13.0)).frame(false)).on_hover_text(tip).clicked()
     }
 
-    /// The × in a panel's top right corner that closes it.
-    fn panel_close(ui: &mut egui::Ui, tip: &str) -> bool {
-        let r = egui::Rect::from_min_size(egui::pos2(ui.max_rect().right() - 18.0, ui.max_rect().top() - 2.0), egui::vec2(16.0, 16.0));
-        let resp = ui.interact(r, ui.scope_id().with(("panel_close", tip)), Sense::click()).on_hover_text(tip);
-        let col = if resp.hovered() { Color32::from_rgb(196, 43, 28) } else { Color32::from_gray(110) };
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "×", FontId::proportional(14.0), col);
-        resp.clicked()
-    }
 }
 
 /// File commands that replace or close the project.

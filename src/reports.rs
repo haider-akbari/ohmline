@@ -302,6 +302,7 @@ pub fn connections(p: &Project, d: &Derived, wn: &crate::engine::WireNet, ends: 
 /// same assignment (`=`) and location (`+`) as the terminal itself. When every destination is
 /// on the same side of that rule (all in the cabinet, or all outside) the location says
 /// nothing, so the drawn sides decide: node 1 internal, node 2 external.
+#[allow(dead_code)] // the engine tests ask for one terminal
 pub fn terminal_sides(p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<String>; 2] {
     terminal_sides_in(&ReachIndex::new(p, d), p, d, t, g)
 }
@@ -534,13 +535,6 @@ pub fn changes(p: &Project) -> Table {
     Table { title: "Modification list", header: vec!["Index", "Date", "Name", "Sheet", "Object", "Change"], rows }
 }
 
-/// Device pins reached from pin `start` along drawn connection lines on its sheet, not passing
-/// through any connection point of device `stop` (the terminal whose sides are asked for).
-/// Pins touching each other directly count as reached.
-pub fn reached_from(p: &Project, d: &Derived, start: usize, stop: Id) -> Vec<usize> {
-    ReachIndex::new(p, d).reached_from(d, start, stop)
-}
-
 type PosKey = (i64, i64);
 
 fn pos_key(q: [f32; 2]) -> PosKey {
@@ -570,7 +564,9 @@ impl ReachIndex {
         ReachIndex { at, adj }
     }
 
-    /// See `reached_from`.
+    /// Device pins reached from pin `start` along drawn connection lines on its sheet, not
+    /// passing through any connection point of device `stop` (the terminal whose sides are
+    /// asked for). Pins touching each other directly count as reached.
     pub fn reached_from(&self, d: &Derived, start: usize, stop: Id) -> Vec<usize> {
         let sp = &d.pins[start];
         let sheet = sp.sheet;
