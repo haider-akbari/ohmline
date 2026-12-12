@@ -540,6 +540,9 @@ impl App {
                 if item(ui, "Update Project from Library", "", true) {
                     self.update_from_library();
                 }
+                if item(ui, "Save Components to Library...", "", true) {
+                    self.open_lib_export();
+                }
                 if item(ui, "Translations...", "", true) {
                     self.show_translations = true;
                 }

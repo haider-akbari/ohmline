@@ -20,6 +20,7 @@ impl App {
         self.panel_window(ctx);
         self.revision_windows(ctx);
         self.translations_window(ctx);
+        self.lib_export_window(ctx);
         let mut open = self.props.is_some();
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
@@ -1083,4 +1084,104 @@ impl App {
         });
         self.show_translations = open && !close_clicked;
     }
+
+    /// Open "Save Components to Library": every component of the project, new and changed
+    /// ones picked.
+    pub(crate) fn open_lib_export(&mut self) {
+        let mut d = LibExportDialog { this_sheet: false, frames: true, rows: vec![] };
+        d.refresh(&self.project, &self.lib, self.cur_sheet);
+        self.lib_export = Some(d);
+    }
+
+    pub(crate) fn lib_export_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.lib_export.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Save Components to Library").open(&mut open).default_width(640.0).resizable(true).show(ctx, |ui| {
+            ui.label("Copies the project's components, with the symbols they draw with, into the component database so other projects can use them.");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let mut changed = ui.radio_value(&mut d.this_sheet, false, "Whole project").changed();
+                changed |= ui.radio_value(&mut d.this_sheet, true, "This sheet only").changed();
+                if changed {
+                    d.refresh(&self.project, &self.lib, self.cur_sheet);
+                }
+                ui.separator();
+                ui.checkbox(&mut d.frames, "Plot frames too");
+            });
+            ui.horizontal(|ui| {
+                if ui.small_button("Pick new").clicked() {
+                    d.rows.iter_mut().for_each(|r| r.1 = r.0.state == LibState::New);
+                }
+                if ui.small_button("Pick all").clicked() {
+                    d.rows.iter_mut().for_each(|r| r.1 = r.0.state != LibState::Same);
+                }
+                if ui.small_button("Pick none").clicked() {
+                    d.rows.iter_mut().for_each(|r| r.1 = false);
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("lib_export_rows").striped(true).num_columns(5).show(ui, |ui| {
+                    for h in ["", "Component", "Description", "Devices", "In the library"] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for (r, on) in d.rows.iter_mut() {
+                        ui.add_enabled(r.state != LibState::Same, egui::Checkbox::without_text(on));
+                        ui.label(format!("{} v{}", r.name, r.version));
+                        ui.label(&r.description);
+                        ui.label(r.devices.to_string());
+                        let (txt, col) = match r.state {
+                            LibState::New => ("new", egui::Color32::from_rgb(0, 130, 0)),
+                            LibState::Same => ("already there", ui.visuals().weak_text_color()),
+                            LibState::Differs => ("differs: saving replaces it", egui::Color32::from_rgb(190, 90, 0)),
+                        };
+                        let t = if r.symbols_differ && r.state != LibState::Same { format!("{txt}; its symbols differ too") } else { txt.to_string() };
+                        ui.colored_label(col, t);
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.separator();
+            let n = d.rows.iter().filter(|r| r.1).count();
+            ui.label(format!("{n} of {} components picked", d.rows.len()));
+            answer = crate::dialog::buttons(ui, &[("Save to Library", n > 0 || d.frames), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                let picked: Vec<(String, u32)> = d.rows.iter().filter(|r| r.1).map(|r| (r.0.name.clone(), r.0.version)).collect();
+                let done = self.project.save_to_library(&mut self.lib, &picked, d.frames);
+                self.log(format!(
+                    "I - Library: {} components added, {} replaced, {} symbols and {} plot frames saved",
+                    done.components, done.replaced, done.symbols, done.frames
+                ));
+                if done != LibExportDone::default() {
+                    self.save_library();
+                }
+            }
+            Some(_) => {}
+            None if open => self.lib_export = Some(d),
+            None => {}
+        }
+    }
 }
+
+/// State of the "Save Components to Library" window.
+pub(crate) struct LibExportDialog {
+    pub this_sheet: bool,
+    pub frames: bool,
+    /// the components and whether each is picked
+    pub rows: Vec<(LibExportRow, bool)>,
+}
+
+impl LibExportDialog {
+    fn refresh(&mut self, p: &Project, lib: &Library, sheet: Id) {
+        let rows = p.library_export_rows(lib, if self.this_sheet { Some(sheet) } else { None });
+        self.rows = rows.into_iter().map(|r| {
+            let on = r.state == LibState::New;
+            (r, on)
+        }).collect();
+    }
+}
+

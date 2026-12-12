@@ -456,6 +456,120 @@ pub struct MacroDef {
     pub wires: Vec<MacroWire>,
 }
 
+/// How a project's component stands against the component database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibState {
+    /// not in the database yet
+    New,
+    /// the database has the same name and version, identical
+    Same,
+    /// the database has the same name and version, but it differs
+    Differs,
+}
+
+/// A component of a project that could be saved to the component database.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibExportRow {
+    pub name: String,
+    pub version: u32,
+    pub description: String,
+    pub devices: usize,
+    pub state: LibState,
+    /// its symbols differ from the database's symbols of the same name
+    pub symbols_differ: bool,
+}
+
+/// What `save_to_library` did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LibExportDone {
+    pub components: usize,
+    pub replaced: usize,
+    pub symbols: usize,
+    pub frames: usize,
+}
+
+impl Project {
+    /// The components the devices use (on `sheet` only, when given), with how each stands
+    /// against `lib`, sorted by name.
+    pub fn library_export_rows(&self, lib: &Library, sheet: Option<Id>) -> Vec<LibExportRow> {
+        let mut used: BTreeMap<(String, u32), usize> = BTreeMap::new();
+        for d in self.devices.values() {
+            if let Some(sid) = sheet {
+                if !self.gates.values().any(|g| g.device == d.id && g.sheet == Some(sid)) {
+                    continue;
+                }
+            }
+            *used.entry((d.component.clone(), d.comp_version)).or_default() += 1;
+        }
+        used.into_iter()
+            .filter_map(|((name, version), devices)| {
+                let c = self.library.component(&name, version)?;
+                let state = match lib.component(&name, version) {
+                    None => LibState::New,
+                    Some(l) if l == c => LibState::Same,
+                    Some(_) => LibState::Differs,
+                };
+                let symbols_differ = c.gates.iter().any(|g| match (self.library.symbol(&g.symbol), lib.symbol(&g.symbol)) {
+                    (Some(a), Some(b)) => a != b,
+                    _ => false,
+                });
+                Some(LibExportRow { name, version, description: c.description.clone(), devices, state, symbols_differ })
+            })
+            .collect()
+    }
+
+    /// Copy the components `picked` (name, version) and the symbols they draw with into
+    /// `lib`, replacing what `lib` has under the same name and version; with `frames`, the
+    /// plot frames the sheets use go along too.
+    pub fn save_to_library(&self, lib: &mut Library, picked: &[(String, u32)], frames: bool) -> LibExportDone {
+        let mut done = LibExportDone::default();
+        for (name, version) in picked {
+            let Some(c) = self.library.component(name, *version) else { continue };
+            for g in &c.gates {
+                let Some(sym) = self.library.symbol(&g.symbol) else { continue };
+                if lib.symbol(&sym.name) != Some(sym) {
+                    lib.symbols.retain(|x| !(x.name == sym.name && x.version == sym.version));
+                    lib.symbols.push(sym.clone());
+                    done.symbols += 1;
+                }
+            }
+            match lib.components.iter_mut().find(|x| x.name == c.name && x.version == c.version) {
+                Some(x) if x == c => {}
+                Some(x) => {
+                    *x = c.clone();
+                    done.replaced += 1;
+                }
+                None => {
+                    lib.components.push(c.clone());
+                    done.components += 1;
+                }
+            }
+        }
+        if frames {
+            // the frames the sheets name, and the project's own one for sheets naming none
+            let names: BTreeSet<&str> = self.sheets.iter().filter_map(|s| s.frame_name.as_deref()).filter(|n| !n.trim().is_empty()).collect();
+            let mut used: Vec<FrameDef> = names.into_iter().filter_map(|n| self.named_frame(n)).collect();
+            if self.sheets.iter().any(|s| s.frame_name.as_deref().map(|n| n.trim().is_empty()).unwrap_or(true)) && !used.iter().any(|f| f.name == self.frame.name) {
+                used.push(self.frame.clone());
+            }
+            for f in &used {
+                match lib.frames.iter_mut().find(|x| x.name == f.name) {
+                    Some(x) if x == f => {}
+                    Some(x) => {
+                        *x = f.clone();
+                        done.frames += 1;
+                    }
+                    None => {
+                        lib.frames.push(f.clone());
+                        done.frames += 1;
+                    }
+                }
+            }
+        }
+        done
+    }
+}
+
 impl Library {
     pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
         self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)

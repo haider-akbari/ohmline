@@ -378,6 +378,8 @@ pub struct App {
     pub(crate) term_plan_dialog: Option<TermPlanDialog>,
     /// Translations dictionary editor window (G45) + draft `(lang, key, val)` inputs.
     pub(crate) show_translations: bool,
+    /// "Save Components to Library" window: its rows (picked or not), this sheet only, frames too.
+    pub(crate) lib_export: Option<crate::dialogs::LibExportDialog>,
     pub(crate) tr_draft: (String, String, String),
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
@@ -619,6 +621,7 @@ impl App {
             pending_pin_warn: None,
             term_plan_dialog: None,
             show_translations: false,
+            lib_export: None,
             tr_draft: ("de".into(), String::new(), String::new()),
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
@@ -919,6 +922,7 @@ impl App {
                 if sum.unmapped_nodes > 0 {
                     self.log(format!("W - {} connection points could not be matched to a device pin", sum.unmapped_nodes));
                 }
+                self.log("I - Tools ▸ Save Components to Library... keeps the imported components for other projects".to_string());
             }
             Err(e) => self.log(format!("E - Could not import {name}: {e}")),
         }

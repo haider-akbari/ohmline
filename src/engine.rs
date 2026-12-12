@@ -2837,6 +2837,39 @@ mod tests {
     }
 
     #[test]
+    fn save_components_to_library() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        // a component the database does not know, drawn with a symbol of its own
+        let mut c = p.library.components[0].clone();
+        c.name = "E3:TEST".into();
+        c.version = 1;
+        let mut sym = p.library.symbol(&c.gates[0].symbol).unwrap().clone();
+        sym.name = "E3:TESTSYM".into();
+        c.gates.truncate(1);
+        c.gates[0].symbol = sym.name.clone();
+        p.library.symbols.push(sym);
+        p.library.components.push(c.clone());
+        let d = p.devices.values().next().unwrap().id;
+        p.devices.get_mut(&d).unwrap().component = c.name.clone();
+        p.devices.get_mut(&d).unwrap().comp_version = 1;
+        let mut lib = crate::seed::library();
+        let rows = p.library_export_rows(&lib, None);
+        let r = rows.iter().find(|r| r.name == "E3:TEST").unwrap();
+        assert_eq!(r.state, LibState::New);
+        let done = p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], true);
+        assert_eq!((done.components, done.replaced, done.symbols), (1, 0, 1));
+        assert!(lib.component("E3:TEST", 1).is_some() && lib.symbol("E3:TESTSYM").is_some());
+        assert!(lib.frames.iter().any(|f| f.name == p.frame.name));
+        // saved again: nothing to do; changed: replaced
+        assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Same);
+        assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], true), LibExportDone::default());
+        p.library.components.iter_mut().find(|x| x.name == "E3:TEST").unwrap().description = "changed".into();
+        assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Differs);
+        assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], false).replaced, 1);
+        assert_eq!(lib.component("E3:TEST", 1).unwrap().description, "changed");
+    }
+
+    #[test]
     fn starters_sample_three_hlas_on_the_daci_frame() {
         let p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let d = compute(&p);
