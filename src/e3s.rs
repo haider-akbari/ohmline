@@ -579,7 +579,9 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for &w in db.all(T_WIRE) {
             ymax = ymax.max(db.f8(w, 24)).max(db.f8(w, 40));
         }
-        [2100.0, 2970.0, 4200.0, 5940.0, 8410.0].into_iter().find(|&h| ymax <= h).unwrap_or(ymax.ceil())
+        // A3 at least: wires that all sit low on an A3 sheet do not make it A4 (the wires
+        // alone cannot tell the two apart)
+        [2970.0, 4200.0, 5940.0, 8410.0].into_iter().find(|&h| ymax <= h).unwrap_or(ymax.ceil())
     };
     let pg = Page::from_height(page_h);
     p.frame.paper = pg.paper;
@@ -1844,7 +1846,8 @@ mod tests {
 
     #[test]
     fn malformed_short_string_record_is_ignored_without_panicking() {
-        let db = Db::parse(&file(&[(1, vec![T_STR as u8, 0]), (2, vec![0; 4])])).unwrap();
+        let bytes = file(&[(1, vec![T_STR as u8, 0]), (2, vec![0; 4])]);
+        let db = Db::parse(&bytes).unwrap();
         assert_eq!(db.text(1), None);
         assert_eq!(db.s(1, 12), "");
     }
