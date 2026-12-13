@@ -53,3 +53,5 @@ readable PDF output without external libraries.
 |---|---|
 | Embedded documents on sheets (gap G47) | Images, DXF drawings and printing the sheet set already work. Wanted: attach any file (PDF, Word, Excel) to a sheet as an icon or preview that opens in its own program. Desktop can do this on every OS; live in-place OLE editing would be Windows-only. The web build can store the file in the project and offer it as a download. |
 | E³ project import (gap G36) | Partial: File ▸ Import reads `.e3s` (E³ 2021) into a new project; remaining differences are listed in the gap log. |
+| Electrical checks | Data and checks like E³'s `ECHECK_*` attributes: nominal and maximum current and voltage, voltage drop along a wire run, cross-section against load, resistance, power, temperature. The built-in attribute definitions already hold Rated/Max current and voltage, Power, Resistance and Max temperature; the checks that read them are not written. |
+| Report row templates | User-designed row symbols for report tables (E³'s `APK_LV_BOM_ROW`), instead of the fixed row layout. |
