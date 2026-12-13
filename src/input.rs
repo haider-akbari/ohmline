@@ -269,7 +269,7 @@ impl App {
     pub(crate) fn set_orientation(&mut self, rot: u8) {
         let target = rot;
         if let Some(Sel::Gate(gid)) = self.sel {
-            let cur = self.project.gates.get(&gid).map(|g| g.rot).unwrap_or(0);
+            let cur = self.project.gates.get(&gid).map(|g| self.project.gate_look(g)).unwrap_or(0);
             if cur == target {
                 return;
             }
@@ -593,10 +593,12 @@ impl App {
                 gate_no: g.gate_no,
                 dx: g.x - g0.x,
                 dy: g.y - g0.y,
-                rot: g.rot,
+                rot: self.project.gate_look(g),
                 function: d.function.clone(),
                 hla: d.hla.clone(),
                 loc: d.loc.clone(),
+                hidden: g.hidden.clone(),
+                scale: g.scale,
                 cut_gate: None,
             });
         }
@@ -731,12 +733,24 @@ impl App {
                 g.x = at[0] + it.dx;
                 g.y = at[1] + it.dy;
                 g.rot = it.rot;
+                g.hidden = it.hidden.clone();
+                g.scale = it.scale;
+                self.project.orient_gate(gid, it.rot);
                 first.get_or_insert(gid);
                 placed.push(gid);
             }
         }
         // the copied connections, re-drawn between the pasted symbols (G30)
         let from_macro = self.paste_macro.take();
+        // every device of this insertion remembers the macro and the insertion (history IDs)
+        if let Some(m) = from_macro.as_ref().and_then(|n| self.lib.macro_def(n).or_else(|| self.project.library.macro_def(n))) {
+            let origin = MacroOrigin { guid: if m.guid.is_empty() { format!("name:{}", m.name) } else { m.guid.clone() }, name: m.name.clone(), revision: m.revision, instance: new_guid() };
+            for d in map.values() {
+                if let Some(dv) = self.project.devices.get_mut(d) {
+                    dv.origin = Some(origin.clone());
+                }
+            }
+        }
         let wires = if self.paste_wires.is_empty() && from_macro.is_none() { self.clip_wires.clone() } else { std::mem::take(&mut self.paste_wires) };
         let nwires = wires.len();
         for cw in wires {
@@ -1339,6 +1353,7 @@ impl App {
                                     gi.x = at[0];
                                     gi.y = at[1];
                                     gi.rot = rot;
+                                    self.project.orient_gate(gid, rot);
                                     self.sel = Some(Sel::Gate(gid));
                                     self.extra_sel.clear();
                                 }
@@ -1384,6 +1399,7 @@ impl App {
                             gi.y = at[1];
                             gi.rot = rot;
                         }
+                        self.project.orient_gate(gate, rot);
                         self.project.touch();
                         if !self.settle_symbols(&[gate], "Placing") {
                             return;
@@ -1425,6 +1441,7 @@ impl App {
                                 gi.x = snap(mm[0], g);
                                 gi.y = snap(mm[1], g);
                                 gi.rot = rot;
+                                self.project.orient_gate(gid, rot);
                                 self.sel = Some(Sel::Gate(gid));
                                 self.extra_sel.clear();
                             }
@@ -1848,7 +1865,7 @@ impl App {
             if let Some(gi) = self.project.gates.get(gid) {
                 if gi.sheet == Some(self.cur_sheet) {
                     if let Some((_, _, sym)) = self.project.gate_def(gi) {
-                        render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], pen, SEL);
+                        render::draw_symbol_graphics(&sym, gi.rot, [gi.x, gi.y], pen, SEL);
                     }
                     if let Some((lo, hi)) = self.gate_bbox(gi) {
                         let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));
@@ -1961,13 +1978,13 @@ impl App {
                     .and_then(|gd| self.lib.symbol(&gd.symbol))
                     .or_else(|| self.project.library.component(name, *version).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
-                    render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
+                    render::draw_symbol_graphics(&sym, *rot, at, pen, BLUE);
                 }
             }
             Tool::PlaceGate { gate, rot } => {
                 if let Some(gi) = self.project.gates.get(gate) {
                     if let Some((_, _, sym)) = self.project.gate_def(gi) {
-                        render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
+                        render::draw_symbol_graphics(&sym, *rot, at, pen, BLUE);
                     }
                 }
             }
@@ -1983,14 +2000,14 @@ impl App {
                         .and_then(|c| c.gate(it.gate_no))
                         .and_then(|gd| self.project.library.symbol(&gd.symbol));
                     if let Some(sym) = sym {
-                        render::draw_symbol_graphics(sym, it.rot, [at[0] + it.dx, at[1] + it.dy], pen, BLUE);
+                        render::draw_symbol_graphics(&sym, it.rot, [at[0] + it.dx, at[1] + it.dy], pen, BLUE);
                     }
                 }
             }
             Tool::PlaceTerminal { strip, hla, loc, comp, version, rot } => {
                 let sym = self.project.library.component(comp, *version).or_else(|| self.lib.component(comp, *version)).and_then(|c| c.gates.first()).and_then(|gd| self.project.library.symbol(&gd.symbol).or_else(|| self.lib.symbol(&gd.symbol)));
                 if let Some(sym) = sym {
-                    render::draw_symbol_graphics(sym, *rot, at, pen, BLUE);
+                    render::draw_symbol_graphics(&sym, *rot, at, pen, BLUE);
                 }
                 let no = self.project.next_terminal_no_at(strip, hla, loc);
                 let s = self.project.settings.clone();

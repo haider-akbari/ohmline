@@ -604,12 +604,9 @@ impl App {
             let f = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(15.0, 10.0));
             p.rect_filled(f, 1.0, Color32::from_rgb(244, 204, 84));
             p.rect_stroke(f, 1.0, Stroke::new(1.0, Color32::from_rgb(176, 132, 30)), StrokeKind::Inside);
-        } else {
-            let b = Rect::from_min_size(pos2(ix + 2.0, cy - 5.0), vec2(10.0, 10.0));
-            p.rect_filled(b, 0.0, Color32::from_rgb(236, 242, 252));
-            p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(40, 90, 190)), StrokeKind::Inside);
         }
-        let tx = ix + 19.0;
+        // components and symbols carry no icon, only folders do
+        let tx = if folder { ix + 19.0 } else { ix + 2.0 };
         let col_x = rect.min.x + w * 0.66;
         if selected {
             p.rect_filled(Rect::from_min_max(pos2(tx - 2.0, rect.min.y), pos2(col_x - 2.0, rect.max.y)), 0.0, Color32::from_rgb(204, 228, 247));
@@ -915,7 +912,7 @@ impl App {
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let origin = area.center() - vec2(c[0] * z, c[1] * z);
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-        render::draw_symbol_graphics(sym, 0, [0.0, 0.0], &mut pen, render::INK);
+        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
         let sep = &self.project.settings;
         let mut lines: Vec<String> = vec![];
         if !dev.hla.is_empty() {
@@ -999,7 +996,7 @@ impl App {
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
             let origin = rect.center() - vec2(c[0] * z, c[1] * z);
             let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-            render::draw_symbol_graphics(sym, 0, [0.0, 0.0], &mut pen, render::INK);
+            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
             for n in &sym.nodes {
                 pen.circle([n.x, n.y], 0.5, 0.1, [0, 100, 220], Some([0, 100, 220]));
             }

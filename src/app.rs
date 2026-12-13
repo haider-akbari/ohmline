@@ -86,6 +86,9 @@ pub(crate) struct ClipItem {
     pub function: String,
     pub hla: String,
     pub loc: String,
+    /// Placement-local state that goes with the symbol: texts left out, and its scale.
+    pub hidden: std::collections::BTreeSet<u32>,
+    pub scale: f32,
     /// For a cut: the symbol taken off the sheet; pasting puts this same symbol back (same device)
     pub cut_gate: Option<Id>,
 }
@@ -384,6 +387,8 @@ pub struct App {
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
+    /// Device Table sort: column (0..5) and descending; usize::MAX = the designation order
+    pub(crate) devtable_sort: (usize, bool),
     /// Device Table rows ticked for a batch change, and the = / + to give them.
     pub(crate) devtable_sel: std::collections::BTreeSet<Id>,
     pub(crate) devtable_batch: (String, String),
@@ -395,6 +400,8 @@ pub struct App {
     pub(crate) term_plan_dialog: Option<TermPlanDialog>,
     /// Translations dictionary editor window (G45) + draft `(lang, key, val)` inputs.
     pub(crate) show_translations: bool,
+    pub(crate) show_attr_defs: bool,
+    pub(crate) dxf_wiz: Option<crate::dxfwiz::DxfWizard>,
     /// "Save Components to Library" window: its rows (picked or not), this sheet only, frames too.
     pub(crate) lib_export: Option<crate::dialogs::LibExportDialog>,
     /// Strip Properties: the strip being edited (its id names the original).
@@ -402,6 +409,8 @@ pub struct App {
     /// Make Assembly window.
     pub(crate) make_asm: Option<crate::dialogs::MakeAsmDialog>,
     pub(crate) tr_draft: (String, String, String),
+    /// The translation entry currently being edited; only its first live keystroke checkpoints.
+    pub(crate) translation_edit: Option<(String, String)>,
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
     pub(crate) lib_prompt: Option<LibPrompt>,
@@ -636,16 +645,20 @@ impl App {
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
+            devtable_sort: (usize::MAX, false),
             devtable_sel: Default::default(),
             devtable_batch: Default::default(),
             devtable_sheets: None,
             pending_pin_warn: None,
             term_plan_dialog: None,
             show_translations: false,
+            show_attr_defs: false,
+            dxf_wiz: None,
             lib_export: None,
             strip_edit: None,
             make_asm: None,
             tr_draft: ("de".into(), String::new(), String::new()),
+            translation_edit: None,
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
             lib_unsaved: false,
@@ -1188,45 +1201,9 @@ impl App {
         }
     }
 
-    /// Place DXF `text` as one vector item on the current sheet, fitted into the drawing area
-    /// when it is larger (G47). It is moved and resized like an image.
+    /// Open the DXF import wizard; OK puts the lines and texts on the sheet as shapes and texts.
     pub(crate) fn place_dxf(&mut self, name: &str, text: &str) {
-        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
-            self.log("W - Open a sheet first before inserting a DXF drawing");
-            return;
-        }
-        let (dg, omitted) = match crate::dxf::import_dxf_with_diagnostics(name, text, 1.0) {
-            Ok(result) => result,
-            Err(e) => {
-                self.log(format!("E - Could not import DXF {name}: {e}"));
-                return;
-            }
-        };
-        let sf = self.project.sheet_frame(self.cur_sheet);
-        let (lo, hi) = (sf.area_lo(), sf.frame_hi());
-        let (aw, ah) = ((hi[0] - lo[0] - 20.0).max(20.0), (sf.title_y() - lo[1] - 20.0).max(20.0));
-        let (mut w, mut h) = (dg.w.max(1.0), dg.h.max(1.0));
-        let k = (aw / w).min(ah / h).min(1.0);
-        w *= k;
-        h *= k;
-        let at = self.mouse_mm.unwrap_or([lo[0] + 10.0, lo[1] + 10.0]);
-        let g = self.project.settings.grid_mm;
-        let (x, y) = (snap(at[0], g).clamp(lo[0], (hi[0] - w).max(lo[0])), snap(at[1], g).clamp(lo[1], (sf.title_y() - h).max(lo[1])));
-        let n = (dg.graphics.len(), dg.texts.len());
-        self.checkpoint();
-        let id = self.project.alloc();
-        let empty = EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() };
-        self.project.images.insert(id, SheetImage { id, sheet: self.cur_sheet, x, y, w, h, name: name.to_string(), image: empty, dxf: Some(dg) });
-        self.project.touch();
-        self.clear_selection();
-        self.sel = Some(Sel::Image(id));
-        self.log(format!("I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}", n.0, n.1, if k < 1.0 { format!(", scaled to {:.0} %", k * 100.0) } else { String::new() }));
-        if !omitted.is_empty() {
-            self.log(format!(
-                "W - DXF '{name}' omitted unsupported or unresolved entities: {}",
-                crate::dxf::summarize_omitted(&omitted)
-            ));
-        }
+        self.open_dxf_wizard(name, text);
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
@@ -1314,7 +1291,7 @@ impl App {
                     answer = crate::dialog::buttons(ui, &[("Print", true), ("Cancel", true)]);
                     return;
                 }
-                ui.checkbox(&mut opts.pdf_a, "PDF/A-1b archival metadata & OutputIntent");
+                ui.checkbox(&mut opts.pdf_a, "PDF/A-1b (metadata, embedded fonts & ICC output intent)");
                 ui.checkbox(&mut opts.compress, "Compress pages and images (smaller file)");
                 ui.add_space(6.0);
                 ui.strong("Security");
@@ -1503,7 +1480,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -1734,8 +1711,9 @@ impl App {
         let Some(Sel::Gate(gid)) = self.sel else { return };
         self.checkpoint();
         let att = self.attached_nodes(gid);
-        if let Some(g) = self.project.gates.get_mut(&gid) {
-            g.rot = f(g.rot);
+        if let Some(g) = self.project.gates.get(&gid) {
+            let look = f(self.project.gate_look(g));
+            self.project.orient_gate(gid, look);
         }
         let g = self.project.gates[&gid].clone();
         let pos = self.gate_pin_positions(&g);
@@ -1752,6 +1730,33 @@ impl App {
         let grid = self.project.settings.grid_mm;
         self.project.orthogonalize(&moved, grid);
         self.settle_symbols(&[gid], "Rotating/mirroring");
+    }
+
+    /// Draw a placed symbol `scale` times its size. Its pins move with the scale, so the wires
+    /// attached to them follow (orthogonally), as when the symbol is turned.
+    pub(crate) fn rescale_gate(&mut self, gid: Id, scale: f32) {
+        if !(scale > 0.0) || !self.project.gates.contains_key(&gid) {
+            return;
+        }
+        let att = self.attached_nodes(gid);
+        if let Some(g) = self.project.gates.get_mut(&gid) {
+            g.scale = scale;
+        }
+        let g = self.project.gates[&gid].clone();
+        let pos = self.gate_pin_positions(&g);
+        let mut moved = vec![];
+        for (nid, no) in att {
+            if let Some(p) = pos.iter().find(|x| x.0 == no) {
+                if let Some(n) = self.project.nodes.get_mut(&nid) {
+                    moved.push((nid, [n.x, n.y]));
+                    n.x = p.1[0];
+                    n.y = p.1[1];
+                }
+            }
+        }
+        let grid = self.project.settings.grid_mm;
+        self.project.orthogonalize(&moved, grid);
+        self.settle_symbols(&[gid], "Scaling");
     }
 
     pub(crate) fn delete_selected(&mut self) {
@@ -1845,8 +1850,12 @@ impl App {
             Sel::Text(tid) => {
                 self.project.texts.remove(&tid);
             }
-            Sel::Label(..) => {
-                self.log("I - A designation belongs to its device: select the symbol to delete it");
+            // a symbol text: left out of this placement (Device Properties shows it again)
+            Sel::Label(g, slot) => {
+                if let Some(gi) = self.project.gates.get_mut(&g) {
+                    gi.hidden.insert(slot);
+                    self.log("I - Text hidden on this symbol (Device Properties ▸ Show hidden texts brings it back)");
+                }
             }
             Sel::Field(fid) => {
                 self.project.fields.remove(&fid);
@@ -2260,7 +2269,7 @@ impl App {
                 if let Some(gi) = self.project.gates.get(&g).cloned() {
                     if gi.sheet == Some(self.cur_sheet) {
                         if let Some((_, _, sym)) = self.project.gate_def(&gi) {
-                            render::draw_symbol_graphics(sym, gi.rot, [gi.x, gi.y], &mut pen, SEL);
+                            render::draw_symbol_graphics(&sym, gi.rot, [gi.x, gi.y], &mut pen, SEL);
                         }
                         if let Some((lo, hi)) = self.gate_bbox(&gi) {
                             let r = Rect::from_min_max(self.to_screen(rect, [lo[0] - 1.0, lo[1] - 1.0]), self.to_screen(rect, [hi[0] + 1.0, hi[1] + 1.0]));
@@ -2354,10 +2363,69 @@ pub(crate) fn c32(c: Rgb) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// Is the closed outline convex (every turn the same way)?
+fn is_convex(v: &[Pos2]) -> bool {
+    let n = v.len();
+    if n < 4 {
+        return true;
+    }
+    let mut sign = 0.0f32;
+    for i in 0..n {
+        let (a, b, c) = (v[i], v[(i + 1) % n], v[(i + 2) % n]);
+        let z = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if z.abs() < 1e-6 {
+            continue;
+        }
+        if sign == 0.0 {
+            sign = z.signum();
+        } else if z.signum() != sign {
+            return false;
+        }
+    }
+    true
+}
+
+/// A filled outline of any shape (nonzero winding, as the PDF's `B`), as one horizontal span
+/// per screen pixel row.
+fn scanline_fill(v: &[Pos2], col: Color32) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
+    let (y0, y1) = v.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
+    if v.len() < 3 || !(y1 > y0) || y1 - y0 > 8000.0 {
+        return mesh;
+    }
+    let n = v.len();
+    let mut xs: Vec<(f32, i32)> = vec![];
+    let mut y = y0.floor();
+    while y < y1 {
+        let yc = y + 0.5;
+        xs.clear();
+        for i in 0..n {
+            let (a, b) = (v[i], v[(i + 1) % n]);
+            if (a.y <= yc) != (b.y <= yc) {
+                let t = (yc - a.y) / (b.y - a.y);
+                xs.push((a.x + t * (b.x - a.x), if b.y > a.y { 1 } else { -1 }));
+            }
+        }
+        xs.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut wind = 0;
+        for k in 0..xs.len() {
+            let was = wind;
+            wind += xs[k].1;
+            if was == 0 && wind != 0 {
+                if let Some(end) = xs[k + 1..].iter().scan(wind, |w, e| { *w += e.1; Some((*w, e.0)) }).find(|(w, _)| *w == 0).map(|(_, x)| x) {
+                    mesh.add_colored_rect(Rect::from_min_max(pos2(xs[k].0, y), pos2(end, y + 1.0)), col);
+                }
+            }
+        }
+        y += 1.0;
+    }
+    mesh
+}
+
 fn canvas_stroke_width(width_mm: f32, zoom: f32) -> f32 {
-    // Keep sub-point engineering pen widths sub-point. A 1-point floor makes fine imported
-    // drawings much heavier on the canvas than they are in the PDF.
-    (width_mm * zoom).clamp(0.25, 6.0)
+    // at least one screen pixel: thinner lines are drawn faded (alpha), so a fit-to-view
+    // sheet of fine pens looks washed out
+    (width_mm * zoom).clamp(1.0, 6.0)
 }
 
 fn canvas_text_size(height_mm: f32, zoom: f32, em_scale: f32) -> f32 {
@@ -2394,14 +2462,44 @@ impl Pen for EguiPen {
         self.painter.circle_stroke(self.p(c), rr, Stroke::new(self.w(w), c32(col)));
     }
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>) {
-        let v: Vec<Pos2> = pts.iter().map(|q| self.p(*q)).collect();
-        if let Some(f) = fill {
-            self.painter.add(Shape::convex_polygon(v.clone(), c32(f), Stroke::NONE));
+        // repeated corners (an outline closed by repeating its first point) give egui's
+        // anti-aliasing a zero-length edge, whose normal shoots spikes across the sheet
+        let mut v: Vec<Pos2> = Vec::with_capacity(pts.len());
+        for q in pts {
+            let p = self.p(*q);
+            if v.last().map(|l: &Pos2| l.distance(p) > 0.01).unwrap_or(true) {
+                v.push(p);
+            }
         }
-        if closed {
-            self.painter.add(Shape::closed_line(v, Stroke::new(self.w(w), c32(c))));
-        } else {
-            self.painter.add(Shape::line(v, Stroke::new(self.w(w), c32(c))));
+        if (closed || fill.is_some()) && v.len() > 2 && v[0].distance(v[v.len() - 1]) <= 0.01 {
+            v.pop();
+        }
+        if v.len() < 2 {
+            return;
+        }
+        if let Some(f) = fill {
+            // no anti-aliasing fringe: egui's feathering pushes the corners of thin, sharp
+            // shapes (logos made of slivers) far out across the sheet
+            let mesh = if is_convex(&v) {
+                let mut m = egui::Mesh::default();
+                for q in &v {
+                    m.colored_vertex(*q, c32(f));
+                }
+                for i in 1..v.len() as u32 - 1 {
+                    m.add_triangle(0, i, i + 1);
+                }
+                m
+            } else {
+                scanline_fill(&v, c32(f))
+            };
+            self.painter.add(Shape::mesh(mesh));
+        }
+        // each edge on its own: a joined outline mitres sharp corners into long spikes
+        let stroke = Stroke::new(self.w(w), c32(c));
+        let n = v.len();
+        let edges = if closed || fill.is_some() { n } else { n - 1 };
+        for i in 0..edges {
+            self.painter.line_segment([v[i], v[(i + 1) % n]], stroke);
         }
     }
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
@@ -2512,10 +2610,15 @@ impl EguiPen {
             Align::Center => w / 2.0,
             Align::Right => w,
         };
+        // a galley's mesh has texel UVs: the tessellator divides them by the font atlas size,
+        // so a mesh drawn directly must do the same (or it samples outside the atlas: no text)
+        let [tw_px, th_px] = self.painter.ctx().fonts(|f| f.font_image_size());
+        let uvn = vec2(1.0 / tw_px.max(1) as f32, 1.0 / th_px.max(1) as f32);
         let mut mesh = egui::Mesh::default();
         for row in &galley.rows {
             let mut m = row.visuals.mesh.clone();
             for v in &mut m.vertices {
+                v.uv = pos2(v.uv.x * uvn.x, v.uv.y * uvn.y);
                 let (u, y) = ((v.pos.x + row.pos.x) * tw, v.pos.y + row.pos.y);
                 v.pos = if vertical {
                     // reading upwards: along the line is up the screen
@@ -3141,6 +3244,25 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 #[cfg(test)]
 mod tests {
     #[test]
+    fn translation_edits_clear_redo_once_and_checkpoint_each_field() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.redo.push(app.project.clone());
+        app.checkpoint_translation_edit("Pump".into(), "de".into());
+        assert!(app.redo.is_empty());
+        let first_checkpoint = app.undo.len();
+
+        app.project.translations.entry("Pump".into()).or_default().insert("de".into(), "Pumpe".into());
+        app.project.touch();
+        app.checkpoint_translation_edit("Pump".into(), "de".into());
+        assert_eq!(app.undo.len(), first_checkpoint, "one checkpoint for successive keystrokes in the same field");
+
+        app.finish_translation_edit();
+        app.checkpoint_translation_edit("Motor".into(), "de".into());
+        assert_eq!(app.undo.len(), first_checkpoint + 1, "a different edit transaction gets its own undo point");
+    }
+
+    #[test]
     fn e3_import_starts_on_the_first_sheet_with_circuit_content() {
         use crate::model::{DocType, GateInst, Project};
 
@@ -3162,6 +3284,9 @@ mod tests {
                 rot: 0,
                 text_moves: Default::default(),
                 texts: Default::default(),
+                hidden: Default::default(),
+                scale: 1.0,
+                variant: false,
             },
         );
         let later_gate = project.alloc();
@@ -3177,6 +3302,9 @@ mod tests {
                 rot: 0,
                 text_moves: Default::default(),
                 texts: Default::default(),
+                hidden: Default::default(),
+                scale: 1.0,
+                variant: false,
             },
         );
 
@@ -3200,11 +3328,27 @@ mod tests {
     }
 
     #[test]
+    fn concave_outlines_fill_inside_only() {
+        use eframe::egui::{pos2, Color32};
+        // an L: the notch at the top right stays empty
+        let l = [pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 5.0), pos2(20.0, 5.0), pos2(20.0, 10.0), pos2(0.0, 10.0)];
+        assert!(!super::is_convex(&l));
+        assert!(super::is_convex(&[pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 10.0), pos2(0.0, 10.0)]));
+        let m = super::scanline_fill(&l, Color32::BLACK);
+        let area: f32 = m.vertices.chunks(4).map(|q| {
+            let (lo, hi) = q.iter().fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(a, b), v| (a.min(v.pos), b.max(v.pos)));
+            (hi.x - lo.x) * (hi.y - lo.y)
+        }).sum();
+        assert!((area - 150.0).abs() < 1.0, "{area}");
+        assert!(m.vertices.iter().all(|v| !(v.pos.x > 10.5 && v.pos.y < 4.5)));
+    }
+
+    #[test]
     fn fit_to_view_keeps_small_text_and_scales_fine_strokes() {
         assert_eq!(super::canvas_text_size(1.0, 0.5, 1.25), 1.0);
         assert_eq!(super::canvas_text_size(4.0, 0.5, 1.25), 2.5);
-        assert_eq!(super::canvas_stroke_width(0.25, 0.5), 0.25);
-        assert!(super::canvas_stroke_width(0.25, 0.5) < 1.0);
+        assert_eq!(super::canvas_stroke_width(0.25, 0.5), 1.0);
+        assert_eq!(super::canvas_stroke_width(0.5, 4.0), 2.0);
         assert_eq!(super::canvas_stroke_width(20.0, 1.0), 6.0);
     }
 
@@ -3257,27 +3401,70 @@ mod tests {
     }
 
     #[test]
-    fn g47_dxf_drawing_placed_on_a_sheet_moves_like_an_image_and_exports() {
+    fn dxf_import_makes_editable_shapes_and_texts_within_the_sheet() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
         app.cur_sheet = sheet;
         let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n500\n21\n0\n0\nCIRCLE\n8\n0\n10\n250\n20\n100\n40\n50\n0\nTEXT\n8\n0\n10\n10\n20\n150\n40\n20\n1\nSIDE_VIEW_DXF\n0\nENDSEC\n0\nEOF\n";
-        let before = app.project.images.len();
+        let (shapes0, texts0, images0) = (app.project.shapes.len(), app.project.texts.len(), app.project.images.len());
         app.place_dxf("side.dxf", dxf);
-        assert_eq!(app.project.images.len(), before + 1);
-        let im = app.project.images.values().find(|i| i.dxf.is_some()).unwrap().clone();
-        assert!(im.w > 0.0 && im.h > 0.0);
-        // stays within the drawing area (a 500 mm line is scaled down)
+        // the wizard is open; nothing is on the sheet until OK
+        assert!(app.dxf_wiz.is_some());
+        assert_eq!(app.project.shapes.len(), shapes0);
+        let w = app.dxf_wiz.take().unwrap();
+        app.apply_dxf_wizard_for_test(&w);
+        // no image: a line and a circle as shapes, the text as a free text
+        assert_eq!(app.project.images.len(), images0);
+        assert_eq!(app.project.shapes.len(), shapes0 + 2);
+        assert_eq!(app.project.texts.len(), texts0 + 1);
+        let t = app.project.texts.values().find(|t| t.text == "SIDE_VIEW_DXF").unwrap();
         let sf = app.project.sheet_frame(sheet);
-        assert!(im.x + im.w <= sf.frame_hi()[0] + 0.01);
-        // round-trips through the project file
-        let json = serde_json::to_string(&app.project).unwrap();
-        let back: crate::model::Project = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.images.get(&im.id).and_then(|i| i.dxf.as_ref()).map(|d| d.graphics.len()), im.dxf.as_ref().map(|d| d.graphics.len()));
+        assert!(t.x >= sf.area_lo()[0] - 0.01 && t.x <= sf.frame_hi()[0]);
+        for sh in app.project.shapes.values().rev().take(2) {
+            for p in &sh.pts {
+                assert!(p[0] >= sf.area_lo()[0] - 0.01 && p[0] <= sf.frame_hi()[0] + 0.01, "{p:?}");
+            }
+        }
+        // they are selected, and the whole import undoes in one step
+        assert!(app.sel.is_some());
         app.refresh();
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
         assert!(pdf.contains("SIDE_VIEW_DXF"));
+        app.do_undo();
+        assert_eq!(app.project.shapes.len(), shapes0);
+        assert_eq!(app.project.texts.len(), texts0);
+    }
+
+    #[test]
+    fn dxf_import_scales_stroke_widths_with_the_drawing() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.cur_sheet = sheet;
+        // a 1 mm wide polyline, 1000 mm long
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n43\n1\n10\n0\n20\n0\n10\n1000\n20\n0\n0\nENDSEC\n0\nEOF\n";
+        app.place_dxf("w.dxf", dxf);
+        let mut w = app.dxf_wiz.take().unwrap();
+        let k = w.scale_for_test(0.1);
+        app.apply_dxf_wizard_for_test(&w);
+        let sh = app.project.shapes.values().last().unwrap();
+        assert!((sh.style.width - 1.0 * k).abs() < 0.02, "width {} for scale {k}", sh.style.width);
+    }
+
+    #[test]
+    fn sheet_attributes_expand_in_frames_and_are_drawn_when_shown() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.project.sheet_attrs.insert(sheet, vec![crate::model::SheetAttr { name: "Drawing number".into(), value: "DWG-77".into(), show: true }]);
+        let sh = app.project.sheet(sheet).unwrap().clone();
+        assert_eq!(crate::render::expand_frame_text(&app.project, &sh, "{sattr:Drawing number}"), "DWG-77");
+        app.refresh();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
+        assert!(pdf.contains("DWG-77"));
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.sheet_attrs[&sheet][0].value, "DWG-77");
     }
 
     /// Scale check of the whole program on a large project: `OHM_BIG=big.ohm cargo test
@@ -3946,6 +4133,56 @@ mod tests {
             assert!(app.net_at(*a).is_some() && app.net_at(*a) == app.net_at(*b));
         }
         assert_ne!(app.net_at(outs[0]), app.net_at(outs[1]));
+    }
+    #[test]
+    fn scaling_a_wired_symbol_keeps_its_connections() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        // the first placed symbol with wires on its pins
+        let gid = app.project.gates.values().filter(|g| g.sheet.is_some()).map(|g| g.id).find(|g| app.attached_nodes(*g).len() >= 2).expect("a wired symbol");
+        let size = |app: &super::App| -> Vec<usize> {
+            let mut v: Vec<usize> = app.derived.pins.iter().enumerate().filter(|(_, p)| p.gate == gid).map(|(i, _)| app.derived.potentials[app.derived.pot_of_pin[i]].pins.len()).collect();
+            v.sort();
+            v
+        };
+        let before = size(&app);
+        assert!(before.iter().any(|n| *n > 1), "its pins are connected: {before:?}");
+        app.rescale_gate(gid, 1.5);
+        app.refresh();
+        assert_eq!(app.project.gates[&gid].scale, 1.5);
+        assert_eq!(size(&app), before);
+    }
+    #[test]
+    fn copies_and_macros_keep_hidden_texts_and_scale() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let gid = app.project.gates.values().find(|g| g.sheet.is_some()).unwrap().id;
+        app.cur_sheet = app.project.gates[&gid].sheet.unwrap();
+        {
+            let g = app.project.gates.get_mut(&gid).unwrap();
+            g.hidden.insert(0);
+            g.scale = 2.0;
+        }
+        app.sel = Some(super::Sel::Gate(gid));
+        app.extra_sel.clear();
+        // as a macro
+        let m = app.macro_from_selection("M", "").expect("macro");
+        assert_eq!((m.items[0].hidden.iter().copied().collect::<Vec<_>>(), m.items[0].scale), (vec![0], 2.0));
+        // as a copy, pasted elsewhere
+        app.sel = Some(super::Sel::Gate(gid));
+        assert!(app.copy_selection());
+        assert_eq!((app.clipboard[0].hidden.len(), app.clipboard[0].scale), (1, 2.0));
+        let n = app.project.gates.len();
+        let items = app.clipboard.clone();
+        app.paste_at([200.0, 150.0], &items);
+        let new = app.project.gates.values().find(|g| g.id != gid && g.x == 200.0 + items[0].dx && g.y == 150.0 + items[0].dy).or_else(|| app.project.gates.values().filter(|g| g.id != gid).max_by_key(|g| g.id));
+        assert!(app.project.gates.len() >= n);
+        let new = new.unwrap();
+        assert!(new.scale == 2.0 && new.hidden.contains(&0), "{:?} {}", new.hidden, new.scale);
     }
     #[test]
     fn signal_references_take_the_signal_and_connect_to_each_other() {

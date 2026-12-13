@@ -1,0 +1,1 @@
+The bundled `sRGB.icc` is the sRGB-v2-magic profile from saucecontrol/compact-icc-profiles (ICC v2.1, RGB, sRGB). It is used as the PDF/A-1 output intent. The profile is dedicated under CC0-1.0; see `CC0-1.0.txt`.

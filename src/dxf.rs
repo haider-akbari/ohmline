@@ -193,6 +193,8 @@ enum RawEntity {
         rot_deg: f32,
         align: Align,
         text: String,
+        /// Attribute value (ATTRIB) rather than plain text; can be left out on import.
+        attrib: bool,
     },
     Insert {
         layer: String,
@@ -537,7 +539,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                             ay = parse_f32(p.val);
                             has_align_pt = true;
                         }
-                        40 => h = parse_f32(p.val).max(0.5),
+                        40 => h = parse_f32(p.val).max(1e-4),
                         50 => rot = parse_f32(p.val),
                         72 => halign = parse_i32(p.val),
                         1 => raw = p.val.to_string(),
@@ -552,7 +554,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         _ => Align::Left,
                     };
                     let pos = if halign != 0 && has_align_pt && (ax != 0.0 || ay != 0.0) { [ax, ay] } else { [x, y] };
-                    out.push(RawEntity::Text { layer, color, p: pos, h, rot_deg: rot, align, text });
+                    out.push(RawEntity::Text { layer, color, p: pos, h, rot_deg: rot, align, text, attrib: kind == "ATTRIB" });
                 }
             }
             "MTEXT" => {
@@ -563,7 +565,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     match p.code {
                         10 => x = parse_f32(p.val),
                         20 => y = parse_f32(p.val),
-                        40 => h = parse_f32(p.val).max(0.5),
+                        40 => h = parse_f32(p.val).max(1e-4),
                         50 => rot = parse_f32(p.val),
                         71 => attach = parse_i32(p.val),
                         3 | 1 => raw.push_str(p.val),
@@ -577,7 +579,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         3 | 6 | 9 => Align::Right,
                         _ => Align::Left,
                     };
-                    out.push(RawEntity::Text { layer, color, p: [x, y], h, rot_deg: rot, align, text });
+                    out.push(RawEntity::Text { layer, color, p: [x, y], h, rot_deg: rot, align, text, attrib: false });
                 }
             }
             "INSERT" => {
@@ -709,39 +711,63 @@ fn ellipse_points_yup(c: [f32; 2], major: [f32; 2], ratio: f32, p0: f32, p1: f32
 
 #[derive(Clone, Copy)]
 struct Xform {
-    base: [f32; 2],
-    pos: [f32; 2],
-    sx: f32,
-    sy: f32,
-    rot_rad: f32,
+    // Affine matrix: [x'; y'] = [[a, b], [c, d]] [x; y] + [tx; ty]. Keeping the complete
+    // matrix is necessary because nested rotated non-uniform scales can introduce shear.
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
 }
 
 impl Default for Xform {
     fn default() -> Self {
-        Self { base: [0.0, 0.0], pos: [0.0, 0.0], sx: 1.0, sy: 1.0, rot_rad: 0.0 }
+        Self { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
     }
 }
 
 impl Xform {
-    fn apply(&self, p: [f32; 2]) -> [f32; 2] {
-        let lx = (p[0] - self.base[0]) * self.sx;
-        let ly = (p[1] - self.base[1]) * self.sy;
-        let (cr, sr) = (self.rot_rad.cos(), self.rot_rad.sin());
-        [self.pos[0] + lx * cr - ly * sr, self.pos[1] + lx * sr + ly * cr]
+    fn from_insert(base: [f32; 2], pos: [f32; 2], sx: f32, sy: f32, rot_rad: f32) -> Self {
+        let (cr, sr) = (rot_rad.cos(), rot_rad.sin());
+        let (a, b, c, d) = (cr * sx, -sr * sy, sr * sx, cr * sy);
+        Self { a, b, c, d, tx: pos[0] - a * base[0] - b * base[1], ty: pos[1] - c * base[0] - d * base[1] }
     }
+
+    fn apply(&self, p: [f32; 2]) -> [f32; 2] {
+        [self.a * p[0] + self.b * p[1] + self.tx, self.c * p[0] + self.d * p[1] + self.ty]
+    }
+
     fn compose(&self, child: Xform) -> Xform {
-        // Applying `child` then `self`
-        let p0 = self.apply(child.pos);
+        // Applying `child` then `self`: full affine composition, including shear.
         Xform {
-            base: child.base,
-            pos: p0,
-            sx: self.sx * child.sx,
-            sy: self.sy * child.sy,
-            rot_rad: self.rot_rad + child.rot_rad,
+            a: self.a * child.a + self.b * child.c,
+            b: self.a * child.b + self.b * child.d,
+            c: self.c * child.a + self.d * child.c,
+            d: self.c * child.b + self.d * child.d,
+            tx: self.a * child.tx + self.b * child.ty + self.tx,
+            ty: self.c * child.tx + self.d * child.ty + self.ty,
         }
     }
+
+    fn column_scales(&self) -> (f32, f32) {
+        (self.a.hypot(self.c), self.b.hypot(self.d))
+    }
+
     fn uniform_scale(&self) -> f32 {
-        (self.sx.abs() + self.sy.abs()) * 0.5
+        let (sx, sy) = self.column_scales();
+        (sx + sy) * 0.5
+    }
+
+    fn similarity_scale(&self) -> Option<f32> {
+        let (sx, sy) = self.column_scales();
+        let dot = self.a * self.b + self.c * self.d;
+        let scale = sx.max(sy).max(1.0);
+        ((sx - sy).abs() <= 1e-3 * scale && dot.abs() <= 1e-3 * scale * scale).then_some((sx + sy) * 0.5)
+    }
+
+    fn rotation_rad(&self) -> f32 {
+        self.c.atan2(self.a)
     }
 }
 
@@ -752,11 +778,12 @@ struct FlatDxf {
     circles: Vec<([f32; 2], f32, f32, LineStyle, Option<[u8; 3]>)>,
     texts: Vec<([f32; 2], f32, f32, Align, Option<[u8; 3]>, String)>,
     omitted: BTreeMap<String, usize>,
+    ignore_attribs: bool,
 }
 
 impl FlatDxf {
     fn new() -> Self {
-        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new(), omitted: BTreeMap::new() }
+        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new(), omitted: BTreeMap::new(), ignore_attribs: false }
     }
 
     fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
@@ -838,8 +865,8 @@ fn flatten_entities(
             }
             RawEntity::Circle { layer, color, style, width, c, r } => {
                 let Some((col, st)) = resolve(layer, *color, *style) else { continue };
-                if (xf.sx.abs() - xf.sy.abs()).abs() < 1e-3 && st == LineStyle::Solid {
-                    out.circles.push((xf.apply(*c), *r * xf.sx.abs(), *width, st, col));
+                if let Some(scale) = xf.similarity_scale().filter(|_| st == LineStyle::Solid) {
+                    out.circles.push((xf.apply(*c), *r * scale, *width, st, col));
                 } else {
                     let pts: Vec<[f32; 2]> = arc_points_yup(*c, *r, 0.0, 360.0)
                         .into_iter()
@@ -862,23 +889,26 @@ fn flatten_entities(
                 let xpts: Vec<[f32; 2]> = pts.into_iter().map(|p| xf.apply(p)).collect();
                 out.polys.push((xpts, full, *width, st, col, None));
             }
-            RawEntity::Text { layer, color, p, h, rot_deg, align, text } => {
+            RawEntity::Text { layer, color, p, h, rot_deg, align, text, attrib } => {
+                if *attrib && out.ignore_attribs {
+                    continue;
+                }
                 let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
                 let xp = xf.apply(*p);
-                let xh = (*h * xf.uniform_scale()).max(0.6);
-                let xrot = *rot_deg + xf.rot_rad.to_degrees();
+                let xh = (*h * xf.uniform_scale()).max(1e-4);
+                let xrot = *rot_deg + xf.rotation_rad().to_degrees();
                 out.texts.push((xp, xh, xrot, *align, col, text.clone()));
             }
             RawEntity::Insert { layer, color, block, p, sx, sy, rot_deg } => {
                 let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
                 if let Some(bdef) = blocks.get(&block.to_ascii_uppercase()) {
-                    let child = Xform {
-                        base: bdef.base,
-                        pos: *p,
-                        sx: if sx.abs() < 1e-6 { 1.0 } else { *sx },
-                        sy: if sy.abs() < 1e-6 { 1.0 } else { *sy },
-                        rot_rad: rot_deg.to_radians(),
-                    };
+                    let child = Xform::from_insert(
+                        bdef.base,
+                        *p,
+                        if sx.abs() < 1e-6 { 1.0 } else { *sx },
+                        if sy.abs() < 1e-6 { 1.0 } else { *sy },
+                        rot_deg.to_radians(),
+                    );
                     let next_layer = if layer == "0" { inh_layer } else { Some(layer.as_str()) };
                     flatten_entities(&bdef.entities, blocks, layers, xf.compose(child), col, next_layer, depth + 1, out);
                 } else {
@@ -886,6 +916,9 @@ fn flatten_entities(
                 }
             }
             RawEntity::Unsupported { layer, kind } => {
+                if matches!(kind.as_str(), "SEQEND" | "VERTEX" | "ENDBLK" | "ATTDEF") {
+                    continue;
+                }
                 if resolve(layer, None, LineStyle::Solid).is_some() {
                     *out.omitted.entry(kind.clone()).or_default() += 1;
                 }
@@ -914,6 +947,16 @@ pub(crate) fn import_dxf_with_diagnostics(
     name: &str,
     text: &str,
     unit_scale: f32,
+) -> Result<(DxfGroup, Vec<(String, usize)>), String> {
+    import_dxf_with_options(name, text, unit_scale, false)
+}
+
+/// Like [`import_dxf_with_diagnostics`]; `ignore_attribs` leaves out attribute values (ATTRIB).
+pub(crate) fn import_dxf_with_options(
+    name: &str,
+    text: &str,
+    unit_scale: f32,
+    ignore_attribs: bool,
 ) -> Result<(DxfGroup, Vec<(String, usize)>), String> {
     let pairs = parse_pairs(text)?;
     let mut insunits = 4; // default mm
@@ -1043,6 +1086,7 @@ pub(crate) fn import_dxf_with_diagnostics(
     }
 
     let mut flat = FlatDxf::new();
+    flat.ignore_attribs = ignore_attribs;
     flatten_entities(&entities, &blocks, &layers, Xform::default(), None, None, 0, &mut flat);
 
     let omitted: Vec<(String, usize)> = flat.omitted.iter().map(|(kind, count)| (kind.clone(), *count)).collect();
@@ -1112,7 +1156,7 @@ pub(crate) fn import_dxf_with_diagnostics(
             x: adj_p[0],
             y: adj_p[1],
             text,
-            size: (h * k).clamp(0.8, 40.0),
+            size: (h * k).max(0.3),
             align,
             vertical,
             color,
@@ -1144,9 +1188,23 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
 
 #[cfg(test)]
 mod tests {
-    use super::{import_dxf_with_diagnostics, summarize_omitted};
+    use super::{import_dxf_with_diagnostics, import_dxf_with_options, summarize_omitted, Xform};
 
     const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n";
+
+    #[test]
+    fn nested_insert_transforms_compose_as_affine_matrices() {
+        let parent = Xform::from_insert([3.0, -2.0], [11.0, 7.0], 2.0, 0.5, 0.6);
+        let child = Xform::from_insert([-1.0, 4.0], [5.0, -3.0], 1.5, 0.75, -0.4);
+        let composed = parent.compose(child);
+        for point in [[0.0, 0.0], [1.0, 2.0], [-8.0, 3.5]] {
+            let sequential = parent.apply(child.apply(point));
+            let direct = composed.apply(point);
+            assert!((sequential[0] - direct[0]).abs() < 1e-4, "x: {sequential:?} vs {direct:?}");
+            assert!((sequential[1] - direct[1]).abs() < 1e-4, "y: {sequential:?} vs {direct:?}");
+        }
+        assert!(composed.similarity_scale().is_none(), "the composition contains shear");
+    }
 
     #[test]
     fn reports_unsupported_entities_that_were_skipped() {
@@ -1173,5 +1231,20 @@ mod tests {
         let error = import_dxf_with_diagnostics("hatch-only.dxf", dxf, 1.0).unwrap_err();
         assert!(error.contains("no supported 2D geometry"));
         assert!(error.contains("HATCH ×1"));
+    }
+
+    #[test]
+    fn attribute_tags_can_be_left_out_and_big_texts_keep_their_size() {
+        let dxf = format!(
+            "0\nSECTION\n2\nENTITIES\n{DXF_LINE}0\nTEXT\n8\n0\n10\n1\n20\n1\n40\n60\n1\nBIG\n0\nATTRIB\n8\n0\n10\n2\n20\n2\n40\n2.5\n1\nTAGVALUE\n0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n"
+        );
+        let (all, omitted) = import_dxf_with_options("a.dxf", &dxf, 1.0, false).unwrap();
+        assert_eq!(all.texts.len(), 2);
+        // a 60 mm heading is not shrunk to 40 mm, and SEQEND is not reported
+        assert!(all.texts.iter().any(|t| t.text == "BIG" && (t.size - 60.0).abs() < 0.01));
+        assert!(omitted.is_empty(), "{omitted:?}");
+        let (no_attr, _) = import_dxf_with_options("a.dxf", &dxf, 1.0, true).unwrap();
+        assert_eq!(no_attr.texts.len(), 1);
+        assert_eq!(no_attr.texts[0].text, "BIG");
     }
 }

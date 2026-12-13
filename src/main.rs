@@ -7,6 +7,7 @@ mod devprops;
 mod dialog;
 mod dialogs;
 mod dxf;
+mod dxfwiz;
 mod editor;
 mod framedit;
 mod panels;

@@ -20,6 +20,8 @@ impl App {
         self.panel_window(ctx);
         self.revision_windows(ctx);
         self.translations_window(ctx);
+        self.attr_defs_window(ctx);
+        self.dxf_wizard_window(ctx);
         self.lib_export_window(ctx);
         self.strip_window(ctx);
         self.make_asm_window(ctx);
@@ -504,6 +506,35 @@ impl App {
                     self.need_fit = true;
                 }
                 ui.separator();
+                // E³'s Sheet Info: every attribute with its entry; the tick prints it on the drawing
+                ui.label(egui::RichText::new("Attributes").strong());
+                let mut attrs = self.project.sheet_attrs.get(&id).cloned().unwrap_or_default();
+                for n in crate::model::SHEET_ATTR_NAMES {
+                    if !attrs.iter().any(|a| a.name == n) {
+                        attrs.push(SheetAttr { name: n.to_string(), ..Default::default() });
+                    }
+                }
+                let before = attrs.clone();
+                egui::ScrollArea::vertical().id_salt("sheetp_attrs").max_height(220.0).show(ui, |ui| {
+                    egui::Grid::new("sheetp_attr").num_columns(3).striped(true).show(ui, |ui| {
+                        ui.strong("Show");
+                        ui.strong("Name");
+                        ui.strong("Entry");
+                        ui.end_row();
+                        for a in attrs.iter_mut() {
+                            ui.checkbox(&mut a.show, "").on_hover_text("Print on the drawing");
+                            ui.label(&a.name);
+                            ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(200.0));
+                            ui.end_row();
+                        }
+                    });
+                });
+                if attrs != before {
+                    attrs.retain(|a| a.show || !a.value.is_empty());
+                    self.project.sheet_attrs.insert(id, attrs);
+                    changed = true;
+                }
+                ui.separator();
                 ui.label(egui::RichText::new("On OK / Apply, devices drawn on this sheet with its old = and + take the new ones.").weak());
                 if ui.button("Edit Plot Frame…").clicked() {
                     self.show_frame_editor = true;
@@ -704,12 +735,7 @@ impl App {
                         ui.label("Active language");
                         ui.horizontal(|ui| {
                             let cur_lang = if p.settings.language.is_empty() { "Default (source)".to_string() } else { p.settings.language.clone() };
-                            let mut langs_set = std::collections::BTreeSet::new();
-                            for m in p.translations.values() {
-                                for l in m.keys() {
-                                    langs_set.insert(l.clone());
-                                }
-                            }
+                            let langs_set = p.languages();
                             egui::ComboBox::from_id_salt("proj_lang").selected_text(cur_lang).show_ui(ui, |ui| {
                                 changed |= ui.selectable_value(&mut p.settings.language, String::new(), "Default (source)").changed();
                                 for l in &langs_set {
@@ -977,6 +1003,105 @@ impl App {
         }
     }
 
+    /// The project's attribute catalogue: its own definitions (editable) and the built-in ones.
+    pub(crate) fn attr_defs_window(&mut self, ctx: &egui::Context) {
+        if !self.show_attr_defs {
+            return;
+        }
+        let mut open = true;
+        let mut defs = self.project.attr_defs.clone();
+        let mut drop = None;
+        let mut add = false;
+        crate::dialog::Dialog::new("Attribute Definitions").open(&mut open).default_width(760.0).resizable(true).show(ctx, |ui| {
+            ui.label("What an attribute holds, its unit, what it can be set on and the values it may take. Verify reports values that don't fit.");
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                egui::Grid::new("attrdefs").striped(true).num_columns(8).show(ui, |ui| {
+                    for h in ["Name", "Type", "Unit", "Set on", "Pick list (a, b, c)", "Min", "Max", ""] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    for (i, d) in defs.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(150.0));
+                        egui::ComboBox::from_id_salt(("ad_kind", i)).selected_text(d.kind.label()).show_ui(ui, |ui| {
+                            for k in AttrKind::ALL {
+                                ui.selectable_value(&mut d.kind, k, k.label());
+                            }
+                        });
+                        ui.add(egui::TextEdit::singleline(&mut d.unit).desired_width(40.0));
+                        ui.horizontal(|ui| {
+                            for o in AttrOwner::ALL {
+                                let mut on = d.owners.contains(&o);
+                                if ui.checkbox(&mut on, format!("{o:?}")).changed() {
+                                    if on {
+                                        d.owners.push(o);
+                                        d.owners.sort();
+                                    } else {
+                                        d.owners.retain(|x| *x != o);
+                                    }
+                                }
+                            }
+                        });
+                        let mut list = d.choices.join(", ");
+                        if ui.add_enabled(d.kind == AttrKind::Choice, egui::TextEdit::singleline(&mut list).desired_width(150.0)).changed() {
+                            d.choices = list.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
+                        }
+                        let num = matches!(d.kind, AttrKind::Number | AttrKind::Integer);
+                        for (k, lim) in [("min", &mut d.min), ("max", &mut d.max)] {
+                            let mut t = lim.map(|x| x.to_string()).unwrap_or_default();
+                            if ui.add_enabled(num, egui::TextEdit::singleline(&mut t).hint_text(k).desired_width(50.0)).changed() {
+                                *lim = t.trim().replace(',', ".").parse().ok();
+                            }
+                        }
+                        if ui.small_button("✕").clicked() {
+                            drop = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if ui.button("Add definition").clicked() {
+                    add = true;
+                }
+                ui.add_space(6.0);
+                ui.collapsing("Built-in definitions", |ui| {
+                    egui::Grid::new("attrdefs_builtin").striped(true).num_columns(4).show(ui, |ui| {
+                        for d in builtin_attr_defs() {
+                            ui.label(&d.name);
+                            ui.label(d.kind.label());
+                            ui.label(&d.unit);
+                            ui.label(&d.description);
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(egui::RichText::new("A definition of your own with the same name replaces the built-in one.").small());
+                });
+            });
+        });
+        if let Some(i) = drop {
+            defs.remove(i);
+        }
+        if add {
+            defs.push(AttrDef { name: format!("Attribute {}", defs.len() + 1), owners: vec![AttrOwner::Device, AttrOwner::Component], ..Default::default() });
+        }
+        if defs != self.project.attr_defs {
+            self.checkpoint();
+            self.project.attr_defs = defs;
+            self.project.touch();
+        }
+        self.show_attr_defs = open;
+    }
+
+    pub(crate) fn checkpoint_translation_edit(&mut self, key: String, lang: String) {
+        let field = (key, lang);
+        if self.translation_edit.as_ref() != Some(&field) {
+            self.checkpoint();
+            self.translation_edit = Some(field);
+        }
+    }
+
+    pub(crate) fn finish_translation_edit(&mut self) {
+        self.translation_edit = None;
+    }
+
     pub(crate) fn translations_window(&mut self, ctx: &egui::Context) {
         if !self.show_translations {
             return;
@@ -984,12 +1109,7 @@ impl App {
         let mut open = true;
         let mut close_clicked = false;
         crate::dialog::Dialog::new("Project Translations").open(&mut open).default_width(580.0).resizable(true).show(ctx, |ui| {
-            let mut langs_set = std::collections::BTreeSet::new();
-            for m in self.project.translations.values() {
-                for l in m.keys() {
-                    langs_set.insert(l.clone());
-                }
-            }
+            let langs_set = self.project.languages();
             ui.horizontal(|ui| {
                 ui.label("Active language:");
                 let cur_lang = if self.project.settings.language.is_empty() {
@@ -1005,6 +1125,7 @@ impl App {
                     }
                 });
                 if picked != self.project.settings.language {
+                    self.finish_translation_edit();
                     self.checkpoint();
                     self.project.settings.language = picked;
                     self.project.touch();
@@ -1021,6 +1142,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.tr_draft.2).desired_width(170.0).hint_text("Förderantrieb"));
                 let can_add = !self.tr_draft.0.trim().is_empty() && !self.tr_draft.1.trim().is_empty();
                 if ui.add_enabled(can_add, egui::Button::new("Add / Update")).clicked() {
+                    self.finish_translation_edit();
                     self.checkpoint();
                     let lang = self.tr_draft.0.trim().to_string();
                     let src = self.tr_draft.1.clone();
@@ -1049,11 +1171,17 @@ impl App {
                             for lang in langs {
                                 ui.label(&key);
                                 ui.label(&lang);
-                                if let Some(val) = self.project.translations.get_mut(&key).and_then(|m| m.get_mut(&lang)) {
-                                    let mut v = val.clone();
-                                    if ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0)).changed() {
-                                        *val = v;
-                                        self.project.touch();
+                                if let Some(mut v) = self.project.translations.get(&key).and_then(|m| m.get(&lang)).cloned() {
+                                    let response = ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0));
+                                    if response.changed() {
+                                        self.checkpoint_translation_edit(key.clone(), lang.clone());
+                                        if let Some(val) = self.project.translations.get_mut(&key).and_then(|m| m.get_mut(&lang)) {
+                                            *val = v;
+                                            self.project.touch();
+                                        }
+                                    }
+                                    if response.lost_focus() {
+                                        self.finish_translation_edit();
                                     }
                                 }
                                 if ui.small_button("×").clicked() {
@@ -1066,6 +1194,7 @@ impl App {
                 }
             });
             if let Some((key, lang)) = remove_entry {
+                self.finish_translation_edit();
                 self.checkpoint();
                 if let Some(m) = self.project.translations.get_mut(&key) {
                     m.remove(&lang);
@@ -1085,6 +1214,9 @@ impl App {
             }
         });
         self.show_translations = open && !close_clicked;
+        if !self.show_translations {
+            self.finish_translation_edit();
+        }
     }
 
     /// Open "Save Components to Library": every component of the project, new and changed
@@ -1321,3 +1453,46 @@ impl App {
     }
 }
 
+/// The input for an attribute's value, by its definition: a pick list, a tick box, or text with
+/// the unit after it (shown red with the reason when the value doesn't fit). True when changed.
+pub(crate) fn attr_value_ui(ui: &mut egui::Ui, def: Option<&AttrDef>, v: &mut String, width: f32) -> bool {
+    let Some(def) = def else {
+        return ui.add(egui::TextEdit::singleline(v).hint_text("<no entry>").desired_width(width)).changed();
+    };
+    let mut changed = false;
+    ui.horizontal(|ui| match def.kind {
+        AttrKind::Choice if !def.choices.is_empty() => {
+            egui::ComboBox::from_id_salt(ui.next_auto_id()).selected_text(if v.is_empty() { "<no entry>" } else { v.as_str() }).width(width).show_ui(ui, |ui| {
+                changed |= ui.selectable_value(v, String::new(), "<no entry>").changed();
+                for c in &def.choices {
+                    changed |= ui.selectable_value(v, c.clone(), c).changed();
+                }
+            });
+        }
+        AttrKind::YesNo => {
+            let mut on = matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "yes" | "true" | "y");
+            if ui.checkbox(&mut on, "").changed() {
+                *v = if on { "1".into() } else { "0".into() };
+                changed = true;
+            }
+        }
+        _ => {
+            let bad = def.check(v).err();
+            let mut te = egui::TextEdit::singleline(v).hint_text("<no entry>").desired_width(width - if def.unit.is_empty() { 0.0 } else { 34.0 });
+            if bad.is_some() {
+                te = te.text_color(egui::Color32::from_rgb(200, 40, 40));
+            }
+            let r = ui.add(te);
+            changed |= r.changed();
+            if !def.unit.is_empty() {
+                ui.label(&def.unit);
+            }
+            if let Some(b) = bad {
+                r.on_hover_text(b);
+            } else if !def.description.is_empty() {
+                r.on_hover_text(&def.description);
+            }
+        }
+    });
+    changed
+}

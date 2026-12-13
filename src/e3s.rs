@@ -13,7 +13,7 @@
 //! Symbols are taken over as drawn (their graphics, fixed texts and connection points).
 
 use crate::model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // record types
 const T_DEV: u16 = 10;
@@ -156,7 +156,7 @@ impl<'a> Db<'a> {
         if !self.is(id, T_STR) {
             return None;
         }
-        let p = &self.pay(id)[4..];
+        let p = self.pay(id).get(4..)?;
         let w: Vec<u16> = p.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         Some(String::from_utf16_lossy(&w))
     }
@@ -202,9 +202,23 @@ pub struct Summary {
 /// E³ sheet coordinates (0.1 mm, y up) → sheet millimetres (y down).
 #[derive(Clone, Copy)]
 struct Page {
+    w: f64,
     h: f64,
+    paper: Paper,
 }
 impl Page {
+    fn from_height(h: f64) -> Self {
+        let paper = match h.round() as u32 {
+            2100 => Paper::A4,
+            2970 => Paper::A3,
+            4200 => Paper::A2,
+            5940 => Paper::A1,
+            _ => Paper::A0,
+        };
+        let w = paper.size()[0] as f64 * 10.0;
+        Self { w, h, paper }
+    }
+
     fn p(&self, x: f64, y: f64) -> [f32; 2] {
         [(x / 10.0) as f32, ((self.h - y) / 10.0) as f32]
     }
@@ -559,21 +573,16 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     if sheets.is_empty() {
         return Err("the file has no drawing sheets".into());
     }
-    // page height from the largest coordinate drawn (A3 = 2970)
+    // Infer the landscape sheet format from its largest wire coordinate (E³ uses 0.1 mm).
     let page_h = {
         let mut ymax: f64 = 0.0;
         for &w in db.all(T_WIRE) {
             ymax = ymax.max(db.f8(w, 24)).max(db.f8(w, 40));
         }
-        [2970.0, 4200.0, 5940.0, 8410.0].into_iter().find(|&h| ymax <= h).unwrap_or(ymax.ceil())
+        [2100.0, 2970.0, 4200.0, 5940.0, 8410.0].into_iter().find(|&h| ymax <= h).unwrap_or(ymax.ceil())
     };
-    let pg = Page { h: page_h };
-    p.frame.paper = match page_h as u32 {
-        2970 => Paper::A3,
-        4200 => Paper::A2,
-        5940 => Paper::A1,
-        _ => Paper::A0,
-    };
+    let pg = Page::from_height(page_h);
+    p.frame.paper = pg.paper;
     let mut sheet_id: HashMap<u32, Id> = HashMap::new();
     for &(num, s) in &sheets {
         // "function | panel" is drawn as the title block's two title lines
@@ -867,6 +876,14 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             part_number: article.clone(),
             supplier: attr(part, "Supplier"),
             description: attr(part, "Description"),
+            // Description_deutsch, _francais … as the description's translations
+            descriptions: attrs
+                .get(&part)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((lang_code(k.strip_prefix("Description_")?)?, v.clone())))
+                .filter(|(_, v)| !v.is_empty())
+                .collect(),
             // E³'s class ("HVX Circuit Breaker, accessories") as the library folder
             class_path: std::iter::once("E3 import".to_string()).chain(Some(attr(part, "Class")).filter(|c| !c.is_empty())).collect(),
             letter_code: letter,
@@ -942,6 +959,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 // a terminal under its strip
                 parent: if r.term { strip_of_e3.get(&db.u(r.e3, 60)).copied() } else { None },
                 no_bom: has_attr(r.e3, "NotBOMRelevant"),
+                origin: None,
             },
         );
         if r.parent != 0 {
@@ -952,7 +970,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
             let Some(y) = y else {
-                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false });
                 continue;
             };
             let sheet = sheet_id[&db.u(y, 56)];
@@ -965,6 +983,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             let sym = p.library.symbol(&si.name).cloned();
             let mut text_moves = BTreeMap::new();
             let mut texts = BTreeMap::new();
+            let mut hidden = BTreeSet::new();
             if let Some(sym) = &sym {
                 for &t in texts_of.get(&y).into_iter().flatten() {
                     let tt = ttype(t);
@@ -977,7 +996,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     match tt {
                         // a text this placement hides (flag 4 of byte 2)
                         _ if db.byte(t, 2) & 4 != 0 => {
-                            texts.insert(slot_i as u32, String::new());
+                            hidden.insert(slot_i as u32);
                         }
                         // a tag or master reference E³ shows nowhere (an empty stored string)
                         12 | 16 if value.is_empty() => {
@@ -996,7 +1015,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     }
                 }
             }
-            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts });
+            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0, variant: false });
             // pictures in the symbol (logos): sheet images at the placement
             let pics: Vec<Prim> = prims(&db, db.u(y, 60)).into_iter().filter(|q| matches!(q, Prim::Image { .. })).collect();
             add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &pics);
@@ -1048,6 +1067,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 image_path: String::new(),
                 picture: None,
                 parts: vec![],
+                descriptions: Default::default(),
             });
         }
         let id = p.alloc();
@@ -1076,12 +1096,13 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 sig_link: None,
                 parent: None,
                 no_bom: false,
+                origin: None,
             },
         );
         let gid = p.alloc();
         let [x, yy] = pg.p(db.f8(y, 32), db.f8(y, 40));
         let rot = m_rot(placement_m(&db, y));
-        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false });
         sum.gates += 1;
     }
     let _ = gate_nodes;
@@ -1182,6 +1203,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         ft.style.color = color(db.byte(t, 46));
         // narrowed or widened letters (byte 44), when they differ from the project's 94 %
         ft.style.width_pct = match db.byte(t, 44) { 2 => 65, 3 => 127, _ => 0 };
+        // the text's font by name (@76)
+        ft.style.font = TextFont::from_name(&db.s(t, 76));
         let lines = ft.text.lines().count().max(1) as f64;
         if rot.abs() > 1.0 {
             let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, ha, va, rot, &ft.text);
@@ -1662,7 +1685,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
     // frame's outer lines (the first and last zones are often narrower than the rest)
     // (x of a column tick, inner end of the tick) and (y of a row tick, inner end)
     let (mut tx, mut ty): (Vec<(f32, f32)>, Vec<(f32, f32)>) = (vec![], vec![]);
-    let (pw, ph) = ((4200.0 / 10.0) as f32, (pg.h / 10.0) as f32);
+    let (pw, ph) = ((pg.w / 10.0) as f32, (pg.h / 10.0) as f32);
     for q in &g {
         if let FrameGraphic::Line { a, b, .. } = q {
             let (dx, dy) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
@@ -1703,7 +1726,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
             zy = z;
         }
     }
-    let border = if zx.len() > 1 && zy.len() > 1 { [zx[0], zy[0], zx[zx.len() - 1], zy[zy.len() - 1]] } else { [0.0, 0.0, (4200.0 / 10.0) as f32, (pg.h / 10.0) as f32] };
+    let border = if zx.len() > 1 && zy.len() > 1 { [zx[0], zy[0], zx[zx.len() - 1], zy[zy.len() - 1]] } else { [0.0, 0.0, (pg.w / 10.0) as f32, (pg.h / 10.0) as f32] };
     // the title block: the highest long horizontal line in the bottom quarter; the note strip:
     // the leftmost long vertical line in the left tenth
     let (bw, bh) = (border[2] - border[0], border[3] - border[1]);
@@ -1722,7 +1745,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
     FrameDef {
         name,
         description: "Plot frame imported from E3".into(),
-        paper: Paper::A3,
+        paper: pg.paper,
         columns: zx.len().saturating_sub(1).max(1) as u32,
         rows: zy.len().saturating_sub(1).max(1) as u32,
         title_h,
@@ -1739,6 +1762,31 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         zone_x: zx,
         zone_y: zy,
     }
+}
+
+
+/// The language code of an E³ language name (attribute suffixes such as `_deutsch`).
+fn lang_code(name: &str) -> Option<String> {
+    let n = name.to_lowercase();
+    let code = match n.as_str() {
+        "english" => "en",
+        "deutsch" | "german" => "de",
+        "francais" | "français" | "french" => "fr",
+        "castellano" | "espanol" | "español" | "spanish" => "es",
+        "italiano" | "italian" => "it",
+        "russian" | "russkij" => "ru",
+        "chinese" => "zh",
+        "português" | "portugues" | "portuguese" => "pt",
+        "türkçe" | "turkce" | "turkish" => "tr",
+        "polski" | "polish" => "pl",
+        "nederlands" | "dutch" => "nl",
+        "japanese" => "ja",
+        "korean" => "ko",
+        "swedish" | "svenska" => "sv",
+        "czech" | "cesky" | "čeština" => "cs",
+        _ => return None,
+    };
+    Some(code.into())
 }
 
 #[cfg(test)]
@@ -1783,6 +1831,22 @@ mod tests {
             p[k..k + 8].copy_from_slice(&v.to_le_bytes());
         }
         p
+    }
+
+    #[test]
+    fn inferred_page_size_drives_frame_paper_and_width() {
+        for (height, paper) in [(2100.0, Paper::A4), (2970.0, Paper::A3), (4200.0, Paper::A2), (5940.0, Paper::A1), (8410.0, Paper::A0)] {
+            let page = Page::from_height(height);
+            assert_eq!(page.paper, paper);
+            assert_eq!(page.w as f32 / 10.0, paper.size()[0]);
+        }
+    }
+
+    #[test]
+    fn malformed_short_string_record_is_ignored_without_panicking() {
+        let db = Db::parse(&file(&[(1, vec![T_STR as u8, 0]), (2, vec![0; 4])])).unwrap();
+        assert_eq!(db.text(1), None);
+        assert_eq!(db.s(1, 12), "");
     }
 
     #[test]
