@@ -3606,6 +3606,19 @@ impl Project {
             if lo[0] >= hi[0] && lo[1] >= hi[1] {
                 continue;
             }
+            // a connection point inside the drawn box (terminal blocks, CT connectors brought in
+            // from other programs): a wire that starts or ends on it may leave through the box,
+            // but a wire crossing the body elsewhere is still refused
+            if let Some((_, gd, sym)) = self.gate_def(g) {
+                let on_inner_pin = gd.map.iter().filter_map(|(n, _)| sym.node(*n)).any(|sn| {
+                    let q = crate::geom::xform([sn.x, sn.y], g.rot, [g.x, g.y]);
+                    let inner = q[0] > lo[0] && q[0] < hi[0] && q[1] > lo[1] && q[1] < hi[1];
+                    inner && [a, b].iter().any(|e| (e[0] - q[0]).abs() < 0.01 && (e[1] - q[1]).abs() < 0.01)
+                });
+                if on_inner_pin {
+                    continue;
+                }
+            }
             // Liang–Barsky: the part of a→b inside the open box
             let (mut t0, mut t1) = (0.0f32, 1.0f32);
             let mut inside = true;
