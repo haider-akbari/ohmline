@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Ohmline — Desktop UI sample</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --chrome: #202833;
+      --chrome-2: #293440;
+      --chrome-3: #354250;
+      --line-dark: #3b4856;
+      --text-dark: #f0f4f8;
+      --muted-dark: #a8b4c1;
+      --surface: #f4f6f8;
+      --surface-2: #ffffff;
+      --line: #cbd3dc;
+      --line-soft: #e0e5ea;
+      --ink: #1f2935;
+      --muted: #657282;
+      --blue: #236bb1;
+      --blue-soft: #e8f1fb;
+      --blue-line: #8bb9e5;
+      --teal: #087f8c;
+      --warning: #a25e00;
+      --warning-bg: #fff7e5;
+      --ok: #1c7756;
+      --shadow: 0 12px 34px rgba(12, 20, 29, .24);
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; }
+    body { min-width: 1180px; background: var(--chrome); color: var(--ink); overflow: hidden; }
+    button, input { font: inherit; }
+    button { color: inherit; }
+    .app {
+      width: 100%; height: 100dvh; min-height: 640px;
+      display: grid; grid-template-rows: 34px 68px 42px minmax(260px, 1fr) 142px 28px;
+      background: var(--surface); overflow: hidden;
+    }
+
+    /* Native desktop frame and menu bar */
+    .titlebar {
+      display: flex; align-items: center; gap: 22px; padding: 0 12px;
+      color: var(--text-dark); background: #1c242d; border-bottom: 1px solid #111820;
+      user-select: none; white-space: nowrap;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; min-width: 126px; font-size: 13px; font-weight: 700; letter-spacing: .15px; }
+    .brand-mark {
+      width: 20px; height: 20px; display: grid; place-items: center; border-radius: 5px;
+      border: 1px solid #7da9c4; color: #b8e3ee; font-size: 12px; font-weight: 800;
+      background: linear-gradient(145deg, #334c5d, #263440);
+    }
+    .menubar { display: flex; gap: 2px; align-items: center; height: 100%; }
+    .menu-item { border: 0; background: transparent; color: #c2cbd4; padding: 5px 8px; border-radius: 4px; font-size: 11px; cursor: default; }
+    .menu-item:hover { background: #303b47; color: white; }
+    .title-spacer { flex: 1; }
+    .doc-title { display: flex; align-items: center; gap: 8px; color: #d9e0e7; font-size: 11px; }
+    .saved-dot { width: 7px; height: 7px; border-radius: 50%; background: #59b88e; box-shadow: 0 0 0 3px rgba(89,184,142,.12); }
+    .window-actions { display: flex; gap: 7px; margin-left: 12px; color: #9eabb8; font-size: 12px; }
+
+    /* CAD toolbar: visible commands grouped by task, no mobile-style overflow */
+    .ribbon {
+      display: flex; align-items: stretch; padding: 4px 8px 3px; gap: 0;
+      color: var(--text-dark); background: var(--chrome-2); border-bottom: 1px solid #18212a;
+      overflow: hidden;
+    }
+    .ribbon-group { min-width: 0; display: flex; flex-direction: column; justify-content: space-between; padding: 1px 10px 2px; border-right: 1px solid var(--line-dark); }
+    .ribbon-group:first-child { padding-left: 5px; }
+    .ribbon-group:last-child { border-right: 0; }
+    .tools { display: flex; align-items: flex-start; gap: 2px; }
+    .tool {
+      min-width: 43px; height: 47px; padding: 3px 4px 2px; border: 1px solid transparent; border-radius: 4px;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px;
+      color: #dbe3eb; background: transparent; cursor: pointer;
+    }
+    .tool:hover { background: #3b4856; border-color: #526172; }
+    .tool.active { color: white; background: #1e5d99; border-color: #4d94ce; box-shadow: inset 0 0 0 1px rgba(174,218,255,.12); }
+    .tool .ico { height: 21px; min-width: 21px; display: grid; place-items: center; color: #c1d9eb; font-size: 17px; line-height: 1; font-weight: 600; }
+    .tool.active .ico { color: #fff; }
+    .tool .cap { color: #c2ccd6; font-size: 9.5px; line-height: 12px; white-space: nowrap; }
+    .tool.active .cap { color: white; }
+    .group-caption { padding-top: 1px; color: #99a8b7; text-align: center; font-size: 8px; line-height: 10px; text-transform: uppercase; letter-spacing: .75px; }
+    .tool.small { min-width: 37px; }
+    .tool.small .cap { font-size: 9px; }
+    .badge { display: inline-grid; place-items: center; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 8px; margin-left: 2px; color: white; background: #257a5d; font-size: 8px; font-weight: 700; vertical-align: 1px; }
+
+    /* Context band reflects the active electrical operation */
+    .contextbar {
+      display: flex; align-items: center; gap: 10px; padding: 0 13px;
+      background: #edf1f5; border-bottom: 1px solid #c6ced7; color: #2b3744; white-space: nowrap; overflow: hidden;
+    }
+    .context-title { display: flex; align-items: center; gap: 7px; font-size: 10.5px; font-weight: 700; color: #354454; }
+    .context-title .sheet-icon { display: grid; place-items: center; width: 21px; height: 21px; border: 1px solid #aeb9c5; border-radius: 3px; background: white; color: #56718a; font-size: 12px; }
+    .context-sep { width: 1px; height: 21px; background: #cbd3dc; flex: 0 0 1px; }
+    .field-label { color: #657282; font-size: 9px; }
+    .field-value { display: inline-flex; align-items: center; gap: 6px; min-height: 25px; padding: 0 8px; border: 1px solid #c8d0d8; border-radius: 4px; background: white; color: #293746; font-size: 10px; }
+    .caret { color: #7d8995; font-size: 9px; margin-left: 2px; }
+    .swatches { display: inline-flex; gap: 3px; align-items: center; }
+    .swatch { width: 12px; height: 12px; border: 1px solid rgba(0,0,0,.22); border-radius: 2px; }
+    .swatch.selected { outline: 2px solid #6a9bc7; outline-offset: 1px; }
+    .toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: #485767; }
+    .checkmark { width: 15px; height: 15px; display: grid; place-items: center; border: 1px solid #3573aa; border-radius: 3px; color: white; background: #3573aa; font-size: 10px; }
+    .context-hint { margin-left: auto; display: flex; align-items: center; gap: 7px; color: #315f83; font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
+    .hint-dot { width: 7px; height: 7px; border-radius: 50%; background: #2984bd; box-shadow: 0 0 0 3px #d5e8f5; flex: 0 0 auto; }
+
+    /* Docked work area */
+    .workspace { min-height: 0; display: grid; grid-template-columns: 246px minmax(300px, 1fr) 306px; background: #d7dde3; }
+    .dock { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--surface); }
+    .left-dock { border-right: 1px solid #aeb8c2; }
+    .right-dock { border-left: 1px solid #aeb8c2; }
+    .dock-heading { height: 35px; flex: 0 0 35px; padding: 0 11px; display: flex; align-items: center; gap: 8px; background: #edf0f3; border-bottom: 1px solid #cbd3db; color: #293745; font-size: 11px; font-weight: 700; }
+    .dock-heading .heading-icon { color: #526e87; font-size: 14px; }
+    .heading-actions { margin-left: auto; display: flex; gap: 7px; color: #768391; font-size: 13px; font-weight: 400; }
+    .dock-tabs { height: 31px; flex: 0 0 31px; padding: 0 7px; display: flex; align-items: stretch; gap: 1px; background: #f1f3f6; border-bottom: 1px solid #cbd3db; }
+    .dock-tab { padding: 0 9px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #627080; font-size: 9.5px; cursor: pointer; white-space: nowrap; }
+    .dock-tab:hover { color: #24384a; background: #e8edf2; }
+    .dock-tab.active { color: #245f91; border-bottom-color: #2878b7; font-weight: 700; }
+    .dock-body { min-height: 0; flex: 1; overflow: auto; padding: 9px 9px 8px; background: var(--surface); }
+    .searchbox { height: 27px; display: flex; align-items: center; gap: 7px; padding: 0 8px; border: 1px solid #c8d1da; border-radius: 4px; background: #fff; color: #84909c; font-size: 10px; }
+    .searchbox span:last-child { color: #738292; font-size: 11px; }
+    .tree-label { padding: 10px 4px 5px; color: #788492; font-size: 8px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+    .tree-row { min-height: 25px; padding: 3px 5px; display: flex; align-items: center; gap: 6px; border-radius: 3px; color: #354252; font-size: 10px; white-space: nowrap; }
+    .tree-row.selected { color: #174d7c; background: #dcebf8; box-shadow: inset 2px 0 #277ab8; font-weight: 650; }
+    .tree-row.child { padding-left: 23px; }
+    .tree-row.subchild { padding-left: 39px; }
+    .tree-row.dim { color: #74808c; }
+    .tree-caret { width: 9px; color: #758391; font-size: 9px; text-align: center; }
+    .tree-icon { width: 14px; display: inline-grid; place-items: center; color: #66819a; font-size: 11px; }
+    .tree-icon.sheet { color: #728fa9; }
+    .tree-icon.device { color: #408d77; }
+    .count { margin-left: auto; color: #82909d; font-size: 9px; }
+    .tree-divider { height: 1px; margin: 6px 4px; background: #e1e6eb; }
+    .project-foot { margin-top: 10px; padding: 8px 5px 2px; border-top: 1px solid #e1e6eb; display: flex; justify-content: space-between; color: #74808c; font-size: 9px; }
+
+    /* Drawing viewport */
+    .canvas-area { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: #75818d; }
+    .viewport-head { height: 30px; flex: 0 0 30px; padding: 0 10px; display: flex; align-items: center; gap: 7px; color: #eef2f5; background: #394653; border-bottom: 1px solid #28343f; font-size: 9.5px; }
+    .viewport-head .crumb-muted { color: #adbac6; }
+    .viewport-head .viewport-right { margin-left: auto; display: flex; align-items: center; gap: 12px; color: #d3dce4; }
+    .view-pill { padding: 3px 7px; border: 1px solid #5a6875; border-radius: 3px; background: #43515e; }
+    .canvas-stage {
+      min-height: 0; flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px 18px;
+      background-color: #7d8995;
+      background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+      background-size: 20px 20px;
+    }
+    .drawing-sheet { height: min(100%, calc(100dvh - 376px)); width: auto; max-width: 100%; aspect-ratio: 1.414 / 1; background: white; box-shadow: var(--shadow); border: 1px solid #d7dce2; overflow: hidden; }
+    .drawing-sheet svg { display: block; width: 100%; height: 100%; }
+
+    /* Output / validation dock stays visible on the desktop frame */
+    .output-dock { min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 274px; background: #f2f4f6; border-top: 1px solid #aeb8c2; }
+    .output-main { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid #c5cdd5; }
+    .output-head { height: 32px; flex: 0 0 32px; display: flex; align-items: stretch; padding: 0 10px; background: #edf0f3; border-bottom: 1px solid #cbd3db; }
+    .output-title { display: flex; align-items: center; gap: 6px; padding-right: 13px; color: #536170; font-size: 9px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; }
+    .output-tab { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #657282; font-size: 10px; cursor: pointer; }
+    .output-tab.active { color: #245f91; border-bottom-color: #2878b7; font-weight: 700; }
+    .tab-count { min-width: 16px; height: 16px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 9px; background: #fff0cc; color: #916000; font-size: 8px; font-weight: 700; }
+    .run-check { align-self: center; margin-left: auto; padding: 4px 9px; border: 1px solid #b9c6d1; border-radius: 4px; background: #fff; color: #34475a; font-size: 9px; font-weight: 600; cursor: pointer; }
+    .run-check:hover { background: #f7fafc; border-color: #8aa8c1; }
+    .output-content { min-height: 0; flex: 1; padding: 7px 11px; overflow: auto; background: #fff; }
+    .result-line { min-height: 22px; display: flex; align-items: center; gap: 8px; color: #3f4b58; font-size: 9.5px; }
+    .result-line + .result-line { border-top: 1px solid #f0f2f4; }
+    .result-severity { width: 15px; height: 15px; display: grid; place-items: center; border-radius: 50%; color: white; background: #c58423; font-size: 9px; font-weight: 700; }
+    .result-severity.ok { background: #318266; }
+    .result-location { margin-left: auto; color: #2874a9; font-size: 9px; text-decoration: underline; text-underline-offset: 2px; }
+    .result-code { min-width: 48px; color: #88939e; font-size: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .preview-dock { min-width: 0; display: flex; flex-direction: column; background: #f4f6f8; }
+    .preview-head { height: 32px; flex: 0 0 32px; display: flex; align-items: center; padding: 0 11px; color: #536170; background: #edf0f3; border-bottom: 1px solid #cbd3db; font-size: 9px; font-weight: 700; letter-spacing: .5px; text-transform: uppercase; }
+    .preview-body { min-height: 0; flex: 1; padding: 7px 10px; display: flex; align-items: center; gap: 11px; background: #fff; }
+    .preview-symbol { width: 46px; height: 42px; display: grid; place-items: center; border: 1px solid #d8e0e7; border-radius: 4px; color: #3e688a; background: #f8fafb; }
+    .preview-symbol svg { width: 31px; height: 31px; }
+    .preview-text { min-width: 0; }
+    .preview-text strong { display: block; color: #334252; font-size: 9.5px; }
+    .preview-text span { display: block; margin-top: 3px; color: #74808c; font-size: 8.5px; }
+
+    /* Status bar: coordinates and CAD toggles remain at the bottom edge */
+    .statusbar { display: flex; align-items: center; gap: 13px; padding: 0 10px; color: #dce4eb; background: #26313c; border-top: 1px solid #151d24; font-size: 9px; white-space: nowrap; }
+    .status-item { display: inline-flex; align-items: center; gap: 5px; color: #b8c3ce; }
+    .status-item strong { color: #e7edf2; font-weight: 500; }
+    .status-divider { width: 1px; height: 13px; background: #475461; }
+    .status-spacer { flex: 1; }
+    .status-toggle { padding: 3px 7px; border-radius: 3px; color: #b5c1cc; }
+    .status-toggle.on { color: #d9efff; background: #315c7e; }
+    .zoom-readout { min-width: 55px; text-align: right; color: #e5ebf0; }
+
+    @media (max-height: 730px) {
+      .app { grid-template-rows: 32px 64px 38px minmax(220px, 1fr) 124px 26px; }
+      .workspace { grid-template-columns: 226px minmax(300px, 1fr) 286px; }
+      .tool { height: 44px; }
+      .canvas-stage { padding: 10px 14px; }
+      .drawing-sheet { height: min(100%, calc(100dvh - 334px)); }
+      .output-dock { grid-template-columns: minmax(0, 1fr) 248px; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .tool, .dock-tab, .output-tab, .menu-item, .run-check { transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app" role="application" aria-label="Ohmline desktop interface concept">
+    <header class="titlebar">
+      <div class="brand"><span class="brand-mark">Ω</span><span>Ohmline</span></div>
+      <nav class="menubar" aria-label="Main menu">
+        <button class="menu-item">File</button><button class="menu-item">Edit</button><button class="menu-item">View</button>
+        <button class="menu-item">Insert</button><button class="menu-item">Draw</button><button class="menu-item">Electrical</button>
+        <button class="menu-item">Reports</button><button class="menu-item">Help</button>
+      </nav>
+      <div class="title-spacer"></div>
+      <div class="doc-title"><span class="saved-dot"></span><span>Motor control panel · saved</span></div>
+      <div class="window-actions" aria-hidden="true"><span>—</span><span>□</span><span>×</span></div>
+    </header>
+
+    <section class="ribbon" aria-label="Toolbars">
+      <div class="ribbon-group">
+        <div class="tools">
+          <button class="tool"><span class="ico">＋</span><span class="cap">New</span></button>
+          <button class="tool"><span class="ico">▱</span><span class="cap">Open</span></button>
+          <button class="tool"><span class="ico">▣</span><span class="cap">Save</span></button>
+        </div><div class="group-caption">Project</div>
+      </div>
+      <div class="ribbon-group">
+        <div class="tools">
+          <button class="tool"><span class="ico">↶</span><span class="cap">Undo</span></button>
+          <button class="tool"><span class="ico">↷</span><span class="cap">Redo</span></button>
+          <button class="tool"><span class="ico">⌫</span><span class="cap">Delete</span></button>
+        </div><div class="group-caption">Edit</div>
+      </div>
+      <div class="ribbon-group">
+        <div class="tools">
+          <button class="tool"><span class="ico">⌖</span><span class="cap">Select</span></button>
+          <button class="tool"><span class="ico">▣</span><span class="cap">Component</span></button>
+          <button class="tool active" data-tool="wire" aria-pressed="true"><span class="ico">╱</span><span class="cap">Wire</span></button>
+          <button class="tool" data-tool="text"><span class="ico">T</span><span class="cap">Text</span></button>
+        </div><div class="group-caption">Place &amp; connect</div>
+      </div>
+      <div class="ribbon-group">
+        <div class="tools">
+          <button class="tool"><span class="ico">⊙</span><span class="cap">Fit</span></button>
+          <button class="tool small"><span class="ico">＋</span><span class="cap">Zoom in</span></button>
+          <button class="tool small"><span class="ico">−</span><span class="cap">Zoom out</span></button>
+          <button class="tool active small"><span class="ico">▦</span><span class="cap">Grid</span></button>
+        </div><div class="group-caption">View</div>
+      </div>
+      <div class="ribbon-group">
+        <div class="tools">
+          <button class="tool"><span class="ico">01</span><span class="cap">Number wires</span></button>
+          <button class="tool"><span class="ico">✓</span><span class="cap">Check <span class="badge">1</span></span></button>
+          <button class="tool"><span class="ico">▤</span><span class="cap">Reports</span></button>
+        </div><div class="group-caption">Electrical</div>
+      </div>
+      <div class="title-spacer"></div>
+      <div class="ribbon-group" style="border-left:1px solid var(--line-dark); border-right:0;">
+        <div class="tools"><button class="tool"><span class="ico">⚙</span><span class="cap">Settings</span></button><button class="tool"><span class="ico">?</span><span class="cap">Help</span></button></div>
+        <div class="group-caption">Workspace</div>
+      </div>
+    </section>
+
+    <section class="contextbar" aria-label="Current sheet and wire settings">
+      <div class="context-title"><span class="sheet-icon">▤</span><span>01 · Power circuit</span><span class="caret">▾</span></div>
+      <span class="context-sep"></span>
+      <span class="field-label">Grid</span><span class="field-value">4 mm <span class="caret">▾</span></span>
+      <span class="context-sep"></span>
+      <span class="field-label">Wire colour</span>
+      <span class="field-value"><span class="swatches"><i class="swatch selected" style="background:#a7642d"></i><i class="swatch" style="background:#303844"></i><i class="swatch" style="background:#677383"></i><i class="swatch" style="background:#d1bd38"></i></span><span class="caret">▾</span></span>
+      <span class="field-label">Section</span><span class="field-value">1.5 mm² <span class="caret">▾</span></span>
+      <span class="context-sep"></span>
+      <span class="toggle"><span class="checkmark">✓</span> Continuous</span>
+      <span class="context-hint"><span class="hint-dot"></span><strong>WIRE</strong> · Click a pin to start · Esc cancels</span>
+    </section>
+
+    <main class="workspace">
+      <aside class="dock left-dock" aria-label="Project navigator">
+        <div class="dock-heading"><span class="heading-icon">▦</span><span>Project navigator</span><span class="heading-actions"><span>⌕</span><span>⋯</span></span></div>
+        <div class="dock-tabs" role="tablist" aria-label="Project views">
+          <button class="dock-tab active" role="tab" aria-selected="true" data-left-tab="sheets">Sheets</button>
+          <button class="dock-tab" role="tab" aria-selected="false" data-left-tab="devices">Devices</button>
+          <button class="dock-tab" role="tab" aria-selected="false" data-left-tab="signals">Signals</button>
+          <button class="dock-tab" aria-label="More project views">•••</button>
+        </div>
+        <div class="dock-body">
+          <div class="searchbox"><span>⌕</span><span>Filter project…</span><span style="margin-left:auto">⌘F</span></div>
+          <div class="left-view" data-left-view="sheets">
+            <div class="tree-label">Sheets <span class="count">3</span></div>
+            <div class="tree-row"><span class="tree-caret">⌄</span><span class="tree-icon">▰</span><strong>Motor control panel</strong><span class="count">A3</span></div>
+            <div class="tree-row child dim"><span class="tree-icon sheet">▤</span><span>00 · Cover</span><span class="count">✓</span></div>
+            <div class="tree-row child selected"><span class="tree-icon sheet">▤</span><span>01 · Power circuit</span><span class="count">●</span></div>
+            <div class="tree-row child dim"><span class="tree-icon sheet">▤</span><span>02 · Control circuit</span></div>
+            <div class="tree-divider"></div>
+            <div class="tree-label">Current sheet</div>
+            <div class="tree-row"><span class="tree-caret">⌄</span><span class="tree-icon device">◆</span><span>Devices placed</span><span class="count">8</span></div>
+            <div class="tree-row subchild dim"><span class="tree-icon device">◈</span><span>Q1 · Main breaker</span></div>
+            <div class="tree-row subchild dim"><span class="tree-icon device">◈</span><span>K1 · Contactor</span></div>
+            <div class="tree-row subchild dim"><span class="tree-icon device">◈</span><span>F1 · Overload relay</span></div>
+            <div class="tree-row subchild dim"><span class="tree-icon device">◈</span><span>M1 · Motor</span></div>
+            <div class="tree-row"><span class="tree-caret">›</span><span class="tree-icon">⌁</span><span>Unplaced devices</span><span class="count">2</span></div>
+            <div class="project-foot"><span>3 sheets · 18 devices</span><span>Manage…</span></div>
+          </div>
+          <div class="left-view" data-left-view="devices" hidden>
+            <div class="tree-label">Device list <span class="count">18</span></div>
+            <div class="tree-row selected"><span class="tree-icon device">◈</span><span>Q1 · Main breaker</span></div>
+            <div class="tree-row"><span class="tree-icon device">◈</span><span>K1 · Contactor</span></div>
+            <div class="tree-row"><span class="tree-icon device">◈</span><span>F1 · Overload relay</span></div>
+            <div class="tree-row"><span class="tree-icon device">◈</span><span>M1 · Motor</span></div>
+            <div class="tree-row"><span class="tree-icon device">◈</span><span>S1 · Stop button</span></div>
+          </div>
+          <div class="left-view" data-left-view="signals" hidden>
+            <div class="tree-label">Signals <span class="count">6</span></div>
+            <div class="tree-row"><span class="tree-icon" style="color:#b46f2e">●</span><span>L1 · Phase 1</span></div>
+            <div class="tree-row"><span class="tree-icon">●</span><span>L2 · Phase 2</span></div>
+            <div class="tree-row"><span class="tree-icon" style="color:#778597">●</span><span>L3 · Phase 3</span></div>
+            <div class="tree-row"><span class="tree-icon" style="color:#988a29">●</span><span>PE · Protective earth</span></div>
+          </div>
+        </div>
+      </aside>
+
+      <section class="canvas-area" aria-label="Schematic drawing canvas">
+        <div class="viewport-head"><span class="crumb-muted">Motor control panel</span><span>›</span><strong>01 · Power circuit</strong><span class="viewport-right"><span class="view-pill">Sheet view</span><span>A3 · 1:1</span><span>⌕</span></span></div>
+        <div class="canvas-stage">
+          <div class="drawing-sheet">
+            <svg viewBox="0 0 1300 920" role="img" aria-label="Three-phase motor starter schematic on an A3 sheet">
+              <rect x="0" y="0" width="1300" height="920" fill="#fff"/>
+              <rect x="30" y="28" width="1240" height="864" fill="none" stroke="#8793a0" stroke-width="2"/>
+              <text x="68" y="80" fill="#253546" font-size="27" font-weight="700" font-family="Segoe UI, sans-serif" letter-spacing=".8">POWER CIRCUIT</text>
+              <text x="69" y="108" fill="#708090" font-size="14" font-family="Segoe UI, sans-serif" letter-spacing="1.6">MOTOR STARTER · DIRECT-ON-LINE · 400 V AC</text>
+              <text x="1215" y="78" text-anchor="end" fill="#718091" font-size="13" font-family="Segoe UI, sans-serif">IEC · 50 Hz</text>
+              <line x1="68" y1="132" x2="1230" y2="132" stroke="#d8dee4" stroke-width="1.5"/>
+
+              <text x="275" y="186" text-anchor="middle" fill="#465667" font-size="15" font-weight="700" font-family="Segoe UI, sans-serif">Q1</text>
+              <text x="275" y="207" text-anchor="middle" fill="#788593" font-size="11" font-family="Segoe UI, sans-serif">3P C16</text>
+              <text x="525" y="186" text-anchor="middle" fill="#465667" font-size="15" font-weight="700" font-family="Segoe UI, sans-serif">K1</text>
+              <text x="525" y="207" text-anchor="middle" fill="#788593" font-size="11" font-family="Segoe UI, sans-serif">CONTACTOR</text>
+              <text x="775" y="186" text-anchor="middle" fill="#465667" font-size="15" font-weight="700" font-family="Segoe UI, sans-serif">F1</text>
+              <text x="775" y="207" text-anchor="middle" fill="#788593" font-size="11" font-family="Segoe UI, sans-serif">4.0–6.3 A</text>
+              <text x="1070" y="186" text-anchor="middle" fill="#465667" font-size="15" font-weight="700" font-family="Segoe UI, sans-serif">M1</text>
+              <text x="1070" y="207" text-anchor="middle" fill="#788593" font-size="11" font-family="Segoe UI, sans-serif">2.2 kW</text>
+
+              <!-- three-phase conductors and source labels -->
+              <g font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">
+                <text x="101" y="292" fill="#9a5b2d">L1</text><text x="101" y="392" fill="#3a4654">L2</text><text x="101" y="492" fill="#687687">L3</text>
+              </g>
+              <g fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M132 286 H220 M320 286 H470 M570 286 H720 M820 286 H1000" stroke="#a7642d"/>
+                <path d="M132 386 H220 M320 386 H470 M570 386 H720 M820 386 H1000" stroke="#3d4856"/>
+                <path d="M132 486 H220 M320 486 H470 M570 486 H720 M820 486 H1000" stroke="#687687"/>
+              </g>
+              <g fill="#fff" stroke-width="2.6">
+                <!-- breaker Q1, three linked poles -->
+                <g stroke="#526170"><circle cx="220" cy="286" r="4.2"/><circle cx="320" cy="286" r="4.2"/><circle cx="220" cy="386" r="4.2"/><circle cx="320" cy="386" r="4.2"/><circle cx="220" cy="486" r="4.2"/><circle cx="320" cy="486" r="4.2"/></g>
+                <!-- contactor K1 -->
+                <g stroke="#526170"><circle cx="470" cy="286" r="4.2"/><circle cx="570" cy="286" r="4.2"/><circle cx="470" cy="386" r="4.2"/><circle cx="570" cy="386" r="4.2"/><circle cx="470" cy="486" r="4.2"/><circle cx="570" cy="486" r="4.2"/></g>
+              </g>
+              <g fill="none" stroke="#354454" stroke-width="2.6" stroke-linecap="round">
+                <path d="M224 282 L292 259 M224 382 L292 359 M224 482 L292 459"/>
+                <path d="M474 282 L542 259 M474 382 L542 359 M474 482 L542 459"/>
+              </g>
+              <g fill="none" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M720 286 l8 -9 8 18 8 -18 8 18 8 -18 8 18 8 -9" stroke="#a7642d"/>
+                <path d="M720 386 l8 -9 8 18 8 -18 8 18 8 -18 8 18 8 -9" stroke="#3d4856"/>
+                <path d="M720 486 l8 -9 8 18 8 -18 8 18 8 -18 8 18 8 -9" stroke="#687687"/>
+              </g>
+              <!-- links from overload relay to motor terminals -->
+              <g fill="none" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M820 286 H996 L1030 319" stroke="#a7642d"/>
+                <path d="M820 386 H1000" stroke="#3d4856"/>
+                <path d="M820 486 H996 L1030 453" stroke="#687687"/>
+              </g>
+              <circle cx="1070" cy="386" r="70" fill="#fff" stroke="#334455" stroke-width="3"/>
+              <text x="1070" y="382" text-anchor="middle" fill="#334455" font-size="27" font-weight="700" font-family="Segoe UI, sans-serif">M</text>
+              <text x="1070" y="408" text-anchor="middle" fill="#697787" font-size="14" font-family="Segoe UI, sans-serif">3~</text>
+              <path d="M1070 456 V554 H1010" fill="none" stroke="#8b8a2e" stroke-width="3" stroke-linecap="round"/>
+              <path d="M995 554 H1025 M1000 562 H1020 M1005 570 H1015" stroke="#8b8a2e" stroke-width="2.2" stroke-linecap="round"/>
+              <text x="1040" y="550" fill="#777644" font-size="12" font-family="Segoe UI, sans-serif">PE</text>
+
+              <g font-family="Segoe UI, sans-serif" font-size="10.5" fill="#738090">
+                <text x="130" y="540">Incoming supply · 3 × 400 V</text>
+                <text x="352" y="540">Three-pole protection</text>
+                <text x="628" y="540">Thermal overload protection</text>
+                <text x="105" y="579">Wire labels: L1 · L2 · L3 · PE</text>
+              </g>
+              <g transform="translate(68 615)">
+                <rect x="0" y="0" width="1162" height="1" fill="#d7dde3"/>
+                <text x="0" y="28" fill="#667586" font-size="11" font-family="Segoe UI, sans-serif">Drawing note</text>
+                <text x="0" y="48" fill="#465666" font-size="13" font-family="Segoe UI, sans-serif">Verify motor nameplate and overload setting before commissioning.</text>
+              </g>
+              <!-- title block -->
+              <g transform="translate(775 742)" font-family="Segoe UI, sans-serif">
+                <rect x="0" y="0" width="455" height="118" fill="#fff" stroke="#9ba6b0" stroke-width="1.5"/>
+                <path d="M0 38 H455 M290 38 V118 M370 38 V118 M0 77 H455" fill="none" stroke="#c1c9d0" stroke-width="1.1"/>
+                <text x="14" y="25" fill="#6c7a88" font-size="10" letter-spacing="1">PROJECT</text>
+                <text x="14" y="62" fill="#263746" font-size="15" font-weight="700">MOTOR CONTROL PANEL</text>
+                <text x="14" y="101" fill="#71808c" font-size="10">POWER CIRCUIT · MAIN DRIVE</text>
+                <text x="304" y="25" fill="#6c7a88" font-size="10" letter-spacing=".7">SHEET</text>
+                <text x="304" y="62" fill="#293b4a" font-size="14" font-weight="700">01 / 03</text>
+                <text x="384" y="25" fill="#6c7a88" font-size="10" letter-spacing=".7">REV</text>
+                <text x="384" y="62" fill="#293b4a" font-size="14" font-weight="700">03</text>
+                <text x="14" y="101" fill="#71808c" font-size="10">Ohmline · Electrical design</text>
+              </g>
+              <text x="69" y="866" fill="#98a2ac" font-size="9" font-family="Segoe UI, sans-serif">ELECTRICAL · 400 V · MM</text>
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <aside class="dock right-dock" aria-label="Component database">
+        <div class="dock-heading"><span class="heading-icon">◈</span><span>Component database</span><span class="heading-actions"><span>⚙</span><span>⋯</span></span></div>
+        <div class="dock-tabs" role="tablist" aria-label="Database types">
+          <button class="dock-tab active" role="tab" aria-selected="true">Components</button>
+          <button class="dock-tab" role="tab" aria-selected="false">Symbols</button>
+          <button class="dock-tab" role="tab" aria-selected="false">Misc</button>
+        </div>
+        <div class="dock-body">
+          <div class="searchbox"><span>⌕</span><span>Search parts, descriptions…</span><span style="margin-left:auto">☷</span></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 2px 3px;color:#74808c;font-size:9px"><span>FILTERS</span><span style="color:#2874a9">Reset</span></div>
+          <div style="display:flex;gap:5px;margin-bottom:4px"><span class="field-value" style="min-height:22px;padding:0 6px;font-size:9px">All articles ▾</span><span class="field-value" style="min-height:22px;padding:0 6px;font-size:9px">Description ▾</span></div>
+          <div class="tree-label">Control gear <span class="count">12</span></div>
+          <div class="tree-row"><span class="tree-caret">⌄</span><span class="tree-icon">▰</span><strong>Protection</strong><span class="count">4</span></div>
+          <div class="tree-row child"><span class="tree-icon">◈</span><span>QF-3P · Circuit breaker</span></div>
+          <div class="tree-row"><span class="tree-caret">⌄</span><span class="tree-icon">▰</span><strong>Switching</strong><span class="count">5</span></div>
+          <div class="tree-row child selected"><span class="tree-icon device">◈</span><span>KM-09 · Contactor</span></div>
+          <div class="tree-row child"><span class="tree-icon device">◈</span><span>KM-12 · Contactor</span></div>
+          <div class="tree-row child"><span class="tree-icon device">◈</span><span>KA-2 · Auxiliary relay</span></div>
+          <div class="tree-row"><span class="tree-caret">›</span><span class="tree-icon">▰</span><strong>Motors &amp; loads</strong><span class="count">3</span></div>
+          <div style="margin-top:9px;padding:8px;border:1px solid #d7dfe6;border-radius:4px;background:#fff">
+            <div style="display:flex;align-items:center;gap:6px;color:#40515f;font-size:9px;font-weight:700"><span style="color:#4480a9">◆</span>KM-09 · 3-pole contactor</div>
+            <div style="margin:5px 0 7px 18px;color:#7a8793;font-size:8.5px">Coil 230 V AC · 9 A · 1 NO + 1 NC</div>
+            <button style="height:24px;width:100%;border:1px solid #78a6c7;border-radius:3px;background:#edf6fd;color:#245e89;font-size:9px;font-weight:650;cursor:pointer">Place component</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <section class="output-dock" aria-label="Messages and validation results">
+      <div class="output-main">
+        <div class="output-head">
+          <span class="output-title">Output</span>
+          <button class="output-tab" data-output="messages">Messages</button>
+          <button class="output-tab active" data-output="results">Results <span class="tab-count">1</span></button>
+          <button class="run-check">✓ &nbsp;Run check</button>
+        </div>
+        <div class="output-content" data-output-view="results">
+          <div class="result-line"><span class="result-severity">!</span><span class="result-code">W-014</span><span><strong>F1</strong> overload range is wider than the motor's rated current.</span><a class="result-location">Go to sheet ↗</a></div>
+          <div class="result-line"><span class="result-severity ok">✓</span><span class="result-code">OK</span><span>All wire endpoints are connected; no orphaned pins detected.</span><a class="result-location">Details</a></div>
+        </div>
+        <div class="output-content" data-output-view="messages" hidden>
+          <div class="result-line"><span class="result-severity ok">i</span><span class="result-code">INFO</span><span>Project saved · Motor control panel.ohm</span><span class="result-location">Just now</span></div>
+          <div class="result-line"><span class="result-severity ok">i</span><span class="result-code">INFO</span><span>Wire numbering complete · 12 connections updated.</span><span class="result-location">Earlier</span></div>
+        </div>
+      </div>
+      <aside class="preview-dock" aria-label="Selection preview">
+        <div class="preview-head">Preview <span style="margin-left:auto;color:#82909d;font-weight:400">⌄</span></div>
+        <div class="preview-body">
+          <div class="preview-symbol">
+            <svg viewBox="0 0 40 40" aria-hidden="true">
+              <path d="M7 5v10m0 10v10M33 5v10m0 10v10M7 15h8m10 0h8M7 25h8m10 0h8" fill="none" stroke="#426b8c" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="15" cy="15" r="1.8" fill="white" stroke="#426b8c" stroke-width="1.5"/><circle cx="25" cy="15" r="1.8" fill="white" stroke="#426b8c" stroke-width="1.5"/>
+              <circle cx="15" cy="25" r="1.8" fill="white" stroke="#426b8c" stroke-width="1.5"/><circle cx="25" cy="25" r="1.8" fill="white" stroke="#426b8c" stroke-width="1.5"/>
+              <path d="M16.5 14 23 10M16.5 24 23 20" fill="none" stroke="#426b8c" stroke-width="1.5"/>
+            </svg>
+          </div>
+          <div class="preview-text"><strong>KM-09 · Contactor</strong><span>Symbol preview · 3 poles</span></div>
+        </div>
+      </aside>
+    </section>
+
+    <footer class="statusbar" aria-label="Drawing status">
+      <span class="status-item"><strong>01 · Power circuit</strong></span><span class="status-divider"></span>
+      <span class="status-item">X <strong>126.500</strong></span><span class="status-item">Y <strong>84.000</strong></span><span class="status-item">mm</span>
+      <span class="status-spacer"></span>
+      <span class="status-toggle on">Grid</span><span class="status-toggle on">Snap</span><span class="status-toggle">Ortho</span><span class="status-toggle">Track</span>
+      <span class="status-divider"></span><span class="status-item">Errors <strong style="color:#8ed0ae">0</strong></span><span class="status-item">Warnings <strong style="color:#f0c36f">1</strong></span>
+      <span class="status-divider"></span><span class="zoom-readout">92%</span><span class="status-item">− &nbsp;▰&nbsp; +</span>
+    </footer>
+  </div>
+  <script>
+    const tools = [...document.querySelectorAll('[data-tool]')];
+    const hint = document.querySelector('.context-hint');
+    tools.forEach(button => button.addEventListener('click', () => {
+      tools.forEach(item => { item.classList.remove('active'); item.setAttribute('aria-pressed', 'false'); });
+      button.classList.add('active'); button.setAttribute('aria-pressed', 'true');
+      hint.innerHTML = button.dataset.tool === 'wire'
+        ? '<span class="hint-dot"></span><strong>WIRE</strong> · Click a pin to start · Esc cancels'
+        : '<span class="hint-dot"></span><strong>TEXT</strong> · Click on the sheet to place text · Esc cancels';
+    }));
+    document.querySelectorAll('[data-left-tab]').forEach(button => button.addEventListener('click', () => {
+      document.querySelectorAll('[data-left-tab]').forEach(item => { item.classList.remove('active'); item.setAttribute('aria-selected', 'false'); });
+      button.classList.add('active'); button.setAttribute('aria-selected', 'true');
+      document.querySelectorAll('[data-left-view]').forEach(view => view.hidden = view.dataset.leftView !== button.dataset.leftTab);
+    }));
+    document.querySelectorAll('[data-output]').forEach(button => button.addEventListener('click', () => {
+      document.querySelectorAll('[data-output]').forEach(item => item.classList.toggle('active', item === button));
+      document.querySelectorAll('[data-output-view]').forEach(view => view.hidden = view.dataset.outputView !== button.dataset.output);
+    }));
+  </script>
+</body>
+</html>
