@@ -28,6 +28,12 @@ pub(crate) struct DxfWizard {
 }
 
 impl DxfWizard {
+    #[cfg(test)]
+    pub(crate) fn scale_for_test(&mut self, k: f32) -> f32 {
+        self.scale = k;
+        k
+    }
+
     fn load(&mut self) -> Result<(), String> {
         let (g, om) = crate::dxf::import_dxf_with_options(&self.name, &self.text, 1.0, self.ignore_attribs)?;
         self.group = g;
@@ -222,7 +228,7 @@ impl App {
         let map = |p: [f32; 2]| [ox + p[0] * k, oy + p[1] * k];
         self.checkpoint();
         let (mut shapes, mut texts) = (Vec::new(), Vec::new());
-        let style = |width: f32, color: Option<[u8; 3]>, line: LineStyle, fill: Option<[u8; 3]>| ShapeStyle { width: if width > 0.0 { width.max(0.1) } else { 0.25 }, color, line, fill };
+        let style = |width: f32, color: Option<[u8; 3]>, line: LineStyle, fill: Option<[u8; 3]>| ShapeStyle { width: if width > 0.0 { (width * k).max(0.05) } else { 0.25 }, color, line, fill };
         let mut add = |app: &mut App, kind: ShapeKind, pts: Vec<[f32; 2]>, st: ShapeStyle| {
             let id = app.project.alloc();
             app.project.shapes.insert(id, SheetShape { id, sheet, kind, pts, style: st });

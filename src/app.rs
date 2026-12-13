@@ -3415,6 +3415,22 @@ mod tests {
     }
 
     #[test]
+    fn dxf_import_scales_stroke_widths_with_the_drawing() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.cur_sheet = sheet;
+        // a 1 mm wide polyline, 1000 mm long
+        let dxf = "0\nSECTION\n2\nENTITIES\n0\nLWPOLYLINE\n8\n0\n90\n2\n70\n0\n43\n1\n10\n0\n20\n0\n10\n1000\n20\n0\n0\nENDSEC\n0\nEOF\n";
+        app.place_dxf("w.dxf", dxf);
+        let mut w = app.dxf_wiz.take().unwrap();
+        let k = w.scale_for_test(0.1);
+        app.apply_dxf_wizard_for_test(&w);
+        let sh = app.project.shapes.values().last().unwrap();
+        assert!((sh.style.width - 1.0 * k).abs() < 0.02, "width {} for scale {k}", sh.style.width);
+    }
+
+    #[test]
     fn sheet_attributes_expand_in_frames_and_are_drawn_when_shown() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
