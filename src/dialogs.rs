@@ -1090,6 +1090,18 @@ impl App {
         self.show_attr_defs = open;
     }
 
+    pub(crate) fn checkpoint_translation_edit(&mut self, key: String, lang: String) {
+        let field = (key, lang);
+        if self.translation_edit.as_ref() != Some(&field) {
+            self.checkpoint();
+            self.translation_edit = Some(field);
+        }
+    }
+
+    pub(crate) fn finish_translation_edit(&mut self) {
+        self.translation_edit = None;
+    }
+
     pub(crate) fn translations_window(&mut self, ctx: &egui::Context) {
         if !self.show_translations {
             return;
@@ -1113,6 +1125,7 @@ impl App {
                     }
                 });
                 if picked != self.project.settings.language {
+                    self.finish_translation_edit();
                     self.checkpoint();
                     self.project.settings.language = picked;
                     self.project.touch();
@@ -1129,6 +1142,7 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.tr_draft.2).desired_width(170.0).hint_text("Förderantrieb"));
                 let can_add = !self.tr_draft.0.trim().is_empty() && !self.tr_draft.1.trim().is_empty();
                 if ui.add_enabled(can_add, egui::Button::new("Add / Update")).clicked() {
+                    self.finish_translation_edit();
                     self.checkpoint();
                     let lang = self.tr_draft.0.trim().to_string();
                     let src = self.tr_draft.1.clone();
@@ -1157,11 +1171,17 @@ impl App {
                             for lang in langs {
                                 ui.label(&key);
                                 ui.label(&lang);
-                                if let Some(val) = self.project.translations.get_mut(&key).and_then(|m| m.get_mut(&lang)) {
-                                    let mut v = val.clone();
-                                    if ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0)).changed() {
-                                        *val = v;
-                                        self.project.touch();
+                                if let Some(mut v) = self.project.translations.get(&key).and_then(|m| m.get(&lang)).cloned() {
+                                    let response = ui.add(egui::TextEdit::singleline(&mut v).desired_width(200.0));
+                                    if response.changed() {
+                                        self.checkpoint_translation_edit(key.clone(), lang.clone());
+                                        if let Some(val) = self.project.translations.get_mut(&key).and_then(|m| m.get_mut(&lang)) {
+                                            *val = v;
+                                            self.project.touch();
+                                        }
+                                    }
+                                    if response.lost_focus() {
+                                        self.finish_translation_edit();
                                     }
                                 }
                                 if ui.small_button("×").clicked() {
@@ -1174,6 +1194,7 @@ impl App {
                 }
             });
             if let Some((key, lang)) = remove_entry {
+                self.finish_translation_edit();
                 self.checkpoint();
                 if let Some(m) = self.project.translations.get_mut(&key) {
                     m.remove(&lang);
@@ -1193,6 +1214,9 @@ impl App {
             }
         });
         self.show_translations = open && !close_clicked;
+        if !self.show_translations {
+            self.finish_translation_edit();
+        }
     }
 
     /// Open "Save Components to Library": every component of the project, new and changed

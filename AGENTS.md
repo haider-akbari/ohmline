@@ -32,8 +32,8 @@ live in `docs/` (start with [`docs/README.md`](docs/README.md) and
 
 - Web build needs `rustup target add wasm32-unknown-unknown` and `wasm-bindgen-cli` at the
   **same version as `wasm-bindgen` in `Cargo.lock`**. On Windows run the script from Git Bash.
-- Windows GNU toolchain: `.cargo/config.toml` points `dlltool` at `tools/bin` with an absolute
-  path (`C:/Users/DELL/Desktop/Craft/app/...`); fix it if the checkout lives elsewhere.
+- Windows GNU toolchain: `.cargo/config.toml` points `dlltool` at `tools/bin/dlltool.exe`
+  relative to the repository root, so run `cargo` from the root.
 - Stop a running `ohmline.exe` before building on Windows (`taskkill /IM ohmline.exe /F`), or the
   link fails on the locked exe.
 - E³ import checks against a real project (kept outside the repo):

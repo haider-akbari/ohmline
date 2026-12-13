@@ -156,7 +156,7 @@ impl<'a> Db<'a> {
         if !self.is(id, T_STR) {
             return None;
         }
-        let p = &self.pay(id)[4..];
+        let p = self.pay(id).get(4..)?;
         let w: Vec<u16> = p.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         Some(String::from_utf16_lossy(&w))
     }
@@ -202,9 +202,23 @@ pub struct Summary {
 /// E³ sheet coordinates (0.1 mm, y up) → sheet millimetres (y down).
 #[derive(Clone, Copy)]
 struct Page {
+    w: f64,
     h: f64,
+    paper: Paper,
 }
 impl Page {
+    fn from_height(h: f64) -> Self {
+        let paper = match h.round() as u32 {
+            2100 => Paper::A4,
+            2970 => Paper::A3,
+            4200 => Paper::A2,
+            5940 => Paper::A1,
+            _ => Paper::A0,
+        };
+        let w = paper.size()[0] as f64 * 10.0;
+        Self { w, h, paper }
+    }
+
     fn p(&self, x: f64, y: f64) -> [f32; 2] {
         [(x / 10.0) as f32, ((self.h - y) / 10.0) as f32]
     }
@@ -559,21 +573,18 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     if sheets.is_empty() {
         return Err("the file has no drawing sheets".into());
     }
-    // page height from the largest coordinate drawn (A3 = 2970)
+    // Infer the landscape sheet format from its largest wire coordinate (E³ uses 0.1 mm).
     let page_h = {
         let mut ymax: f64 = 0.0;
         for &w in db.all(T_WIRE) {
             ymax = ymax.max(db.f8(w, 24)).max(db.f8(w, 40));
         }
+        // A3 at least: wires that all sit low on an A3 sheet do not make it A4 (the wires
+        // alone cannot tell the two apart)
         [2970.0, 4200.0, 5940.0, 8410.0].into_iter().find(|&h| ymax <= h).unwrap_or(ymax.ceil())
     };
-    let pg = Page { h: page_h };
-    p.frame.paper = match page_h as u32 {
-        2970 => Paper::A3,
-        4200 => Paper::A2,
-        5940 => Paper::A1,
-        _ => Paper::A0,
-    };
+    let pg = Page::from_height(page_h);
+    p.frame.paper = pg.paper;
     let mut sheet_id: HashMap<u32, Id> = HashMap::new();
     for &(num, s) in &sheets {
         // "function | panel" is drawn as the title block's two title lines
@@ -1676,7 +1687,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
     // frame's outer lines (the first and last zones are often narrower than the rest)
     // (x of a column tick, inner end of the tick) and (y of a row tick, inner end)
     let (mut tx, mut ty): (Vec<(f32, f32)>, Vec<(f32, f32)>) = (vec![], vec![]);
-    let (pw, ph) = ((4200.0 / 10.0) as f32, (pg.h / 10.0) as f32);
+    let (pw, ph) = ((pg.w / 10.0) as f32, (pg.h / 10.0) as f32);
     for q in &g {
         if let FrameGraphic::Line { a, b, .. } = q {
             let (dx, dy) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
@@ -1717,7 +1728,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
             zy = z;
         }
     }
-    let border = if zx.len() > 1 && zy.len() > 1 { [zx[0], zy[0], zx[zx.len() - 1], zy[zy.len() - 1]] } else { [0.0, 0.0, (4200.0 / 10.0) as f32, (pg.h / 10.0) as f32] };
+    let border = if zx.len() > 1 && zy.len() > 1 { [zx[0], zy[0], zx[zx.len() - 1], zy[zy.len() - 1]] } else { [0.0, 0.0, (pg.w / 10.0) as f32, (pg.h / 10.0) as f32] };
     // the title block: the highest long horizontal line in the bottom quarter; the note strip:
     // the leftmost long vertical line in the left tenth
     let (bw, bh) = (border[2] - border[0], border[3] - border[1]);
@@ -1736,7 +1747,7 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
     FrameDef {
         name,
         description: "Plot frame imported from E3".into(),
-        paper: Paper::A3,
+        paper: pg.paper,
         columns: zx.len().saturating_sub(1).max(1) as u32,
         rows: zy.len().saturating_sub(1).max(1) as u32,
         title_h,
@@ -1822,6 +1833,23 @@ mod tests {
             p[k..k + 8].copy_from_slice(&v.to_le_bytes());
         }
         p
+    }
+
+    #[test]
+    fn inferred_page_size_drives_frame_paper_and_width() {
+        for (height, paper) in [(2100.0, Paper::A4), (2970.0, Paper::A3), (4200.0, Paper::A2), (5940.0, Paper::A1), (8410.0, Paper::A0)] {
+            let page = Page::from_height(height);
+            assert_eq!(page.paper, paper);
+            assert_eq!(page.w as f32 / 10.0, paper.size()[0]);
+        }
+    }
+
+    #[test]
+    fn malformed_short_string_record_is_ignored_without_panicking() {
+        let bytes = file(&[(1, vec![T_STR as u8, 0]), (2, vec![0; 4])]);
+        let db = Db::parse(&bytes).unwrap();
+        assert_eq!(db.text(1), None);
+        assert_eq!(db.s(1, 12), "");
     }
 
     #[test]

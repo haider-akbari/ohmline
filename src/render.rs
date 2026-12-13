@@ -1596,6 +1596,10 @@ pub struct PdfPen {
     /// non-WinAnsi/Symbol characters assigned sequential CIDs 1..=N on `/F4` (G35)
     pub unicode_map: std::collections::BTreeMap<char, u16>,
     pub unicode_list: Vec<char>,
+    /// PDF/A maps each used character to a real embedded face, avoiding standard unembedded fonts.
+    pub pdf_a: bool,
+    pub font_cids: std::collections::BTreeMap<&'static str, std::collections::BTreeMap<char, u16>>,
+    pub font_chars: std::collections::BTreeMap<&'static str, Vec<char>>,
     /// embedded raster images drawn on this page: `(name_idx, width, height, rgb_bytes)` (G47)
     pub ximages: Vec<(usize, u32, u32, Vec<u8>)>,
     /// slant the next texts (italic free texts)
@@ -1617,6 +1621,33 @@ const PDF_STYLE_FONTS: [(&str, &str); 10] = [
     ("F13", "Courier-Oblique"),
     ("F14", "Courier-BoldOblique"),
 ];
+
+/// Embedded TrueType faces used for PDF/A: resource, internal PostScript name, font data.
+/// F3 is a Symbol-font alias to F1; F4 is used only by the non-PDF/A Unicode path.
+const PDF_A_FONTS: [(&str, &str, &[u8]); 12] = [
+    ("F1", "OhmlineSans-Regular", include_bytes!("fonts/OhmlineSans-Regular.ttf")),
+    ("F2", "OhmlineMono-Regular", include_bytes!("fonts/OhmlineMono-Regular.ttf")),
+    ("F5", "OhmlineSans-Bold", include_bytes!("fonts/OhmlineSans-Bold.ttf")),
+    ("F6", "OhmlineSans-Italic", include_bytes!("fonts/OhmlineSans-Italic.ttf")),
+    ("F7", "OhmlineSans-BoldItalic", include_bytes!("fonts/OhmlineSans-BoldItalic.ttf")),
+    ("F8", "OhmlineSerif-Regular", include_bytes!("fonts/OhmlineSerif-Regular.ttf")),
+    ("F9", "OhmlineSerif-Bold", include_bytes!("fonts/OhmlineSerif-Bold.ttf")),
+    ("F10", "OhmlineSerif-Italic", include_bytes!("fonts/OhmlineSerif-Italic.ttf")),
+    ("F11", "OhmlineSerif-BoldItalic", include_bytes!("fonts/OhmlineSerif-BoldItalic.ttf")),
+    ("F12", "OhmlineMono-Bold", include_bytes!("fonts/OhmlineMono-Bold.ttf")),
+    ("F13", "OhmlineMono-Italic", include_bytes!("fonts/OhmlineMono-Italic.ttf")),
+    ("F14", "OhmlineMono-BoldItalic", include_bytes!("fonts/OhmlineMono-BoldItalic.ttf")),
+];
+
+/// Unifont is a compact fixed-cell fallback for codepoints missing from the main text fonts.
+/// It is kept zlib-compressed in the executable and inflated only when an export needs it.
+fn unifont_font() -> &'static [u8] {
+    static FONT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        miniz_oxide::inflate::decompress_to_vec_zlib(include_bytes!("fonts/Unifont-15.0.01.ttf.zlib"))
+            .expect("the bundled Unifont fallback font must decompress")
+    })
+}
 
 /// The PDF font resource of a text face: Arial and Calibri as Helvetica, Times New Roman as
 /// Times, Courier New as Courier.
@@ -1773,6 +1804,17 @@ impl PdfPen {
         self.unicode_map.insert(ch, cid);
         cid
     }
+
+    fn cid_for_face(&mut self, face: &'static str, ch: char) -> u16 {
+        if let Some(&cid) = self.font_cids.get(face).and_then(|m| m.get(&ch)) {
+            return cid;
+        }
+        let chars = self.font_chars.entry(face).or_default();
+        let cid = (chars.len() + 1).min(65534) as u16;
+        chars.push(ch);
+        self.font_cids.entry(face).or_default().insert(ch, cid);
+        cid
+    }
 }
 
 /// The byte of `c` in WinAnsiEncoding (Windows-1252), the encoding of the Helvetica and
@@ -1843,6 +1885,14 @@ fn symbol_font(c: char) -> Option<u8> {
     })
 }
 
+fn pdf_a_face(face: &str) -> &'static str {
+    PDF_A_FONTS.iter().find(|(name, _, _)| *name == face).map(|(name, _, _)| *name).unwrap_or("F1")
+}
+
+fn pdf_a_font(face: &str) -> &'static [u8] {
+    PDF_A_FONTS.iter().find(|(name, _, _)| *name == face).map(|(_, _, font)| *font).unwrap_or(PDF_A_FONTS[0].2)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PdfFontRun {
     Base,
@@ -1893,8 +1943,31 @@ impl PdfPen {
         runs
     }
 
-    /// `Tj` operators for `s` in font `font` at `size`, switching to F3 (Symbol) or F4 (Unicode) and back.
+    /// `Tj` operators for `s`, switching between the selected face and the embedded Unicode fallback.
     fn pdf_show(&mut self, s: &str, font: &str, size: f32) -> String {
+        if self.pdf_a {
+            let face = pdf_a_face(font);
+            let mut active_face = face;
+            let mut hex = String::new();
+            let mut out = String::new();
+            for ch in s.chars() {
+                let target = if ttf_glyph_index(pdf_a_font(face), ch) == 0 { "F15" } else { face };
+                if target != active_face {
+                    if !hex.is_empty() {
+                        out += &format!("<{hex}> Tj ");
+                        hex.clear();
+                    }
+                    out += &format!("/{target} {size:.2} Tf ");
+                    active_face = target;
+                }
+                let cid = self.cid_for_face(target, ch);
+                hex.push_str(&format!("{cid:04X}"));
+            }
+            if !hex.is_empty() {
+                out += &format!("<{hex}> Tj ");
+            }
+            return out;
+        }
         let mut out = String::new();
         let runs = self.pdf_runs(s);
         for (i, (kind, text)) in runs.iter().enumerate() {
@@ -1909,7 +1982,30 @@ impl PdfPen {
                     out += &format!("/F3 {size:.2} Tf ({text}) Tj ");
                 }
                 PdfFontRun::Unicode => {
-                    out += &format!("/F4 {size:.2} Tf <{text}> Tj ");
+                    let mut active_face = "";
+                    let mut hex = String::new();
+                    for cid_hex in text.as_bytes().chunks_exact(4) {
+                        let code = std::str::from_utf8(cid_hex).ok().and_then(|x| u16::from_str_radix(x, 16).ok()).unwrap_or(0);
+                        let ch = code.checked_sub(1).and_then(|i| self.unicode_list.get(i as usize)).copied().unwrap_or('\u{FFFD}');
+                        let target = if ttf_glyph_index(include_bytes!("fonts/OhmlineSans-Regular.ttf"), ch) == 0 { "F15" } else { "F4" };
+                        if target != active_face {
+                            if !hex.is_empty() {
+                                out += &format!("<{hex}> Tj ");
+                                hex.clear();
+                            }
+                            out += &format!("/{target} {size:.2} Tf ");
+                            active_face = target;
+                        }
+                        if target == "F15" {
+                            let cid = self.cid_for_face("F15", ch);
+                            hex.push_str(&format!("{cid:04X}"));
+                        } else {
+                            hex.push_str(std::str::from_utf8(cid_hex).unwrap_or("0000"));
+                        }
+                    }
+                    if !hex.is_empty() {
+                        out += &format!("<{hex}> Tj ");
+                    }
                 }
             }
         }
@@ -2022,7 +2118,7 @@ impl Pen for PdfPen {
         let size = h * K * 1.25;
         let cw = if mono { 0.6 } else { 0.52 };
         let tw = text_width();
-        let width = s.chars().count() as f32 * size * cw * tw;
+        let width = s.chars().map(|ch| if ch as u32 >= 0x2E80 { 1.0 } else { cw }).sum::<f32>() * size * tw;
         // narrowed or widened letters: the PDF's horizontal scaling
         let tz = if (tw - 1.0).abs() > 1e-3 { format!("{:.0} Tz ", tw * 100.0) } else { String::new() };
         let shift = match align {
@@ -2083,7 +2179,13 @@ impl Pen for PdfPen {
         if img.width == 0 || img.height == 0 {
             return;
         }
-        let mut rgb = Vec::with_capacity((img.width * img.height * 3) as usize);
+        let Some(rgb_len) = usize::try_from(img.width).ok().and_then(|w| w.checked_mul(img.height as usize)).and_then(|pixels| pixels.checked_mul(3)) else {
+            return;
+        };
+        let mut rgb = Vec::new();
+        if rgb.try_reserve_exact(rgb_len).is_err() {
+            return;
+        }
         for px in rgba.chunks_exact(4) {
             let alpha = px[3] as f32 / 255.0;
             let blend = |v: u8| ((v as f32 * alpha + 255.0 * (1.0 - alpha)).round().clamp(0.0, 255.0)) as u8;
@@ -2170,6 +2272,8 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
     let mut page_ximages: Vec<Vec<(usize, u32, u32, Vec<u8>)>> = vec![];
     let mut unicode_map: std::collections::BTreeMap<char, u16> = std::collections::BTreeMap::new();
     let mut unicode_list: Vec<char> = vec![];
+    let mut font_cids: std::collections::BTreeMap<&'static str, std::collections::BTreeMap<char, u16>> = Default::default();
+    let mut font_chars: std::collections::BTreeMap<&'static str, Vec<char>> = Default::default();
     for s in &sheets {
         let sf = p.sheet_frame(s.id);
         let sz = sf.size();
@@ -2180,6 +2284,9 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
             links: vec![],
             unicode_map,
             unicode_list,
+            pdf_a: opts.pdf_a,
+            font_cids,
+            font_chars,
             ximages: vec![],
             italic: false,
             face: None,
@@ -2191,12 +2298,19 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         page_ximages.push(pen.ximages);
         unicode_map = pen.unicode_map;
         unicode_list = pen.unicode_list;
+        font_cids = pen.font_cids;
+        font_chars = pen.font_chars;
     }
     let n = pages.len();
     let has_unicode = !unicode_list.is_empty();
-    let base_font_objs = if has_unicode { 10 } else { 5 } + PDF_STYLE_FONTS.len();
-    // objects: 1 catalog, 2 pages, 3 F1, 4 F2, 5 F3, [6 F4 Type0, 7 CIDFont, 8 ToUnicode, 9 FontDescriptor, 10 TTF],
-    // then per page: page obj, content obj; then annotations; then XObject images; then outline; [then XMP + OutputIntent]
+    let has_unicode_fallback = font_chars.get("F15").is_some_and(|chars| !chars.is_empty());
+    let base_font_objs = if opts.pdf_a {
+        2 + 6 * PDF_A_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
+    } else {
+        (if has_unicode { 11 } else { 5 }) + PDF_STYLE_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
+    };
+    // Base objects are the catalog/pages, PDF/A faces (or F1-F3 plus optional F4 and standard faces),
+    // and optional F15 Unicode fallback; then per-page objects, annotations/images, outlines and PDF/A metadata.
     let first_page_obj = base_font_objs + 1;
     let page_id = |i: usize| first_page_obj + i * 2;
     let mut next = first_page_obj + 2 * n;
@@ -2236,13 +2350,14 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
     let outline_root = next;
     let first_item = outline_root + 1;
     next = first_item + n;
-    let (meta_id, intent_id, info_id) = if opts.pdf_a {
+    let (meta_id, intent_id, profile_id, info_id) = if opts.pdf_a {
         let m = next;
         let oi = next + 1;
-        let inf = next + 2;
-        (Some(m), Some(oi), Some(inf))
+        let profile = next + 2;
+        let inf = next + 3;
+        (Some(m), Some(oi), Some(profile), Some(inf))
     } else {
-        (None, None, None)
+        (None, None, None, None)
     };
 
     let mut objs: Vec<Vec<u8>> = vec![];
@@ -2254,34 +2369,47 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
     objs.push(catalog.into_bytes());
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", page_id(i))).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), n).into_bytes());
-    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
-    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
-    objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_vec());
-    if has_unicode {
-        // Objects 6..=10: Type0 + CIDFontType2 + ToUnicode CMap + FontDescriptor + embedded minimal TrueType program
-        objs.push(b"<< /Type /Font /Subtype /Type0 /BaseFont /OhmlineUnicode /Encoding /Identity-H /DescendantFonts [7 0 R] /ToUnicode 8 0 R >>".to_vec());
-        objs.push(b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /OhmlineUnicode /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /CIDToGIDMap /Identity /FontDescriptor 9 0 R >>".to_vec());
-        let cmap = build_tounicode_cmap(&unicode_list);
-        let mut cmap_obj = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
-        cmap_obj.extend_from_slice(&cmap);
-        cmap_obj.extend_from_slice(b"\nendstream");
-        objs.push(cmap_obj);
-        objs.push(b"<< /Type /FontDescriptor /FontName /OhmlineUnicode /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 10 0 R >>".to_vec());
-        let ttf = build_minimal_unicode_ttf(unicode_list.len());
-        let mut ttf_obj = format!("<< /Length {} /Length1 {} >>\nstream\n", ttf.len(), ttf.len()).into_bytes();
-        ttf_obj.extend_from_slice(&ttf);
-        ttf_obj.extend_from_slice(b"\nendstream");
-        objs.push(ttf_obj);
-    }
-    // the standard bold / italic / serif faces after the base fonts
-    let style_first = objs.len() + 1;
-    for (_, base) in PDF_STYLE_FONTS {
-        objs.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding /WinAnsiEncoding >>").into_bytes());
-    }
-    let mut font_res = if has_unicode { "/F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R".to_string() } else { "/F1 3 0 R /F2 4 0 R /F3 5 0 R".to_string() };
-    for (i, (res, _)) in PDF_STYLE_FONTS.iter().enumerate() {
-        font_res += &format!(" /{res} {} 0 R", style_first + i);
-    }
+    let font_res = if opts.pdf_a {
+        let mut resources = String::new();
+        for (i, (face, name, ttf)) in PDF_A_FONTS.iter().enumerate() {
+            let first = 3 + i * 6;
+            let chars = font_chars.get(face).map(Vec::as_slice).unwrap_or(&[]);
+            let serif = matches!(*face, "F8" | "F9" | "F10" | "F11");
+            push_cid_font(&mut objs, first, name, chars, ttf, serif);
+            resources += &format!("/{face} {first} 0 R ");
+        }
+        resources += "/F3 3 0 R";
+        if has_unicode_fallback {
+            let first = 3 + 6 * PDF_A_FONTS.len();
+            let chars = font_chars.get("F15").map(Vec::as_slice).unwrap_or(&[]);
+            push_cid_font(&mut objs, first, "UnifontMedium", chars, unifont_font(), false);
+            resources += &format!(" /F15 {first} 0 R");
+        }
+        resources
+    } else {
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec());
+        objs.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Symbol >>".to_vec());
+        if has_unicode {
+            // F4 embeds the real bundled font and an explicit Unicode-codepoint-to-glyph map.
+            push_cid_font(&mut objs, 6, "OhmlineSans-Regular", &unicode_list, include_bytes!("fonts/OhmlineSans-Regular.ttf"), false);
+        }
+        let style_first = objs.len() + 1;
+        for (_, base) in PDF_STYLE_FONTS {
+            objs.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding /WinAnsiEncoding >>").into_bytes());
+        }
+        let mut resources = if has_unicode { "/F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R".to_string() } else { "/F1 3 0 R /F2 4 0 R /F3 5 0 R".to_string() };
+        for (i, (res, _)) in PDF_STYLE_FONTS.iter().enumerate() {
+            resources += &format!(" /{res} {} 0 R", style_first + i);
+        }
+        if has_unicode_fallback {
+            let first = style_first + PDF_STYLE_FONTS.len();
+            let chars = font_chars.get("F15").map(Vec::as_slice).unwrap_or(&[]);
+            push_cid_font(&mut objs, first, "UnifontMedium", chars, unifont_font(), false);
+            resources += &format!(" /F15 {first} 0 R");
+        }
+        resources
+    };
     for (i, ops) in pages.iter().enumerate() {
         let (w, h) = (page_sizes[i][0] * K, page_sizes[i][1] * K);
         let annot_ref = if annots[i].is_empty() {
@@ -2357,9 +2485,13 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         xmp_obj.extend_from_slice(xmp.as_bytes());
         xmp_obj.extend_from_slice(b"\nendstream");
         objs.push(xmp_obj);
-        objs.push(
-            b"<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) >>".to_vec(),
-        );
+        let profile_id = profile_id.expect("PDF/A output intent profile object");
+        objs.push(format!("<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile {profile_id} 0 R >>").into_bytes());
+        let profile = include_bytes!("icc/sRGB.icc");
+        let mut profile_obj = format!("<< /N 3 /Alternate /DeviceRGB /Length {} >>\nstream\n", profile.len()).into_bytes();
+        profile_obj.extend_from_slice(profile);
+        profile_obj.extend_from_slice(b"\nendstream");
+        objs.push(profile_obj);
         objs.push(
             format!("<< /Title ({}) /Producer (Ohmline) /Creator (Ohmline) >>", outline_text(&p.tr(&p.name))).into_bytes(),
         );
@@ -2449,121 +2581,179 @@ endcodespacerange\n",
     s.into_bytes()
 }
 
-/// Minimal valid TrueType `sfnt` font program with `1 + count` glyphs so PDF viewers and PDF/A
-/// validators have an embedded `/FontFile2` glyph outline table for `/F4` (G35, G19).
-fn build_minimal_unicode_ttf(count: usize) -> Vec<u8> {
-    let num_glyphs = (count + 1).min(65535) as u16;
-    let mut glyf = Vec::new();
-    let mut loca_offsets = vec![0u32];
-    for _ in 0..num_glyphs {
-        let mut g = Vec::with_capacity(28);
-        for v in [1i16, 120, 40, 760, 680] {
-            g.extend_from_slice(&v.to_be_bytes());
+fn read_be_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+fn read_be_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+fn ttf_table<'a>(font: &'a [u8], tag: &[u8; 4]) -> Option<&'a [u8]> {
+    let count = read_be_u16(font, 4)? as usize;
+    for i in 0..count {
+        let entry = 12usize.checked_add(i.checked_mul(16)?)?;
+        if font.get(entry..entry + 4)? == tag {
+            let offset = read_be_u32(font, entry + 8)? as usize;
+            let length = read_be_u32(font, entry + 12)? as usize;
+            return font.get(offset..offset.checked_add(length)?);
         }
-        g.extend_from_slice(&3u16.to_be_bytes());
-        g.extend_from_slice(&0u16.to_be_bytes());
-        g.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
-        for dx in [120i16, 640, 0, -640] {
-            g.extend_from_slice(&dx.to_be_bytes());
+    }
+    None
+}
+
+fn cmap_format4(sub: &[u8], codepoint: u16) -> Option<u16> {
+    let segments = (read_be_u16(sub, 6)? / 2) as usize;
+    let end_base = 14usize;
+    let start_base = end_base.checked_add(segments.checked_mul(2)?)?.checked_add(2)?;
+    let delta_base = start_base.checked_add(segments.checked_mul(2)?)?;
+    let range_base = delta_base.checked_add(segments.checked_mul(2)?)?;
+    for i in 0..segments {
+        let end = read_be_u16(sub, end_base + 2 * i)?;
+        let start = read_be_u16(sub, start_base + 2 * i)?;
+        if codepoint < start || codepoint > end {
+            continue;
         }
-        for dy in [40i16, 0, 640, -640] {
-            g.extend_from_slice(&dy.to_be_bytes());
+        let delta = read_be_u16(sub, delta_base + 2 * i)?;
+        let range_pos = range_base + 2 * i;
+        let range = read_be_u16(sub, range_pos)? as usize;
+        let glyph = if range == 0 {
+            codepoint.wrapping_add(delta)
+        } else {
+            let glyph_pos = range_pos.checked_add(range)?.checked_add((codepoint - start) as usize * 2)?;
+            let raw = read_be_u16(sub, glyph_pos)?;
+            if raw == 0 { 0 } else { raw.wrapping_add(delta) }
+        };
+        return Some(glyph);
+    }
+    None
+}
+
+fn cmap_format12(sub: &[u8], codepoint: u32) -> Option<u16> {
+    let groups = read_be_u32(sub, 12)? as usize;
+    for i in 0..groups {
+        let at = 16usize.checked_add(i.checked_mul(12)?)?;
+        let first = read_be_u32(sub, at)?;
+        let last = read_be_u32(sub, at + 4)?;
+        if (first..=last).contains(&codepoint) {
+            let glyph = read_be_u32(sub, at + 8)?.checked_add(codepoint - first)?;
+            return u16::try_from(glyph).ok();
         }
-        while g.len() % 4 != 0 {
-            g.push(0);
+    }
+    None
+}
+
+/// The glyph index for a Unicode scalar in a TrueType `cmap` (format 12 or 4); zero is `.notdef`.
+fn ttf_glyph_index(font: &[u8], ch: char) -> u16 {
+    let Some(cmap) = ttf_table(font, b"cmap") else { return 0 };
+    let Some(count) = read_be_u16(cmap, 2).map(usize::from) else { return 0 };
+    let codepoint = ch as u32;
+    let mut f12 = None;
+    let mut f4 = None;
+    for i in 0..count {
+        let Some(offset) = read_be_u32(cmap, 8 + i * 8).map(|v| v as usize) else { continue };
+        let Some(sub) = cmap.get(offset..) else { continue };
+        match read_be_u16(sub, 0) {
+            Some(12) if codepoint > 0xffff => f12 = Some(sub),
+            Some(4) if codepoint <= 0xffff => f4 = Some(sub),
+            _ => {}
         }
-        glyf.extend_from_slice(&g);
-        loca_offsets.push(glyf.len() as u32);
     }
-    let mut loca = Vec::with_capacity(loca_offsets.len() * 4);
-    for off in loca_offsets {
-        loca.extend_from_slice(&off.to_be_bytes());
+    f12.and_then(|sub| cmap_format12(sub, codepoint))
+        .or_else(|| f4.and_then(|sub| cmap_format4(sub, codepoint as u16)))
+        .unwrap_or(0)
+}
+
+fn ttf_width_1000(font: &[u8], glyph: u16) -> u16 {
+    let (Some(head), Some(hhea), Some(maxp), Some(hmtx)) = (ttf_table(font, b"head"), ttf_table(font, b"hhea"), ttf_table(font, b"maxp"), ttf_table(font, b"hmtx")) else {
+        return 600;
+    };
+    let units = read_be_u16(head, 18).unwrap_or(1000).max(1) as u32;
+    let glyph_count = read_be_u16(maxp, 4).unwrap_or(1).max(1);
+    let metrics = read_be_u16(hhea, 34).unwrap_or(1).max(1).min(glyph_count);
+    let glyph = glyph.min(glyph_count - 1);
+    let metric = glyph.min(metrics - 1) as usize;
+    let advance = read_be_u16(hmtx, metric * 4).unwrap_or(units.min(u16::MAX as u32) as u16) as u32;
+    ((advance * 1000 + units / 2) / units).min(u16::MAX as u32) as u16
+}
+
+fn ttf_render_glyph_index(font: &[u8], ch: char) -> u16 {
+    let glyph = ttf_glyph_index(font, ch);
+    if glyph != 0 {
+        return glyph;
     }
-    let mut hmtx = Vec::with_capacity(num_glyphs as usize * 4);
-    for _ in 0..num_glyphs {
-        hmtx.extend_from_slice(&880u16.to_be_bytes());
-        hmtx.extend_from_slice(&120i16.to_be_bytes());
+    let replacement = ttf_glyph_index(font, '\u{FFFD}');
+    if replacement != 0 { replacement } else { ttf_glyph_index(font, '?') }
+}
+
+fn build_cid_to_gid_map(chars: &[char], font: &[u8]) -> Vec<u8> {
+    let mut map = vec![0; (chars.len() + 1) * 2];
+    for (i, ch) in chars.iter().enumerate() {
+        let gid = ttf_render_glyph_index(font, *ch);
+        map[(i + 1) * 2..(i + 2) * 2].copy_from_slice(&gid.to_be_bytes());
     }
-    let mut head = Vec::with_capacity(54);
-    head.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    head.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    head.extend_from_slice(&0u32.to_be_bytes());
-    head.extend_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
-    head.extend_from_slice(&0x000Bu16.to_be_bytes());
-    head.extend_from_slice(&1000u16.to_be_bytes());
-    head.extend_from_slice(&0u64.to_be_bytes());
-    head.extend_from_slice(&0u64.to_be_bytes());
-    for v in [0i16, -200, 880, 800] {
-        head.extend_from_slice(&v.to_be_bytes());
+    map
+}
+
+fn build_cid_widths(chars: &[char], font: &[u8]) -> String {
+    if chars.is_empty() {
+        return "[]".into();
     }
-    head.extend_from_slice(&0u16.to_be_bytes());
-    head.extend_from_slice(&8u16.to_be_bytes());
-    for v in [2i16, 1, 0] {
-        head.extend_from_slice(&v.to_be_bytes());
-    }
-    let mut hhea = Vec::with_capacity(36);
-    hhea.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    for v in [800i16, -200, 0] {
-        hhea.extend_from_slice(&v.to_be_bytes());
-    }
-    hhea.extend_from_slice(&880u16.to_be_bytes());
-    for v in [0i16, 0, 800, 1, 0, 0, 0, 0, 0, 0, 0] {
-        hhea.extend_from_slice(&v.to_be_bytes());
-    }
-    hhea.extend_from_slice(&num_glyphs.to_be_bytes());
-    let mut maxp = Vec::with_capacity(32);
-    maxp.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    for v in [num_glyphs, 4, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0] {
-        maxp.extend_from_slice(&v.to_be_bytes());
-    }
-    let mut post = Vec::with_capacity(32);
-    post.extend_from_slice(&0x0003_0000u32.to_be_bytes());
-    post.extend_from_slice(&0u32.to_be_bytes());
-    post.extend_from_slice(&(-100i16).to_be_bytes());
-    post.extend_from_slice(&50i16.to_be_bytes());
-    for _ in 0..5 {
-        post.extend_from_slice(&0u32.to_be_bytes());
-    }
-    let name = [0u8, 0, 0, 0, 0, 6].to_vec();
-    let tables: [(&[u8; 4], Vec<u8>); 8] = [
-        (b"glyf", glyf),
-        (b"head", head),
-        (b"hhea", hhea),
-        (b"hmtx", hmtx),
-        (b"loca", loca),
-        (b"maxp", maxp),
-        (b"name", name),
-        (b"post", post),
-    ];
-    let num_t = tables.len() as u16;
-    let entry_sel = 3u16;
-    let search_range = (1u16 << entry_sel) * 16;
-    let range_shift = num_t * 16 - search_range;
-    let mut sfnt = Vec::new();
-    sfnt.extend_from_slice(&0x0001_0000u32.to_be_bytes());
-    for v in [num_t, search_range, entry_sel, range_shift] {
-        sfnt.extend_from_slice(&v.to_be_bytes());
-    }
-    let mut offset = 12u32 + (num_t as u32) * 16;
-    let mut bodies = Vec::new();
-    for (tag, mut data) in tables {
-        let orig_len = data.len() as u32;
-        while data.len() % 4 != 0 {
-            data.push(0);
-        }
-        let mut csum = 0u32;
-        for ch in data.chunks_exact(4) {
-            csum = csum.wrapping_add(u32::from_be_bytes([ch[0], ch[1], ch[2], ch[3]]));
-        }
-        sfnt.extend_from_slice(tag);
-        sfnt.extend_from_slice(&csum.to_be_bytes());
-        sfnt.extend_from_slice(&offset.to_be_bytes());
-        sfnt.extend_from_slice(&orig_len.to_be_bytes());
-        offset += data.len() as u32;
-        bodies.extend_from_slice(&data);
-    }
-    sfnt.extend_from_slice(&bodies);
-    sfnt
+    let widths = chars.iter().map(|ch| ttf_width_1000(font, ttf_render_glyph_index(font, *ch)).to_string()).collect::<Vec<_>>().join(" ");
+    format!("[1 [{widths}]]")
+}
+
+fn scale_ttf_metric(value: i16, units: u16) -> i32 {
+    let value = i64::from(value) * 1000;
+    let units = i64::from(units.max(1));
+    if value >= 0 { ((value + units / 2) / units) as i32 } else { ((value - units / 2) / units) as i32 }
+}
+
+fn ttf_font_bbox(font: &[u8]) -> [i32; 4] {
+    let Some(head) = ttf_table(font, b"head") else { return [0, -250, 1000, 900] };
+    let units = read_be_u16(head, 18).unwrap_or(1000).max(1);
+    [36, 38, 40, 42].map(|at| read_be_u16(head, at).map(|v| scale_ttf_metric(v as i16, units)).unwrap_or(0))
+}
+
+fn ttf_metric(font: &[u8], tag: &[u8; 4], at: usize, fallback: i32) -> i32 {
+    let Some(table) = ttf_table(font, tag) else { return fallback };
+    let units = ttf_table(font, b"head").and_then(|head| read_be_u16(head, 18)).unwrap_or(1000).max(1);
+    read_be_u16(table, at).map(|v| scale_ttf_metric(v as i16, units)).unwrap_or(fallback)
+}
+
+fn ttf_italic_angle(font: &[u8]) -> f32 {
+    ttf_table(font, b"post").and_then(|post| read_be_u32(post, 4)).map(|v| (v as i32) as f32 / 65536.0).unwrap_or(0.0)
+}
+
+fn push_cid_font(objs: &mut Vec<Vec<u8>>, first: usize, name: &str, chars: &[char], font: &[u8], serif: bool) {
+    let cmap = build_tounicode_cmap(chars);
+    let cid_map = build_cid_to_gid_map(chars, font);
+    let widths = build_cid_widths(chars, font);
+    objs.push(format!("<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>", first + 1, first + 2).into_bytes());
+    objs.push(format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /W {widths} /CIDToGIDMap {} 0 R /FontDescriptor {} 0 R >>", first + 5, first + 3).into_bytes());
+    let mut cmap_obj = format!("<< /Length {} >>\nstream\n", cmap.len()).into_bytes();
+    cmap_obj.extend_from_slice(&cmap);
+    cmap_obj.extend_from_slice(b"\nendstream");
+    objs.push(cmap_obj);
+    let bbox = ttf_font_bbox(font);
+    let ascent = ttf_metric(font, b"hhea", 4, 900);
+    let descent = ttf_metric(font, b"hhea", 6, -220);
+    let cap_height = ttf_metric(font, b"OS/2", 88, ascent);
+    let italic_angle = ttf_italic_angle(font);
+    let weight = ttf_table(font, b"OS/2").and_then(|os2| read_be_u16(os2, 4)).unwrap_or(400);
+    let fixed = ttf_table(font, b"post").and_then(|post| read_be_u32(post, 12)).unwrap_or(0) != 0;
+    let italic = italic_angle.abs() > 0.01;
+    let flags = 32 | if fixed { 1 } else { 0 } | if serif { 2 } else { 0 } | if italic { 64 } else { 0 };
+    let stem_v = if weight >= 600 { 120 } else { 80 };
+    objs.push(format!("<< /Type /FontDescriptor /FontName /{name} /Flags {flags} /FontBBox [{} {} {} {}] /ItalicAngle {italic_angle:.2} /Ascent {ascent} /Descent {descent} /CapHeight {cap_height} /StemV {stem_v} /FontFile2 {} 0 R >>", bbox[0], bbox[1], bbox[2], bbox[3], first + 4).into_bytes());
+    let mut ttf_obj = format!("<< /Length {} /Length1 {} >>\nstream\n", font.len(), font.len()).into_bytes();
+    ttf_obj.extend_from_slice(font);
+    ttf_obj.extend_from_slice(b"\nendstream");
+    objs.push(ttf_obj);
+    let mut cid_map_obj = format!("<< /Length {} >>\nstream\n", cid_map.len()).into_bytes();
+    cid_map_obj.extend_from_slice(&cid_map);
+    cid_map_obj.extend_from_slice(b"\nendstream");
+    objs.push(cid_map_obj);
 }
 
 /// A bookmark title as a PDF string: UTF-16BE with BOM (`\376\377`) when non-Latin-1 characters
@@ -2594,4 +2784,76 @@ fn outline_text(s: &str) -> String {
         }
     }
     o
+}
+
+#[cfg(test)]
+mod pdf_font_tests {
+    use super::*;
+
+    fn test_pen(pdf_a: bool) -> PdfPen {
+        PdfPen {
+            ops: String::new(),
+            page_h: 100.0,
+            color_mode: PdfColorMode::Color,
+            links: vec![],
+            unicode_map: Default::default(),
+            unicode_list: vec![],
+            pdf_a,
+            font_cids: Default::default(),
+            font_chars: Default::default(),
+            ximages: vec![],
+            italic: false,
+            face: None,
+        }
+    }
+
+    #[test]
+    fn missing_glyph_runs_are_routed_to_the_embedded_fallback() {
+        let mut ordinary = test_pen(false);
+        let ordinary_show = ordinary.pdf_show("水", "F1", 12.0);
+        assert!(ordinary_show.contains("/F15 12.00 Tf <0001> Tj"));
+        assert_eq!(ordinary.font_chars.get("F15").unwrap(), &vec!['水']);
+        assert_eq!(ordinary.unicode_list, vec!['水']);
+
+        let mut pdf_a = test_pen(true);
+        let pdf_a_show = pdf_a.pdf_show("A水", "F1", 12.0);
+        assert!(pdf_a_show.contains("<0001> Tj /F15 12.00 Tf <0001> Tj"));
+        assert_eq!(pdf_a.font_chars.get("F1").unwrap(), &vec!['A']);
+        assert_eq!(pdf_a.font_chars.get("F15").unwrap(), &vec!['水']);
+    }
+
+    #[test]
+    fn ttf_cmaps_map_supported_unicode_and_the_embedded_unicode_fallback() {
+        let sans = include_bytes!("fonts/OhmlineSans-Regular.ttf");
+        assert_ne!(ttf_glyph_index(sans, 'A'), 0);
+        assert_ne!(ttf_glyph_index(sans, 'Ω'), 0);
+        assert_eq!(ttf_glyph_index(sans, '水'), 0, "the main sans face does not contain CJK glyphs");
+
+        let fallback = unifont_font();
+        let water_gid = ttf_glyph_index(fallback, '水');
+        assert_ne!(water_gid, 0);
+        assert_ne!(ttf_glyph_index(fallback, '🄯'), 0, "format 12 maps supported supplementary-plane codepoints");
+        assert_ne!(ttf_render_glyph_index(fallback, '\u{10FFFF}'), 0, "an unsupported scalar uses a visible replacement glyph");
+        let width = ttf_width_1000(fallback, water_gid);
+        assert_ne!(width, 0);
+
+        let map = build_cid_to_gid_map(&['水'], fallback);
+        assert_eq!(u16::from_be_bytes([map[2], map[3]]), water_gid);
+        assert!(build_cid_widths(&['水'], fallback).contains(width.to_string().as_str()));
+    }
+
+    #[test]
+    fn cid_font_objects_reference_matching_embedded_font_programs() {
+        let font = include_bytes!("fonts/OhmlineSans-Regular.ttf");
+        let mut objects = Vec::new();
+        push_cid_font(&mut objects, 1, "OhmlineSans-Regular", &['A', 'Ω'], font, false);
+        assert_eq!(objects.len(), 6);
+        let type0 = String::from_utf8_lossy(&objects[0]);
+        let cidfont = String::from_utf8_lossy(&objects[1]);
+        let descriptor = String::from_utf8_lossy(&objects[3]);
+        assert!(type0.contains("/BaseFont /OhmlineSans-Regular"));
+        assert!(cidfont.contains("/CIDToGIDMap 6 0 R") && cidfont.contains("/FontDescriptor 4 0 R"));
+        assert!(descriptor.contains("/FontName /OhmlineSans-Regular") && descriptor.contains("/FontFile2 5 0 R"));
+        assert!(descriptor.contains("/FontBBox ["));
+    }
 }

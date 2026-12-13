@@ -13,10 +13,14 @@ pub struct Table {
 impl Table {
     pub fn to_csv(&self) -> String {
         let esc = |s: &str| {
-            if s.contains(';') || s.contains('"') || s.contains('\n') {
-                format!("\"{}\"", s.replace('"', "\"\""))
+            let lead = s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').chars().next();
+            let numeric = s.parse::<f64>().is_ok();
+            // Prefix spreadsheet formula text; retain plain signed numeric values as numbers.
+            let safe = if matches!(lead, Some('=' | '+' | '@')) || (lead == Some('-') && !numeric) { format!("'{s}") } else { s.to_string() };
+            if safe.contains(';') || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
+                format!("\"{}\"", safe.replace('"', "\"\""))
             } else {
-                s.to_string()
+                safe
             }
         };
         let mut out = self.header.iter().map(|h| esc(h)).collect::<Vec<_>>().join(";");
@@ -26,6 +30,27 @@ impl Table {
             out.push('\n');
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::Table;
+
+    #[test]
+    fn csv_quotes_record_separators_and_neutralizes_formula_text() {
+        let t = Table {
+            title: "test",
+            header: vec!["Value"],
+            rows: vec![
+                vec!["=1+1".into()],
+                vec!["  +SUM(A1:A2)".into()],
+                vec!["@HYPERLINK(\"x\")".into()],
+                vec!["-12.5".into()],
+                vec!["a\rb".into()],
+            ],
+        };
+        assert_eq!(t.to_csv(), "Value\n'=1+1\n'  +SUM(A1:A2)\n\"'@HYPERLINK(\"\"x\"\")\"\n-12.5\n\"a\rb\"\n");
     }
 }
 

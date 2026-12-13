@@ -307,10 +307,13 @@ pub struct EmbeddedImage {
 
 impl EmbeddedImage {
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
-        if (width as usize) * (height as usize) * 4 != rgba.len() {
+        let expected = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?.checked_mul(4)?;
+        if expected != rgba.len() {
             return None;
         }
-        let mut s = String::with_capacity(rgba.len() * 2);
+        let hex_len = expected.checked_mul(2)?;
+        let mut s = String::new();
+        s.try_reserve_exact(hex_len).ok()?;
         for &b in rgba {
             use std::fmt::Write;
             let _ = write!(&mut s, "{b:02x}");
@@ -318,11 +321,12 @@ impl EmbeddedImage {
         Some(Self { width, height, rgba_hex: s })
     }
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
-        let expected = (self.width as usize) * (self.height as usize) * 4;
-        if self.rgba_hex.len() != expected * 2 {
+        let expected = usize::try_from(self.width).ok()?.checked_mul(usize::try_from(self.height).ok()?)?.checked_mul(4)?;
+        if self.rgba_hex.len() != expected.checked_mul(2)? {
             return None;
         }
-        let mut out = Vec::with_capacity(expected);
+        let mut out = Vec::new();
+        out.try_reserve_exact(expected).ok()?;
         let bytes = self.rgba_hex.as_bytes();
         for chunk in bytes.chunks_exact(2) {
             let hi = (chunk[0] as char).to_digit(16)?;
@@ -3606,18 +3610,25 @@ impl Project {
             if lo[0] >= hi[0] && lo[1] >= hi[1] {
                 continue;
             }
-            // a connection point inside the drawn box (terminal blocks, CT connectors brought in
-            // from other programs): a wire that starts or ends on it may leave through the box,
-            // but a wire crossing the body elsewhere is still refused
-            if let Some((_, gd, sym)) = self.gate_def(g) {
-                let on_inner_pin = gd.map.iter().filter_map(|(n, _)| sym.node(*n)).any(|sn| {
-                    let q = crate::geom::xform([sn.x, sn.y], g.rot, [g.x, g.y]);
-                    let inner = q[0] > lo[0] && q[0] < hi[0] && q[1] > lo[1] && q[1] < hi[1];
-                    inner && [a, b].iter().any(|e| (e[0] - q[0]).abs() < 0.01 && (e[1] - q[1]).abs() < 0.01)
-                });
-                if on_inner_pin {
-                    continue;
-                }
+            // An interior connection point permits a wire to enter or leave the symbol only
+            // when this segment actually ends at that pin. A pin elsewhere in the symbol must
+            // not make its entire body transparent to unrelated wires.
+            let internal_pins: Vec<[f32; 2]> = self
+                .gate_def(g)
+                .map(|(_, gd, sym)| {
+                    gd.map
+                        .iter()
+                        .filter_map(|(node_no, _)| sym.node(*node_no))
+                        .map(|node| crate::geom::xform([node.x, node.y], g.rot, [g.x, g.y]))
+                        .filter(|pin| pin[0] > lo[0] && pin[0] < hi[0] && pin[1] > lo[1] && pin[1] < hi[1])
+                        .collect()
+                })
+                .unwrap_or_default();
+            let is_internal_pin_endpoint = |p: [f32; 2]| internal_pins.iter().any(|pin| (p[0] - pin[0]).abs() < eps && (p[1] - pin[1]).abs() < eps);
+            let (a_is_pin, b_is_pin) = (is_internal_pin_endpoint(a), is_internal_pin_endpoint(b));
+            let other_is_outside = |p: [f32; 2]| p[0] <= lo[0] || p[0] >= hi[0] || p[1] <= lo[1] || p[1] >= hi[1];
+            if (a_is_pin && !b_is_pin && other_is_outside(b)) || (b_is_pin && !a_is_pin && other_is_outside(a)) {
+                continue;
             }
             // Liang–Barsky: the part of a→b inside the open box
             let (mut t0, mut t1) = (0.0f32, 1.0f32);
@@ -4055,9 +4066,10 @@ impl Project {
     }
 
     pub fn node_at(&self, sheet: Id, p: [f32; 2]) -> Option<Id> {
+        let key = pin_key(sheet, p);
         self.nodes
             .values()
-            .find(|n| n.sheet == sheet && (n.x - p[0]).abs() < 0.05 && (n.y - p[1]).abs() < 0.05)
+            .find(|n| pin_key(n.sheet, [n.x, n.y]) == key)
             .map(|n| n.id)
     }
 

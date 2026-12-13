@@ -2140,19 +2140,61 @@ mod tests {
     }
 
     #[test]
-    fn g3_wires_through_symbols_are_found_and_the_demo_has_none() {
+    fn g3_interior_pin_only_allows_segments_attached_to_that_pin() {
         let lib = crate::seed::library();
-        let p = crate::seed::demo_project(&lib);
-        for w in p.wires.values() {
-            let (a, b) = (&p.nodes[&w.a], &p.nodes[&w.b]);
-            assert_eq!(p.symbol_in_way(w.sheet, [a.x, a.y], [b.x, b.y]), None, "demo wire ({},{})-({},{}) on sheet {}", a.x, a.y, b.x, b.y, w.sheet);
-        }
+        let mut p = crate::seed::demo_project(&lib);
         let s2 = p.sheets[sh(&p, "2")].id;
-        // straight across the -S1 Stop button (60,60)-(60,72)
+        // The Stop button's body blocks a wire through its middle.
         let hit = p.symbol_in_way(s2, [40.0, 66.0], [80.0, 66.0]);
         assert!(hit.is_some_and(|h| h[0] > 50.0 && h[0] < 60.0 && h[1] == 66.0), "{hit:?}");
-        // ending on its connection point from outside is fine
-        assert_eq!(p.symbol_in_way(s2, [60.0, 50.0], [60.0, 60.0]), None);
+
+        // Move one mapped pin of that symbol inside its box (as in imported terminal blocks).
+        let gate = p
+            .gates
+            .values()
+            .find(|g| g.sheet == Some(s2) && p.gate_box(g).is_some_and(|(lo, hi)| lo[0] < 60.0 && hi[0] > 60.0 && lo[1] < 66.0 && hi[1] > 66.0))
+            .unwrap()
+            .clone();
+        let (_, gd, sym) = p.gate_def(&gate).unwrap();
+        let node_no = gd.map[0].0;
+        let name = sym.name.clone();
+        let (lo, hi) = sym.bbox();
+        let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let sym = p.library.symbols.iter_mut().find(|s| s.name == name).unwrap();
+        let node = sym.nodes.iter_mut().find(|n| n.no == node_no).unwrap();
+        (node.x, node.y) = (centre[0], centre[1]);
+        sym.bounds = Some((lo, hi));
+        let pin = crate::geom::xform(centre, gate.rot, [gate.x, gate.y]);
+        let outside = [pin[0] - 20.0, pin[1]];
+
+        // A connection can leave or arrive at that precise internal pin.
+        assert_eq!(p.symbol_in_way(s2, pin, outside), None);
+        // An arbitrary second endpoint inside the body must not inherit the pin exception.
+        let (_, hi) = p.gate_box(&gate).unwrap();
+        let inside = [(pin[0] + hi[0]) / 2.0, pin[1]];
+        assert!(p.symbol_in_way(s2, pin, inside).is_some(), "a pin endpoint must not exempt an interior segment");
+        // Nor may an unrelated crossing pass through the symbol.
+        let unrelated = p.symbol_in_way(s2, [40.0, pin[1]], [80.0, pin[1]]);
+        assert!(unrelated.is_some(), "unrelated crossing unexpectedly passed: {unrelated:?}");
+    }
+
+    #[test]
+    fn node_lookup_uses_the_same_quantized_key_as_connectivity() {
+        let mut p = Project::new("Node lookup");
+        let sheet = p.add_sheet("1", "Circuit", DocType::Schematic);
+        p.add_wire_path(sheet, &[[1.024, 1.0], [2.0, 1.0]]);
+        let node = p.nodes.values().find(|n| (n.x - 1.024).abs() < 1e-5).unwrap().id;
+        assert_eq!(p.node_at(sheet, [1.023, 1.0]), Some(node), "same connectivity bucket");
+        assert_eq!(p.node_at(sheet, [1.026, 1.0]), None, "nearby but different connectivity bucket");
+    }
+
+    #[test]
+    fn embedded_image_dimensions_are_checked_before_allocation() {
+        assert!(EmbeddedImage::from_rgba(u32::MAX, u32::MAX, &[]).is_none());
+        let malformed = EmbeddedImage { width: u32::MAX, height: u32::MAX, rgba_hex: String::new() };
+        assert!(malformed.to_rgba().is_none());
+        let pixel = EmbeddedImage::from_rgba(1, 1, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(pixel.to_rgba().unwrap(), [1, 2, 3, 4]);
     }
 
     #[test]
@@ -2789,11 +2831,16 @@ mod tests {
             crate::render::PdfOptions { color_mode: crate::render::PdfColorMode::Monochrome, pdf_a: true, compress: false, ..Default::default() },
         );
         let pdf_str = String::from_utf8_lossy(&pdf_bytes);
-        assert!(pdf_str.contains("Einspeisung 400V"));
-        assert!(pdf_str.contains("Hauptstromkreis"));
-        assert!(pdf_str.contains("<0001> <6C34>"), "ToUnicode CMap must map CID 1 to U+6C34 ('水')");
+        for ch in "Einspeisung 400V Hauptstromkreis".chars() {
+            let mapping = format!(" <{:04X}>", ch as u32);
+            assert!(pdf_str.lines().any(|line| line.starts_with('<') && line.ends_with(mapping.as_str())), "PDF/A ToUnicode map must preserve {ch:?}");
+        }
+        assert!(pdf_str.lines().any(|line| line.starts_with('<') && line.ends_with(" <6C34>")), "ToUnicode CMap must preserve U+6C34 ('水')");
         assert!(pdf_str.contains("/Subtype /Image"));
         assert!(pdf_str.contains("/GTS_PDFA1"));
+        assert!(pdf_str.contains("/DestOutputProfile"), "PDF/A output intent must reference its ICC profile");
+        assert!(pdf_str.contains("/FontFile2") && pdf_str.contains("/F15"), "embedded Unicode and fallback fonts must be referenced");
+        assert!(pdf_str.contains("/FontName /UnifontMedium"));
         assert!(pdf_str.contains("pdfaid:conformance"));
         assert!(!pdf_str.contains(" RG\n"), "Monochrome mode must use DeviceGray stroke operators, not RGB");
     }

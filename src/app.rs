@@ -409,6 +409,8 @@ pub struct App {
     /// Make Assembly window.
     pub(crate) make_asm: Option<crate::dialogs::MakeAsmDialog>,
     pub(crate) tr_draft: (String, String, String),
+    /// The translation entry currently being edited; only its first live keystroke checkpoints.
+    pub(crate) translation_edit: Option<(String, String)>,
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
     pub(crate) lib_prompt: Option<LibPrompt>,
@@ -656,6 +658,7 @@ impl App {
             strip_edit: None,
             make_asm: None,
             tr_draft: ("de".into(), String::new(), String::new()),
+            translation_edit: None,
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
             lib_unsaved: false,
@@ -1288,7 +1291,7 @@ impl App {
                     answer = crate::dialog::buttons(ui, &[("Print", true), ("Cancel", true)]);
                     return;
                 }
-                ui.checkbox(&mut opts.pdf_a, "PDF/A-1b archival metadata & OutputIntent");
+                ui.checkbox(&mut opts.pdf_a, "PDF/A-1b (metadata, embedded fonts & ICC output intent)");
                 ui.checkbox(&mut opts.compress, "Compress pages and images (smaller file)");
                 ui.add_space(6.0);
                 ui.strong("Security");
@@ -3240,6 +3243,25 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn translation_edits_clear_redo_once_and_checkpoint_each_field() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.redo.push(app.project.clone());
+        app.checkpoint_translation_edit("Pump".into(), "de".into());
+        assert!(app.redo.is_empty());
+        let first_checkpoint = app.undo.len();
+
+        app.project.translations.entry("Pump".into()).or_default().insert("de".into(), "Pumpe".into());
+        app.project.touch();
+        app.checkpoint_translation_edit("Pump".into(), "de".into());
+        assert_eq!(app.undo.len(), first_checkpoint, "one checkpoint for successive keystrokes in the same field");
+
+        app.finish_translation_edit();
+        app.checkpoint_translation_edit("Motor".into(), "de".into());
+        assert_eq!(app.undo.len(), first_checkpoint + 1, "a different edit transaction gets its own undo point");
+    }
+
     #[test]
     fn e3_import_starts_on_the_first_sheet_with_circuit_content() {
         use crate::model::{DocType, GateInst, Project};

@@ -1,5 +1,10 @@
-Fonts bundled with Ohmline (subset to Latin, Greek, Cyrillic and technical symbols; hinting removed)
+Fonts bundled with Ohmline. The three Ohmline families are subsets (Latin, Greek, Cyrillic and technical symbols; hinting removed); the Unicode fallback is full Unifont.
 
+- GNU Unifont 15.0.01 (https://unifoundry.com/unifont/; full TrueType fallback font, distributed
+  in zlib-compressed form). Copyright © 1998-2022 Roman Czyborra, Paul Hardy, Qianqian Fang,
+  Andrew Miller, Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt, et al. The
+  upstream font identifies itself as dual-licensed under SIL OFL 1.1 and GNU GPL version 2 or
+  later with the GNU Font Embedding Exception; this bundle relies on the OFL 1.1 option.
 - Ohmline Sans, Ohmline Serif, Ohmline Mono: modified versions (subsets, renamed as the
   Reserved Font Name requires) of Liberation Sans, Liberation Serif and Liberation Mono 2.1.5,
   metric-compatible with Arial, Times New Roman and Courier New
@@ -8,7 +13,7 @@ Fonts bundled with Ohmline (subset to Latin, Greek, Cyrillic and technical symbo
 - Carlito 1.104 (metric-compatible with Calibri)
   Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito)
 
-All are licensed under the SIL Open Font License, Version 1.1, reproduced below.
+The Ohmline and Carlito fonts, and Unifont under its OFL 1.1 option, are distributed under the SIL Open Font License, Version 1.1, reproduced below.
 
 SIL OPEN FONT LICENSE
 

@@ -711,39 +711,63 @@ fn ellipse_points_yup(c: [f32; 2], major: [f32; 2], ratio: f32, p0: f32, p1: f32
 
 #[derive(Clone, Copy)]
 struct Xform {
-    base: [f32; 2],
-    pos: [f32; 2],
-    sx: f32,
-    sy: f32,
-    rot_rad: f32,
+    // Affine matrix: [x'; y'] = [[a, b], [c, d]] [x; y] + [tx; ty]. Keeping the complete
+    // matrix is necessary because nested rotated non-uniform scales can introduce shear.
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
 }
 
 impl Default for Xform {
     fn default() -> Self {
-        Self { base: [0.0, 0.0], pos: [0.0, 0.0], sx: 1.0, sy: 1.0, rot_rad: 0.0 }
+        Self { a: 1.0, b: 0.0, c: 0.0, d: 1.0, tx: 0.0, ty: 0.0 }
     }
 }
 
 impl Xform {
-    fn apply(&self, p: [f32; 2]) -> [f32; 2] {
-        let lx = (p[0] - self.base[0]) * self.sx;
-        let ly = (p[1] - self.base[1]) * self.sy;
-        let (cr, sr) = (self.rot_rad.cos(), self.rot_rad.sin());
-        [self.pos[0] + lx * cr - ly * sr, self.pos[1] + lx * sr + ly * cr]
+    fn from_insert(base: [f32; 2], pos: [f32; 2], sx: f32, sy: f32, rot_rad: f32) -> Self {
+        let (cr, sr) = (rot_rad.cos(), rot_rad.sin());
+        let (a, b, c, d) = (cr * sx, -sr * sy, sr * sx, cr * sy);
+        Self { a, b, c, d, tx: pos[0] - a * base[0] - b * base[1], ty: pos[1] - c * base[0] - d * base[1] }
     }
+
+    fn apply(&self, p: [f32; 2]) -> [f32; 2] {
+        [self.a * p[0] + self.b * p[1] + self.tx, self.c * p[0] + self.d * p[1] + self.ty]
+    }
+
     fn compose(&self, child: Xform) -> Xform {
-        // Applying `child` then `self`
-        let p0 = self.apply(child.pos);
+        // Applying `child` then `self`: full affine composition, including shear.
         Xform {
-            base: child.base,
-            pos: p0,
-            sx: self.sx * child.sx,
-            sy: self.sy * child.sy,
-            rot_rad: self.rot_rad + child.rot_rad,
+            a: self.a * child.a + self.b * child.c,
+            b: self.a * child.b + self.b * child.d,
+            c: self.c * child.a + self.d * child.c,
+            d: self.c * child.b + self.d * child.d,
+            tx: self.a * child.tx + self.b * child.ty + self.tx,
+            ty: self.c * child.tx + self.d * child.ty + self.ty,
         }
     }
+
+    fn column_scales(&self) -> (f32, f32) {
+        (self.a.hypot(self.c), self.b.hypot(self.d))
+    }
+
     fn uniform_scale(&self) -> f32 {
-        (self.sx.abs() + self.sy.abs()) * 0.5
+        let (sx, sy) = self.column_scales();
+        (sx + sy) * 0.5
+    }
+
+    fn similarity_scale(&self) -> Option<f32> {
+        let (sx, sy) = self.column_scales();
+        let dot = self.a * self.b + self.c * self.d;
+        let scale = sx.max(sy).max(1.0);
+        ((sx - sy).abs() <= 1e-3 * scale && dot.abs() <= 1e-3 * scale * scale).then_some((sx + sy) * 0.5)
+    }
+
+    fn rotation_rad(&self) -> f32 {
+        self.c.atan2(self.a)
     }
 }
 
@@ -841,8 +865,8 @@ fn flatten_entities(
             }
             RawEntity::Circle { layer, color, style, width, c, r } => {
                 let Some((col, st)) = resolve(layer, *color, *style) else { continue };
-                if (xf.sx.abs() - xf.sy.abs()).abs() < 1e-3 && st == LineStyle::Solid {
-                    out.circles.push((xf.apply(*c), *r * xf.sx.abs(), *width, st, col));
+                if let Some(scale) = xf.similarity_scale().filter(|_| st == LineStyle::Solid) {
+                    out.circles.push((xf.apply(*c), *r * scale, *width, st, col));
                 } else {
                     let pts: Vec<[f32; 2]> = arc_points_yup(*c, *r, 0.0, 360.0)
                         .into_iter()
@@ -872,19 +896,19 @@ fn flatten_entities(
                 let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
                 let xp = xf.apply(*p);
                 let xh = (*h * xf.uniform_scale()).max(1e-4);
-                let xrot = *rot_deg + xf.rot_rad.to_degrees();
+                let xrot = *rot_deg + xf.rotation_rad().to_degrees();
                 out.texts.push((xp, xh, xrot, *align, col, text.clone()));
             }
             RawEntity::Insert { layer, color, block, p, sx, sy, rot_deg } => {
                 let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
                 if let Some(bdef) = blocks.get(&block.to_ascii_uppercase()) {
-                    let child = Xform {
-                        base: bdef.base,
-                        pos: *p,
-                        sx: if sx.abs() < 1e-6 { 1.0 } else { *sx },
-                        sy: if sy.abs() < 1e-6 { 1.0 } else { *sy },
-                        rot_rad: rot_deg.to_radians(),
-                    };
+                    let child = Xform::from_insert(
+                        bdef.base,
+                        *p,
+                        if sx.abs() < 1e-6 { 1.0 } else { *sx },
+                        if sy.abs() < 1e-6 { 1.0 } else { *sy },
+                        rot_deg.to_radians(),
+                    );
                     let next_layer = if layer == "0" { inh_layer } else { Some(layer.as_str()) };
                     flatten_entities(&bdef.entities, blocks, layers, xf.compose(child), col, next_layer, depth + 1, out);
                 } else {
@@ -1164,9 +1188,23 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
 
 #[cfg(test)]
 mod tests {
-    use super::{import_dxf_with_diagnostics, import_dxf_with_options, summarize_omitted};
+    use super::{import_dxf_with_diagnostics, import_dxf_with_options, summarize_omitted, Xform};
 
     const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n";
+
+    #[test]
+    fn nested_insert_transforms_compose_as_affine_matrices() {
+        let parent = Xform::from_insert([3.0, -2.0], [11.0, 7.0], 2.0, 0.5, 0.6);
+        let child = Xform::from_insert([-1.0, 4.0], [5.0, -3.0], 1.5, 0.75, -0.4);
+        let composed = parent.compose(child);
+        for point in [[0.0, 0.0], [1.0, 2.0], [-8.0, 3.5]] {
+            let sequential = parent.apply(child.apply(point));
+            let direct = composed.apply(point);
+            assert!((sequential[0] - direct[0]).abs() < 1e-4, "x: {sequential:?} vs {direct:?}");
+            assert!((sequential[1] - direct[1]).abs() < 1e-4, "y: {sequential:?} vs {direct:?}");
+        }
+        assert!(composed.similarity_scale().is_none(), "the composition contains shear");
+    }
 
     #[test]
     fn reports_unsupported_entities_that_were_skipped() {
