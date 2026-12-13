@@ -2171,7 +2171,15 @@ mod tests {
         sym.nodes[0].x = (lo[0] + hi[0]) / 2.0;
         sym.nodes[0].y = (lo[1] + hi[1]) / 2.0;
         sym.bounds = Some((lo, hi));
-        assert_eq!(p.symbol_in_way(s2, [40.0, 66.0], [80.0, 66.0]), None);
+        // a wire that leaves from that inner point passes ...
+        let g2 = p.gates.get(&g.id).unwrap().clone();
+        let (_, gd, sym) = p.gate_def(&g2).unwrap();
+        let sn = gd.map.iter().filter_map(|(n, _)| sym.node(*n)).next().unwrap();
+        let pin = crate::geom::xform([sn.x, sn.y], g2.rot, [g2.x, g2.y]);
+        assert_eq!(p.symbol_in_way(s2, pin, [pin[0] + 20.0, pin[1]]), None);
+        assert_eq!(p.symbol_in_way(s2, [pin[0] - 20.0, pin[1]], pin), None);
+        // ... a wire crossing the body elsewhere is still refused
+        assert!(p.symbol_in_way(s2, [pin[0] - 20.0, pin[1] + 0.5], [pin[0] + 20.0, pin[1] + 0.5]).is_some());
     }
 
     #[test]
