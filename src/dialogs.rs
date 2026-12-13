@@ -21,6 +21,7 @@ impl App {
         self.revision_windows(ctx);
         self.translations_window(ctx);
         self.attr_defs_window(ctx);
+        self.dxf_wizard_window(ctx);
         self.lib_export_window(ctx);
         self.strip_window(ctx);
         self.make_asm_window(ctx);

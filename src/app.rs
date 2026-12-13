@@ -399,6 +399,7 @@ pub struct App {
     /// Translations dictionary editor window (G45) + draft `(lang, key, val)` inputs.
     pub(crate) show_translations: bool,
     pub(crate) show_attr_defs: bool,
+    pub(crate) dxf_wiz: Option<crate::dxfwiz::DxfWizard>,
     /// "Save Components to Library" window: its rows (picked or not), this sheet only, frames too.
     pub(crate) lib_export: Option<crate::dialogs::LibExportDialog>,
     /// Strip Properties: the strip being edited (its id names the original).
@@ -647,6 +648,7 @@ impl App {
             term_plan_dialog: None,
             show_translations: false,
             show_attr_defs: false,
+            dxf_wiz: None,
             lib_export: None,
             strip_edit: None,
             make_asm: None,
@@ -1193,45 +1195,9 @@ impl App {
         }
     }
 
-    /// Place DXF `text` as one vector item on the current sheet, fitted into the drawing area
-    /// when it is larger (G47). It is moved and resized like an image.
+    /// Open the DXF import wizard; OK puts the lines and texts on the sheet as shapes and texts.
     pub(crate) fn place_dxf(&mut self, name: &str, text: &str) {
-        if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
-            self.log("W - Open a sheet first before inserting a DXF drawing");
-            return;
-        }
-        let (dg, omitted) = match crate::dxf::import_dxf_with_diagnostics(name, text, 1.0) {
-            Ok(result) => result,
-            Err(e) => {
-                self.log(format!("E - Could not import DXF {name}: {e}"));
-                return;
-            }
-        };
-        let sf = self.project.sheet_frame(self.cur_sheet);
-        let (lo, hi) = (sf.area_lo(), sf.frame_hi());
-        let (aw, ah) = ((hi[0] - lo[0] - 20.0).max(20.0), (sf.title_y() - lo[1] - 20.0).max(20.0));
-        let (mut w, mut h) = (dg.w.max(1.0), dg.h.max(1.0));
-        let k = (aw / w).min(ah / h).min(1.0);
-        w *= k;
-        h *= k;
-        let at = self.mouse_mm.unwrap_or([lo[0] + 10.0, lo[1] + 10.0]);
-        let g = self.project.settings.grid_mm;
-        let (x, y) = (snap(at[0], g).clamp(lo[0], (hi[0] - w).max(lo[0])), snap(at[1], g).clamp(lo[1], (sf.title_y() - h).max(lo[1])));
-        let n = (dg.graphics.len(), dg.texts.len());
-        self.checkpoint();
-        let id = self.project.alloc();
-        let empty = EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() };
-        self.project.images.insert(id, SheetImage { id, sheet: self.cur_sheet, x, y, w, h, name: name.to_string(), image: empty, dxf: Some(dg) });
-        self.project.touch();
-        self.clear_selection();
-        self.sel = Some(Sel::Image(id));
-        self.log(format!("I - DXF '{name}' placed on the sheet ({} shapes, {} texts){}", n.0, n.1, if k < 1.0 { format!(", scaled to {:.0} %", k * 100.0) } else { String::new() }));
-        if !omitted.is_empty() {
-            self.log(format!(
-                "W - DXF '{name}' omitted unsupported or unresolved entities: {}",
-                crate::dxf::summarize_omitted(&omitted)
-            ));
-        }
+        self.open_dxf_wizard(name, text);
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
@@ -3410,27 +3376,39 @@ mod tests {
     }
 
     #[test]
-    fn g47_dxf_drawing_placed_on_a_sheet_moves_like_an_image_and_exports() {
+    fn dxf_import_makes_editable_shapes_and_texts_within_the_sheet() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
         app.cur_sheet = sheet;
         let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n500\n21\n0\n0\nCIRCLE\n8\n0\n10\n250\n20\n100\n40\n50\n0\nTEXT\n8\n0\n10\n10\n20\n150\n40\n20\n1\nSIDE_VIEW_DXF\n0\nENDSEC\n0\nEOF\n";
-        let before = app.project.images.len();
+        let (shapes0, texts0, images0) = (app.project.shapes.len(), app.project.texts.len(), app.project.images.len());
         app.place_dxf("side.dxf", dxf);
-        assert_eq!(app.project.images.len(), before + 1);
-        let im = app.project.images.values().find(|i| i.dxf.is_some()).unwrap().clone();
-        assert!(im.w > 0.0 && im.h > 0.0);
-        // stays within the drawing area (a 500 mm line is scaled down)
+        // the wizard is open; nothing is on the sheet until OK
+        assert!(app.dxf_wiz.is_some());
+        assert_eq!(app.project.shapes.len(), shapes0);
+        let w = app.dxf_wiz.take().unwrap();
+        app.apply_dxf_wizard_for_test(&w);
+        // no image: a line and a circle as shapes, the text as a free text
+        assert_eq!(app.project.images.len(), images0);
+        assert_eq!(app.project.shapes.len(), shapes0 + 2);
+        assert_eq!(app.project.texts.len(), texts0 + 1);
+        let t = app.project.texts.values().find(|t| t.text == "SIDE_VIEW_DXF").unwrap();
         let sf = app.project.sheet_frame(sheet);
-        assert!(im.x + im.w <= sf.frame_hi()[0] + 0.01);
-        // round-trips through the project file
-        let json = serde_json::to_string(&app.project).unwrap();
-        let back: crate::model::Project = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.images.get(&im.id).and_then(|i| i.dxf.as_ref()).map(|d| d.graphics.len()), im.dxf.as_ref().map(|d| d.graphics.len()));
+        assert!(t.x >= sf.area_lo()[0] - 0.01 && t.x <= sf.frame_hi()[0]);
+        for sh in app.project.shapes.values().rev().take(2) {
+            for p in &sh.pts {
+                assert!(p[0] >= sf.area_lo()[0] - 0.01 && p[0] <= sf.frame_hi()[0] + 0.01, "{p:?}");
+            }
+        }
+        // they are selected, and the whole import undoes in one step
+        assert!(app.sel.is_some());
         app.refresh();
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
         assert!(pdf.contains("SIDE_VIEW_DXF"));
+        app.do_undo();
+        assert_eq!(app.project.shapes.len(), shapes0);
+        assert_eq!(app.project.texts.len(), texts0);
     }
 
     /// Scale check of the whole program on a large project: `OHM_BIG=big.ohm cargo test
