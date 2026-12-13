@@ -3431,6 +3431,37 @@ mod tests {
     }
 
     #[test]
+    fn the_connection_bend_turns_the_other_way_round_a_symbol() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic && app.project.gates.values().any(|g| g.sheet == Some(s.id))).unwrap().id;
+        app.cur_sheet = sheet;
+        // look for two points where only one of the two bends is clear of symbols
+        let blocked = |app: &super::App, a: [f32; 2], el: [f32; 2], b: [f32; 2]| app.project.symbol_in_way(sheet, a, el).is_some() || app.project.symbol_in_way(sheet, el, b).is_some();
+        let mut found = None;
+        'o: for ax in (20..200).step_by(8) {
+            for ay in (20..160).step_by(8) {
+                for bx in (20..200).step_by(8) {
+                    for by in (20..160).step_by(8) {
+                        let (a, b) = ([ax as f32, ay as f32], [bx as f32, by as f32]);
+                        if ax == bx || ay == by {
+                            continue;
+                        }
+                        let (v, h) = ([a[0], b[1]], [b[0], a[1]]);
+                        if blocked(&app, a, h, b) && !blocked(&app, a, v, b) {
+                            found = Some((a, b, v));
+                            break 'o;
+                        }
+                    }
+                }
+            }
+        }
+        let (a, b, v) = found.expect("a sheet with symbols has such a pair");
+        app.wire_vfirst = false;
+        assert_eq!(app.wire_elbow(a, b), v);
+    }
+
+    #[test]
     fn sheet_attributes_expand_in_frames_and_are_drawn_when_shown() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);

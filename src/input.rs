@@ -531,6 +531,20 @@ impl App {
     }
 
     /// Edit → Unconnect: cut the connection lines touching the selected symbols' pins.
+    /// The bend of a two-leg connection from `a` to `b`: the preferred way round (V toggles
+    /// it), or the other way when the preferred one would run through a symbol and the other
+    /// would not.
+    pub(crate) fn wire_elbow(&self, a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+        let (v, h) = ([a[0], b[1]], [b[0], a[1]]);
+        let (first, second) = if self.wire_vfirst { (v, h) } else { (h, v) };
+        let blocked = |el: [f32; 2]| self.project.symbol_in_way(self.cur_sheet, a, el).is_some() || self.project.symbol_in_way(self.cur_sheet, el, b).is_some();
+        if blocked(first) && !blocked(second) {
+            second
+        } else {
+            first
+        }
+    }
+
     pub(crate) fn unconnect_selected(&mut self) {
         let gates = self.selected_gates();
         if gates.is_empty() {
@@ -1171,7 +1185,7 @@ impl App {
                             let free = self.project.settings.wire_free_angle ^ resp.ctx.input(|i| i.modifiers.shift);
                             let mut legs = vec![last];
                             if !free && (last[0] - sp[0]).abs() > 0.01 && (last[1] - sp[1]).abs() > 0.01 {
-                                legs.push(if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] });
+                                legs.push(self.wire_elbow(last, sp));
                             }
                             legs.push(sp);
                             // a connection may not run through a symbol (G3)
@@ -1179,7 +1193,7 @@ impl App {
                             let hit = legs.windows(2).find_map(|l| self.project.symbol_in_way(sheet, l[0], l[1]));
                             if let Some(h) = hit {
                                 self.status_note = Some(format!("*** COLLISION *** ({:.0},{:.0})", h[0], h[1]));
-                                self.log("W - No or invalid way to connect to digitized connect node !");
+                                self.log("W - No or invalid way to connect to digitized connect node ! (the connection would run through a symbol: click bend points to route round it, V turns the bend)");
                             } else {
                                 self.status_note = None;
                                 pts.extend(legs[1..legs.len() - 1].iter().copied());
@@ -1924,7 +1938,7 @@ impl App {
                 let sp = self.snap_point(mm);
                 if let Some(last) = pts.last() {
                     let free = self.project.settings.wire_free_angle ^ ui_shift;
-                    let elbow = if free { *last } else if self.wire_vfirst { [last[0], sp[1]] } else { [sp[0], last[1]] };
+                    let elbow = if free { *last } else { self.wire_elbow(*last, sp) };
                     // the leg still following the cursor is a dashed rubber band (G4), red where
                     // it would run through a symbol (G3)
                     let blocked = self.project.symbol_in_way(self.cur_sheet, *last, elbow).is_some() || self.project.symbol_in_way(self.cur_sheet, elbow, sp).is_some();
