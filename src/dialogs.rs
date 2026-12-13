@@ -21,6 +21,7 @@ impl App {
         self.revision_windows(ctx);
         self.translations_window(ctx);
         self.attr_defs_window(ctx);
+        self.dxf_wizard_window(ctx);
         self.lib_export_window(ctx);
         self.strip_window(ctx);
         self.make_asm_window(ctx);
@@ -503,6 +504,35 @@ impl App {
                         self.project.library.save_frame(fdef);
                     }
                     self.need_fit = true;
+                }
+                ui.separator();
+                // E³'s Sheet Info: every attribute with its entry; the tick prints it on the drawing
+                ui.label(egui::RichText::new("Attributes").strong());
+                let mut attrs = self.project.sheet_attrs.get(&id).cloned().unwrap_or_default();
+                for n in crate::model::SHEET_ATTR_NAMES {
+                    if !attrs.iter().any(|a| a.name == n) {
+                        attrs.push(SheetAttr { name: n.to_string(), ..Default::default() });
+                    }
+                }
+                let before = attrs.clone();
+                egui::ScrollArea::vertical().id_salt("sheetp_attrs").max_height(220.0).show(ui, |ui| {
+                    egui::Grid::new("sheetp_attr").num_columns(3).striped(true).show(ui, |ui| {
+                        ui.strong("Show");
+                        ui.strong("Name");
+                        ui.strong("Entry");
+                        ui.end_row();
+                        for a in attrs.iter_mut() {
+                            ui.checkbox(&mut a.show, "").on_hover_text("Print on the drawing");
+                            ui.label(&a.name);
+                            ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(200.0));
+                            ui.end_row();
+                        }
+                    });
+                });
+                if attrs != before {
+                    attrs.retain(|a| a.show || !a.value.is_empty());
+                    self.project.sheet_attrs.insert(id, attrs);
+                    changed = true;
                 }
                 ui.separator();
                 ui.label(egui::RichText::new("On OK / Apply, devices drawn on this sheet with its old = and + take the new ones.").weak());

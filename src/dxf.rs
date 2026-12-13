@@ -193,6 +193,8 @@ enum RawEntity {
         rot_deg: f32,
         align: Align,
         text: String,
+        /// Attribute value (ATTRIB) rather than plain text; can be left out on import.
+        attrib: bool,
     },
     Insert {
         layer: String,
@@ -537,7 +539,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                             ay = parse_f32(p.val);
                             has_align_pt = true;
                         }
-                        40 => h = parse_f32(p.val).max(0.5),
+                        40 => h = parse_f32(p.val).max(1e-4),
                         50 => rot = parse_f32(p.val),
                         72 => halign = parse_i32(p.val),
                         1 => raw = p.val.to_string(),
@@ -552,7 +554,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         _ => Align::Left,
                     };
                     let pos = if halign != 0 && has_align_pt && (ax != 0.0 || ay != 0.0) { [ax, ay] } else { [x, y] };
-                    out.push(RawEntity::Text { layer, color, p: pos, h, rot_deg: rot, align, text });
+                    out.push(RawEntity::Text { layer, color, p: pos, h, rot_deg: rot, align, text, attrib: kind == "ATTRIB" });
                 }
             }
             "MTEXT" => {
@@ -563,7 +565,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                     match p.code {
                         10 => x = parse_f32(p.val),
                         20 => y = parse_f32(p.val),
-                        40 => h = parse_f32(p.val).max(0.5),
+                        40 => h = parse_f32(p.val).max(1e-4),
                         50 => rot = parse_f32(p.val),
                         71 => attach = parse_i32(p.val),
                         3 | 1 => raw.push_str(p.val),
@@ -577,7 +579,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         3 | 6 | 9 => Align::Right,
                         _ => Align::Left,
                     };
-                    out.push(RawEntity::Text { layer, color, p: [x, y], h, rot_deg: rot, align, text });
+                    out.push(RawEntity::Text { layer, color, p: [x, y], h, rot_deg: rot, align, text, attrib: false });
                 }
             }
             "INSERT" => {
@@ -752,11 +754,12 @@ struct FlatDxf {
     circles: Vec<([f32; 2], f32, f32, LineStyle, Option<[u8; 3]>)>,
     texts: Vec<([f32; 2], f32, f32, Align, Option<[u8; 3]>, String)>,
     omitted: BTreeMap<String, usize>,
+    ignore_attribs: bool,
 }
 
 impl FlatDxf {
     fn new() -> Self {
-        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new(), omitted: BTreeMap::new() }
+        Self { lines: Vec::new(), polys: Vec::new(), circles: Vec::new(), texts: Vec::new(), omitted: BTreeMap::new(), ignore_attribs: false }
     }
 
     fn bounds(&self) -> Option<([f32; 2], [f32; 2])> {
@@ -862,10 +865,13 @@ fn flatten_entities(
                 let xpts: Vec<[f32; 2]> = pts.into_iter().map(|p| xf.apply(p)).collect();
                 out.polys.push((xpts, full, *width, st, col, None));
             }
-            RawEntity::Text { layer, color, p, h, rot_deg, align, text } => {
+            RawEntity::Text { layer, color, p, h, rot_deg, align, text, attrib } => {
+                if *attrib && out.ignore_attribs {
+                    continue;
+                }
                 let Some((col, _)) = resolve(layer, *color, LineStyle::Solid) else { continue };
                 let xp = xf.apply(*p);
-                let xh = (*h * xf.uniform_scale()).max(0.6);
+                let xh = (*h * xf.uniform_scale()).max(1e-4);
                 let xrot = *rot_deg + xf.rot_rad.to_degrees();
                 out.texts.push((xp, xh, xrot, *align, col, text.clone()));
             }
@@ -886,6 +892,9 @@ fn flatten_entities(
                 }
             }
             RawEntity::Unsupported { layer, kind } => {
+                if matches!(kind.as_str(), "SEQEND" | "VERTEX" | "ENDBLK" | "ATTDEF") {
+                    continue;
+                }
                 if resolve(layer, None, LineStyle::Solid).is_some() {
                     *out.omitted.entry(kind.clone()).or_default() += 1;
                 }
@@ -914,6 +923,16 @@ pub(crate) fn import_dxf_with_diagnostics(
     name: &str,
     text: &str,
     unit_scale: f32,
+) -> Result<(DxfGroup, Vec<(String, usize)>), String> {
+    import_dxf_with_options(name, text, unit_scale, false)
+}
+
+/// Like [`import_dxf_with_diagnostics`]; `ignore_attribs` leaves out attribute values (ATTRIB).
+pub(crate) fn import_dxf_with_options(
+    name: &str,
+    text: &str,
+    unit_scale: f32,
+    ignore_attribs: bool,
 ) -> Result<(DxfGroup, Vec<(String, usize)>), String> {
     let pairs = parse_pairs(text)?;
     let mut insunits = 4; // default mm
@@ -1043,6 +1062,7 @@ pub(crate) fn import_dxf_with_diagnostics(
     }
 
     let mut flat = FlatDxf::new();
+    flat.ignore_attribs = ignore_attribs;
     flatten_entities(&entities, &blocks, &layers, Xform::default(), None, None, 0, &mut flat);
 
     let omitted: Vec<(String, usize)> = flat.omitted.iter().map(|(kind, count)| (kind.clone(), *count)).collect();
@@ -1112,7 +1132,7 @@ pub(crate) fn import_dxf_with_diagnostics(
             x: adj_p[0],
             y: adj_p[1],
             text,
-            size: (h * k).clamp(0.8, 40.0),
+            size: (h * k).max(0.3),
             align,
             vertical,
             color,
@@ -1144,7 +1164,7 @@ pub fn import_dxf(name: &str, text: &str, unit_scale: f32) -> Result<DxfGroup, S
 
 #[cfg(test)]
 mod tests {
-    use super::{import_dxf_with_diagnostics, summarize_omitted};
+    use super::{import_dxf_with_diagnostics, import_dxf_with_options, summarize_omitted};
 
     const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n";
 
@@ -1173,5 +1193,20 @@ mod tests {
         let error = import_dxf_with_diagnostics("hatch-only.dxf", dxf, 1.0).unwrap_err();
         assert!(error.contains("no supported 2D geometry"));
         assert!(error.contains("HATCH ×1"));
+    }
+
+    #[test]
+    fn attribute_tags_can_be_left_out_and_big_texts_keep_their_size() {
+        let dxf = format!(
+            "0\nSECTION\n2\nENTITIES\n{DXF_LINE}0\nTEXT\n8\n0\n10\n1\n20\n1\n40\n60\n1\nBIG\n0\nATTRIB\n8\n0\n10\n2\n20\n2\n40\n2.5\n1\nTAGVALUE\n0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n"
+        );
+        let (all, omitted) = import_dxf_with_options("a.dxf", &dxf, 1.0, false).unwrap();
+        assert_eq!(all.texts.len(), 2);
+        // a 60 mm heading is not shrunk to 40 mm, and SEQEND is not reported
+        assert!(all.texts.iter().any(|t| t.text == "BIG" && (t.size - 60.0).abs() < 0.01));
+        assert!(omitted.is_empty(), "{omitted:?}");
+        let (no_attr, _) = import_dxf_with_options("a.dxf", &dxf, 1.0, true).unwrap();
+        assert_eq!(no_attr.texts.len(), 1);
+        assert_eq!(no_attr.texts[0].text, "BIG");
     }
 }

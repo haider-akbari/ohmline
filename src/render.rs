@@ -239,6 +239,7 @@ fn expand_depth(p: &Project, sheet: &Sheet, s: &str, depth: u8) -> String {
                     v
                 }
             }
+            k if k.starts_with("sattr:") => p.tr(p.sheet_attrs.get(&sheet.id).and_then(|a| a.iter().find(|x| x.name == k[6..])).map(|x| x.value.as_str()).unwrap_or("")),
             k if k.starts_with("tid:") => p.tr(&format!("#{}", &k[4..])),
             k if k.starts_with("symbol:") => format!("{{{k}}}"),
             // {rev1.index} {rev1.text} {rev1.date} {rev1.user} {rev1.checked} {rev1.approved}:
@@ -1086,6 +1087,13 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     set_line_weight(p);
     let Some(sheet) = p.sheet(sheet_id) else { return };
     draw_border(p, sheet, pen);
+    // attributes ticked "show on drawing", top left of the drawing area
+    if let Some(attrs) = p.sheet_attrs.get(&sheet_id) {
+        let lo = p.sheet_frame(sheet_id).area_lo();
+        for (i, a) in attrs.iter().filter(|a| a.show && !a.value.is_empty()).enumerate() {
+            pen.text([lo[0] + 3.0, lo[1] + 4.0 + i as f32 * 4.0], 2.5, &format!("{}: {}", a.name, a.value), Align::Left, false, INK, false);
+        }
+    }
     if let (DocType::Report, Some(kind)) = (sheet.doc_type, sheet.report) {
         draw_report(p, d, sheet, kind, pen);
     }
