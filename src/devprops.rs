@@ -3,7 +3,7 @@
 use crate::app::*;
 use crate::engine;
 use crate::model::*;
-use eframe::egui;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
 use std::collections::BTreeSet;
 
 impl App {
@@ -666,72 +666,99 @@ impl App {
                 });
                 let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).filter(|d| on_sheets.as_ref().map(|ss| self.project.device_gates(d.id).iter().any(|g| g.sheet.map(|s| ss.contains(&s)).unwrap_or(false))).unwrap_or(true)).collect();
                 list.sort_by(|a, b| natural(&self.project.designation(a)).cmp(&natural(&self.project.designation(b))));
+                // rows with the text of each column, filtered and sorted like a spreadsheet
+                let matches = |pat: &str, v: &str| pat.is_empty() || crate::model::text_matches(v, pat);
+                let mut rows: Vec<(Id, [String; 5], bool)> = vec![];
+                for d in list {
+                    let comp = self.project.device_comp(d).map(|c| c.name.clone()).unwrap_or_default();
+                    let is_term = self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
+                    let name = if is_term { format!("{}:{}", d.name, d.pin_names.values().next().cloned().unwrap_or_default()) } else { d.name.clone() };
+                    let vals = [name, d.hla.clone(), d.loc.clone(), comp, d.function.clone()];
+                    if vals.iter().zip(self.devtable_filter.iter()).all(|(v, f)| matches(f, v)) {
+                        rows.push((d.id, vals, is_term));
+                    }
+                }
+                let (sc, desc) = self.devtable_sort;
+                if sc < 5 {
+                    rows.sort_by(|a, b| {
+                        let o = natural(&a.1[sc]).cmp(&natural(&b.1[sc]));
+                        if desc { o.reverse() } else { o }
+                    });
+                }
+                const COLS: [f32; 7] = [26.0, 130.0, 120.0, 120.0, 170.0, 130.0, 120.0];
+                const RH: f32 = 21.0;
+                let line = Color32::from_rgb(196, 196, 196);
+                let total_w: f32 = COLS.iter().sum();
+                // one row of the grid: background, gridlines; returns the cells
+                let grid_row = |ui: &mut egui::Ui, fill: Color32| -> Vec<Rect> {
+                    let (r, _) = ui.allocate_exact_size(vec2(total_w, RH), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, fill);
+                    let mut x = r.min.x;
+                    let mut cells = vec![];
+                    for w in COLS {
+                        cells.push(Rect::from_min_size(pos2(x, r.min.y), vec2(w, RH)));
+                        x += w;
+                        ui.painter().line_segment([pos2(x, r.min.y), pos2(x, r.max.y)], Stroke::new(1.0, line));
+                    }
+                    ui.painter().line_segment([pos2(r.min.x, r.max.y), pos2(r.max.x, r.max.y)], Stroke::new(1.0, line));
+                    ui.painter().line_segment([pos2(r.min.x, r.min.y), pos2(r.max.x, r.min.y)], Stroke::new(1.0, line));
+                    ui.painter().line_segment([pos2(r.min.x, r.min.y), pos2(r.min.x, r.max.y)], Stroke::new(1.0, line));
+                    cells
+                };
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new("devtable").striped(true).num_columns(7).spacing([6.0, 2.0]).show(ui, |ui| {
-                        ui.label("");
-                        for h in ["Device", "Assignment", "Location", "Component", "Function"] {
-                            ui.strong(h);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    // header with the sort arrow
+                    let cells = grid_row(ui, Color32::from_rgb(226, 226, 226));
+                    for (i, h) in ["Device designation", "Assignment", "Location", "Component", "Function", "Placement"].iter().enumerate() {
+                        let r = cells[i + 1];
+                        let resp = ui.interact(r, ui.make_persistent_id(("devtable_head", i)), Sense::click());
+                        let arrow = if self.devtable_sort.0 == i { if self.devtable_sort.1 { "  ▼" } else { "  ▲" } } else { "" };
+                        ui.painter().text(pos2(r.min.x + 5.0, r.center().y), Align2::LEFT_CENTER, format!("{h}{arrow}"), FontId::proportional(12.5), Color32::BLACK);
+                        if resp.clicked() && i < 5 {
+                            self.devtable_sort = if self.devtable_sort.0 == i { if self.devtable_sort.1 { (usize::MAX, false) } else { (i, true) } } else { (i, false) };
                         }
-                        ui.strong("Placement");
-                        ui.end_row();
-                        ui.label("");
-                        for f in self.devtable_filter.iter_mut() {
-                            ui.add_sized([110.0, 18.0], egui::TextEdit::singleline(f).hint_text("<All>"));
+                    }
+                    // filter row: <All>
+                    let cells = grid_row(ui, Color32::from_rgb(250, 250, 246));
+                    for (i, f) in self.devtable_filter.iter_mut().enumerate() {
+                        ui.put(cells[i + 1].shrink2(vec2(1.0, 1.0)), egui::TextEdit::singleline(f).frame(egui::Frame::NONE).hint_text("<All>").margin(vec2(4.0, 2.0)));
+                    }
+                    for (n, (id, vals, is_term)) in rows.iter().enumerate() {
+                        shown.push(*id);
+                        let cells = grid_row(ui, if n % 2 == 1 { Color32::from_rgb(246, 248, 252) } else { Color32::WHITE });
+                        let mut on = self.devtable_sel.contains(id);
+                        if ui.put(cells[0], egui::Checkbox::without_text(&mut on)).changed() {
+                            if on {
+                                self.devtable_sel.insert(*id);
+                            } else {
+                                self.devtable_sel.remove(id);
+                            }
                         }
-                        ui.label("");
-                        ui.end_row();
-                        let matches = |pat: &str, v: &str| {
-                            if pat.is_empty() {
-                                return true;
-                            }
-                            crate::model::text_matches(v, pat)
-                        };
-                        for d in list {
-                            let comp = self.project.device_comp(d).map(|c| c.name.clone()).unwrap_or_default();
-                            let mut name = d.name.clone();
-                            let is_term = self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
-                            if is_term {
-                                name = format!("{}:{}", name, d.pin_names.values().next().cloned().unwrap_or_default());
-                            }
-                            let vals = [name.clone(), d.hla.clone(), d.loc.clone(), comp.clone(), d.function.clone()];
-                            if !vals.iter().zip(self.devtable_filter.iter()).all(|(v, f)| matches(f, v)) {
+                        for (col, v) in vals.iter().enumerate() {
+                            let cell = cells[col + 1].shrink2(vec2(1.0, 1.0));
+                            if col == 3 || (col == 0 && *is_term) {
+                                ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, v, FontId::proportional(12.5), Color32::BLACK);
                                 continue;
                             }
-                            shown.push(d.id);
-                            let mut on = self.devtable_sel.contains(&d.id);
-                            if ui.checkbox(&mut on, "").changed() {
-                                if on {
-                                    self.devtable_sel.insert(d.id);
-                                } else {
-                                    self.devtable_sel.remove(&d.id);
+                            let cell_id = ui.make_persistent_id(("devtable_cell", *id, col));
+                            let mut s: String = ui.data(|m| m.get_temp(cell_id)).unwrap_or_else(|| v.clone());
+                            let resp = ui.put(cell, egui::TextEdit::singleline(&mut s).frame(egui::Frame::NONE).margin(vec2(4.0, 2.0)).id(cell_id));
+                            if resp.has_focus() {
+                                ui.data_mut(|m| m.insert_temp(cell_id, s.clone()));
+                            } else if resp.lost_focus() {
+                                ui.data_mut(|m| m.remove::<String>(cell_id));
+                                if &s != v {
+                                    edit = Some((*id, col, s));
                                 }
+                            } else {
+                                ui.data_mut(|m| m.remove::<String>(cell_id));
                             }
-                            for (col, v) in vals.iter().enumerate() {
-                                if col == 3 || (col == 0 && is_term) {
-                                    ui.label(v);
-                                    continue;
-                                }
-                                let cell_id = ui.make_persistent_id(("devtable_cell", d.id, col));
-                                let mut s: String = ui.data(|m| m.get_temp(cell_id)).unwrap_or_else(|| v.clone());
-                                let resp = ui.add_sized([110.0, 18.0], egui::TextEdit::singleline(&mut s).id(cell_id));
-                                if resp.has_focus() {
-                                    ui.data_mut(|m| m.insert_temp(cell_id, s.clone()));
-                                } else if resp.lost_focus() {
-                                    ui.data_mut(|m| m.remove::<String>(cell_id));
-                                    if &s != v {
-                                        edit = Some((d.id, col, s));
-                                    }
-                                } else {
-                                    ui.data_mut(|m| m.remove::<String>(cell_id));
-                                }
-                            }
-                            let placed = self.project.device_gates(d.id).iter().find(|g| g.sheet.is_some()).map(|g| engine::gate_ref(&self.project, g, None)).unwrap_or_else(|| "not placed".into());
-                            if ui.link(placed).clicked() {
-                                goto = Some(d.id);
-                            }
-                            ui.end_row();
                         }
-                    });
+                        let placed = self.project.device_gates(*id).iter().find(|g| g.sheet.is_some()).map(|g| engine::gate_ref(&self.project, g, None)).unwrap_or_else(|| "not placed".into());
+                        if ui.put(cells[6].shrink2(vec2(4.0, 1.0)), egui::Link::new(placed)).clicked() {
+                            goto = Some(*id);
+                        }
+                    }
                 });
             });
             match batch {

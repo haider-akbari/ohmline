@@ -387,6 +387,8 @@ pub struct App {
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
+    /// Device Table sort: column (0..5) and descending; usize::MAX = the designation order
+    pub(crate) devtable_sort: (usize, bool),
     /// Device Table rows ticked for a batch change, and the = / + to give them.
     pub(crate) devtable_sel: std::collections::BTreeSet<Id>,
     pub(crate) devtable_batch: (String, String),
@@ -641,6 +643,7 @@ impl App {
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
+            devtable_sort: (usize::MAX, false),
             devtable_sel: Default::default(),
             devtable_batch: Default::default(),
             devtable_sheets: None,
@@ -3409,6 +3412,21 @@ mod tests {
         app.do_undo();
         assert_eq!(app.project.shapes.len(), shapes0);
         assert_eq!(app.project.texts.len(), texts0);
+    }
+
+    #[test]
+    fn sheet_attributes_expand_in_frames_and_are_drawn_when_shown() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Schematic).unwrap().id;
+        app.project.sheet_attrs.insert(sheet, vec![crate::model::SheetAttr { name: "Drawing number".into(), value: "DWG-77".into(), show: true }]);
+        let sh = app.project.sheet(sheet).unwrap().clone();
+        assert_eq!(crate::render::expand_frame_text(&app.project, &sh, "{sattr:Drawing number}"), "DWG-77");
+        app.refresh();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets(&app.project, &app.derived, &[sheet])).to_string();
+        assert!(pdf.contains("DWG-77"));
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.sheet_attrs[&sheet][0].value, "DWG-77");
     }
 
     /// Scale check of the whole program on a large project: `OHM_BIG=big.ohm cargo test

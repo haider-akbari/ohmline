@@ -1377,6 +1377,23 @@ pub struct Sheet {
     pub report_page: u32,
 }
 
+/// One attribute of a sheet: its name, entry and whether it is printed on the drawing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SheetAttr {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub show: bool,
+}
+
+/// The attributes E³ offers on every sheet (Sheet Properties ▸ Sheet Info).
+pub const SHEET_ATTR_NAMES: [&str; 22] = [
+    "Time of modification", "Document type", "Order number", "Drawing number", "Subject", "Issue (1-3)", "Change (1-3)",
+    "Date of modification (1-3)", "Modified by (1-3)", "Origin", "Replaces", "Replaced by", "Number of sheets in project",
+    "Name 1", "PanelName", "Remark", "Customer", "Plant", "Revision", "Approved", "Checked", "Status",
+];
+
 /// A field: a framed area of a sheet with its own assignment (=) and location (+).
 /// Devices placed inside it take that assignment and location.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2735,6 +2752,9 @@ pub struct Project {
     /// and override the built-in ones.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attr_defs: Vec<AttrDef>,
+    /// Sheet Properties ▸ attributes (Name / Entry, with "show on drawing"), per sheet
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sheet_attrs: BTreeMap<Id, Vec<SheetAttr>>,
     /// U14: logos for the frame ({logo:Company}, {logo:Client}), set in Project Settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logos: BTreeMap<String, EmbeddedImage>,
@@ -2801,6 +2821,7 @@ impl Project {
             frame: FrameDef::default(),
             attributes: default_project_attributes(),
             attr_defs: vec![],
+            sheet_attrs: BTreeMap::new(),
             logos: BTreeMap::new(),
             revisions: vec![],
             change_marks: vec![],
