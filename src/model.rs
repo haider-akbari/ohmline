@@ -3606,6 +3606,17 @@ impl Project {
             if lo[0] >= hi[0] && lo[1] >= hi[1] {
                 continue;
             }
+            // a symbol whose connection points sit inside its drawn box (terminal blocks, CT
+            // connectors from other programs) has no solid body to keep wires out of
+            if let Some((_, gd, sym)) = self.gate_def(g) {
+                let inner = gd.map.iter().filter_map(|(n, _)| sym.node(*n)).any(|sn| {
+                    let q = crate::geom::xform([sn.x, sn.y], g.rot, [g.x, g.y]);
+                    q[0] > lo[0] && q[0] < hi[0] && q[1] > lo[1] && q[1] < hi[1]
+                });
+                if inner {
+                    continue;
+                }
+            }
             // Liang–Barsky: the part of a→b inside the open box
             let (mut t0, mut t1) = (0.0f32, 1.0f32);
             let mut inside = true;

@@ -2156,6 +2156,25 @@ mod tests {
     }
 
     #[test]
+    fn a_symbol_with_its_connection_points_inside_the_box_does_not_block_wires() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        // the -S1 Stop button is a body the wire may not cross ...
+        assert!(p.symbol_in_way(s2, [40.0, 66.0], [80.0, 66.0]).is_some());
+        // ... until its connection points sit inside its drawn box, as on terminal blocks and
+        // connectors brought in from other programs
+        let g = p.gates.values().find(|g| g.sheet == Some(s2) && p.gate_box(g).is_some_and(|(lo, hi)| lo[0] < 60.0 && hi[0] > 60.0 && lo[1] < 66.0 && hi[1] > 66.0)).unwrap().clone();
+        let name = p.gate_def(&g).unwrap().2.name.clone();
+        let sym = p.library.symbols.iter_mut().find(|s| s.name == name).unwrap();
+        let (lo, hi) = sym.bbox();
+        sym.nodes[0].x = (lo[0] + hi[0]) / 2.0;
+        sym.nodes[0].y = (lo[1] + hi[1]) / 2.0;
+        sym.bounds = Some((lo, hi));
+        assert_eq!(p.symbol_in_way(s2, [40.0, 66.0], [80.0, 66.0]), None);
+    }
+
+    #[test]
     fn g49_sheet_area_change_takes_its_devices_along() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
