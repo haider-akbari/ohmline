@@ -143,6 +143,39 @@ pub struct SymbolDef {
 }
 
 impl SymbolDef {
+    /// The symbol drawn `k` times its size about its origin (graphics, pins and texts).
+    pub fn scaled(&self, k: f32) -> SymbolDef {
+        let sp = |p: [f32; 2]| [p[0] * k, p[1] * k];
+        let mut s = self.clone();
+        for g in &mut s.graphics {
+            match g {
+                Graphic::Line { a, b } | Graphic::Dashed { a, b } | Graphic::Rect { a, b, .. } => {
+                    *a = sp(*a);
+                    *b = sp(*b);
+                }
+                Graphic::Circle { c, r, .. } => {
+                    *c = sp(*c);
+                    *r *= k;
+                }
+                Graphic::Poly { pts, .. } | Graphic::Path { pts, .. } => pts.iter_mut().for_each(|p| *p = sp(*p)),
+                Graphic::Label { p, h, .. } => {
+                    *p = sp(*p);
+                    *h *= k;
+                }
+            }
+        }
+        for n in &mut s.nodes {
+            n.x *= k;
+            n.y *= k;
+        }
+        for t in &mut s.texts {
+            t.x *= k;
+            t.y *= k;
+            t.h *= k;
+        }
+        s.bounds = s.bounds.map(|(a, b)| (sp(a), sp(b)));
+        s
+    }
     pub fn node(&self, no: u32) -> Option<&SymNode> {
         self.nodes.iter().find(|n| n.no == no)
     }
@@ -244,6 +277,10 @@ pub struct ComponentDef {
     /// named after it: `Q1` brings `Q1.F11`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<AsmPart>,
+    /// The description in other languages (language code → text), for parts lists in the
+    /// project's drawing language.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub descriptions: BTreeMap<String, String>,
 }
 
 /// A part of an assembly component.
@@ -448,6 +485,11 @@ pub struct MacroItem {
     pub rot: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub function: String,
+    /// Texts left out of this symbol, and its scale (1 = as drawn).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<u32>,
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub scale: f32,
 }
 
 /// One wire segment of a macro, relative to the macro origin. Ends that land on an existing
@@ -469,7 +511,12 @@ pub struct MacroDef {
     pub description: String,
     pub items: Vec<MacroItem>,
     #[serde(default)]
-    pub wires: Vec<MacroWire>,
+    pub wires: Vec<MacroWire>,    /// The macro's identity, kept across renames and edits; given when first stored.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guid: String,
+    /// Counts up each time the macro is stored again.
+    #[serde(default)]
+    pub revision: u32,
 }
 
 /// A terminal strip: its terminals are devices whose `parent` is the strip. The strip's
@@ -638,6 +685,7 @@ impl Project {
                     image_path: String::new(),
                     picture: None,
                     parts: vec![],
+                    descriptions: Default::default(),
                 });
                 let id = self.create_device(&cname, version)?;
                 let d = self.devices.get_mut(&id).unwrap();
@@ -880,6 +928,15 @@ impl Library {
     pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
         self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)
     }
+    /// The symbol drawn for vertical use (E³'s `NAME¶Vertical`; `NAME@Vertical` is typed
+    /// more easily), if the library has one.
+    pub fn vertical_variant(&self, base: &str) -> Option<&SymbolDef> {
+        let base = base.split(['¶', '@']).next().unwrap_or(base);
+        self.symbols
+            .iter()
+            .filter(|s| s.name.len() > base.len() && s.name.starts_with(base) && { let rest = &s.name[base.len()..]; (rest.starts_with('¶') || rest.starts_with('@')) && rest[rest.chars().next().unwrap().len_utf8()..].eq_ignore_ascii_case("vertical") })
+            .max_by_key(|s| s.version)
+    }
     pub fn component(&self, name: &str, version: u32) -> Option<&ComponentDef> {
         self.components.iter().find(|c| c.name == name && c.version == version)
     }
@@ -927,10 +984,17 @@ impl Library {
         self.macros.iter().find(|m| m.name == name)
     }
     /// Store or replace a macro by name (G37).
-    pub fn save_macro(&mut self, m: MacroDef) {
+    pub fn save_macro(&mut self, mut m: MacroDef) {
         if let Some(x) = self.macros.iter_mut().find(|x| x.name == m.name) {
+            // the same macro, one revision on
+            m.guid = if x.guid.is_empty() { new_guid() } else { x.guid.clone() };
+            m.revision = x.revision + 1;
             *x = m;
         } else {
+            if m.guid.is_empty() {
+                m.guid = new_guid();
+            }
+            m.revision = m.revision.max(1);
             self.macros.push(m);
         }
     }
@@ -2138,6 +2202,166 @@ pub struct Device {
     /// Left out of the bill of material (a part already supplied with its assembly).
     #[serde(default, skip_serializing_if = "is_false")]
     pub no_bom: bool,
+    /// The macro this device was inserted from, and which insertion (E³'s history IDs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MacroOrigin>,
+}
+
+/// The type of an attribute's value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttrKind {
+    #[default]
+    Text,
+    Number,
+    Integer,
+    YesNo,
+    /// one of the definition's choices
+    Choice,
+}
+
+impl AttrKind {
+    pub const ALL: [AttrKind; 5] = [AttrKind::Text, AttrKind::Number, AttrKind::Integer, AttrKind::YesNo, AttrKind::Choice];
+    pub fn label(self) -> &'static str {
+        match self {
+            AttrKind::Text => "Text",
+            AttrKind::Number => "Number",
+            AttrKind::Integer => "Whole number",
+            AttrKind::YesNo => "Yes / no",
+            AttrKind::Choice => "Pick list",
+        }
+    }
+}
+
+/// What an attribute can be set on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AttrOwner {
+    Device,
+    Component,
+    Sheet,
+    Project,
+}
+
+impl AttrOwner {
+    pub const ALL: [AttrOwner; 4] = [AttrOwner::Device, AttrOwner::Component, AttrOwner::Sheet, AttrOwner::Project];
+}
+
+/// An attribute definition (E³'s attribute catalogue): its name, the type of its value, the
+/// unit, what it can be set on, the values it may take.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AttrDef {
+    pub name: String,
+    #[serde(default)]
+    pub kind: AttrKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    /// empty: anything
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owners: Vec<AttrOwner>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+impl AttrDef {
+    pub fn new(name: &str, kind: AttrKind, unit: &str, owners: &[AttrOwner], description: &str) -> AttrDef {
+        AttrDef { name: name.into(), kind, unit: unit.into(), owners: owners.to_vec(), description: description.into(), ..Default::default() }
+    }
+    pub fn owned_by(&self, o: AttrOwner) -> bool {
+        self.owners.is_empty() || self.owners.contains(&o)
+    }
+    /// The value as a number in the unit, with or without the unit written after it, and with
+    /// a prefix (1.5 kW, 500 mA).
+    pub fn number(&self, v: &str) -> Option<f64> {
+        let t = v.trim();
+        let t = t.strip_suffix(self.unit.as_str()).filter(|_| !self.unit.is_empty()).unwrap_or(t).trim_end();
+        let (t, k) = match t.chars().last() {
+            Some('k') => (&t[..t.len() - 1], 1e3),
+            Some('M') => (&t[..t.len() - 1], 1e6),
+            Some('m') => (&t[..t.len() - 1], 1e-3),
+            Some('µ') => (&t[..t.len() - 'µ'.len_utf8()], 1e-6),
+            Some('u') => (&t[..t.len() - 1], 1e-6),
+            _ => (t, 1.0),
+        };
+        t.trim().replace(',', ".").parse::<f64>().ok().map(|x| x * k)
+    }
+    /// Why a value doesn't fit the definition (an empty value always fits).
+    pub fn check(&self, v: &str) -> Result<(), String> {
+        let t = v.trim();
+        if t.is_empty() {
+            return Ok(());
+        }
+        match self.kind {
+            AttrKind::Text => Ok(()),
+            AttrKind::YesNo => match t.to_ascii_lowercase().as_str() {
+                "1" | "0" | "yes" | "no" | "true" | "false" | "y" | "n" => Ok(()),
+                _ => Err(format!("\"{t}\" is not yes or no")),
+            },
+            AttrKind::Choice => {
+                if self.choices.is_empty() || self.choices.iter().any(|c| c == t) {
+                    Ok(())
+                } else {
+                    Err(format!("\"{t}\" is not one of {}", self.choices.join(", ")))
+                }
+            }
+            AttrKind::Number | AttrKind::Integer => {
+                let Some(x) = self.number(t) else { return Err(format!("\"{t}\" is not a number")) };
+                if self.kind == AttrKind::Integer && x.fract() != 0.0 {
+                    return Err(format!("{t} is not a whole number"));
+                }
+                if let Some(m) = self.min.filter(|m| x < *m) {
+                    return Err(format!("{t} is below {m}{}", self.unit));
+                }
+                if let Some(m) = self.max.filter(|m| x > *m) {
+                    return Err(format!("{t} is above {m}{}", self.unit));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The attribute definitions Ohmline knows without being told: the wire-fit limits and the
+/// electrical ratings its checks read.
+pub fn builtin_attr_defs() -> Vec<AttrDef> {
+    use AttrKind::*;
+    use AttrOwner::*;
+    let dc = [Device, Component];
+    let mut v = vec![
+        AttrDef::new("Min cross-section", Number, "mm²", &dc, "Thinnest wire a connection point clamps"),
+        AttrDef::new("Max cross-section", Number, "mm²", &dc, "Thickest wire a connection point takes"),
+        AttrDef::new("Max wires", Integer, "", &dc, "Wires one connection point takes"),
+        AttrDef::new("Max total cross-section", Number, "mm²", &dc, "All wires of one connection point together"),
+        AttrDef::new("Rated current", Number, "A", &dc, "Nominal current"),
+        AttrDef::new("Max current", Number, "A", &dc, "Highest current allowed"),
+        AttrDef::new("Rated voltage", Number, "V", &dc, "Nominal voltage"),
+        AttrDef::new("Max voltage", Number, "V", &dc, "Highest voltage allowed"),
+        AttrDef::new("Power", Number, "W", &dc, "Power drawn or dissipated"),
+        AttrDef::new("Resistance", Number, "Ω", &dc, "Resistance"),
+        AttrDef::new("Max temperature", Number, "°C", &dc, "Highest operating temperature"),
+        AttrDef::new("Don't purge", YesNo, "", &[Device], "Purge leaves the device alone when it is unused"),
+    ];
+    for d in &mut v {
+        if d.kind == Number || d.kind == Integer {
+            d.min = Some(0.0);
+        }
+    }
+    v
+}
+
+/// Where a device came from: a macro (by its GUID, as it was at that revision) and the one
+/// insertion it was part of, so every reuse of a circuit can be found and compared.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroOrigin {
+    pub guid: String,
+    pub name: String,
+    pub revision: u32,
+    /// one GUID per insertion: the devices dropped together share it
+    pub instance: String,
 }
 
 /// A device pin (G41 core ends).
@@ -2317,6 +2541,16 @@ pub struct GateInst {
     /// text that differs per symbol, or an empty text the drawing leaves out here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<u32, String>,
+    /// Texts of this placement left out of the drawing (text slot indexes).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<u32>,
+    /// Drawn this many times the symbol's size (legends, overviews); 1 = as drawn.
+    #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
+    pub scale: f32,
+    /// Drawn with the symbol's vertical variant (`NAME¶Vertical`), which stands for the
+    /// symbol turned a quarter further than `rot`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub variant: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2416,6 +2650,20 @@ pub enum TextFont {
 
 impl TextFont {
     pub const ALL: [TextFont; 4] = [TextFont::Sans, TextFont::Serif, TextFont::Calibri, TextFont::Mono];
+    /// The drawing font for a font name from another program: the family it looks like
+    /// (fixed-width, serif, Calibri), Arial for every other sans and unknown name.
+    pub fn from_name(name: &str) -> TextFont {
+        let n = name.to_ascii_lowercase();
+        if ["courier", "mono", "consol", "lucida console", "fixed"].iter().any(|k| n.contains(k)) {
+            TextFont::Mono
+        } else if n.contains("calibri") || n.contains("carlito") {
+            TextFont::Calibri
+        } else if ["times", "serif", "roman", "georgia", "garamond", "cambria", "book"].iter().any(|k| n.contains(k)) && !n.contains("sans") {
+            TextFont::Serif
+        } else {
+            TextFont::Sans
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             TextFont::Sans => "Arial",
@@ -2483,6 +2731,10 @@ pub struct Project {
     /// Project attributes (Company, Customer...), usable in the title block as {attr:Name}.
     #[serde(default)]
     pub attributes: BTreeMap<String, String>,
+    /// The project's own attribute definitions (type, unit, owners, pick list); they add to
+    /// and override the built-in ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attr_defs: Vec<AttrDef>,
     /// U14: logos for the frame ({logo:Company}, {logo:Client}), set in Project Settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logos: BTreeMap<String, EmbeddedImage>,
@@ -2548,6 +2800,7 @@ impl Project {
             fields: BTreeMap::new(),
             frame: FrameDef::default(),
             attributes: default_project_attributes(),
+            attr_defs: vec![],
             logos: BTreeMap::new(),
             revisions: vec![],
             change_marks: vec![],
@@ -2570,6 +2823,93 @@ impl Project {
     /// Supports:
     /// - `#400` or `{tid:400}` -> looks up `"#400"` or `"400"` in `self.translations` for `self.settings.language` (falling back to `"en"` or first entry if present).
     /// - Plain phrases (e.g. `"Pump 3"`, `"Power supply"`) -> if `self.settings.language` is non-empty and `self.translations` has a translation for that phrase in that language, returns it; otherwise returns `s` unchanged.
+    /// The languages the project has texts in: its translation table and its parts' descriptions.
+    pub fn languages(&self) -> BTreeSet<String> {
+        let mut l: BTreeSet<String> = self.translations.values().flat_map(|m| m.keys().cloned()).collect();
+        l.extend(self.library.components.iter().flat_map(|c| c.descriptions.keys().cloned()));
+        l
+    }
+
+    /// The orientation a placement looks like, as the base symbol would be turned.
+    pub fn gate_look(&self, g: &GateInst) -> u8 {
+        if g.variant { crate::geom::rot_next(g.rot) } else { g.rot }
+    }
+    /// Turn a placement to look like the base symbol at `look`: a vertical look uses the
+    /// symbol's vertical variant (drawn a quarter turn back) when the library has one.
+    pub fn orient_gate(&mut self, gid: Id, look: u8) {
+        let has = self.gates.get(&gid).and_then(|g| self.devices.get(&g.device).and_then(|d| self.device_comp(d)).and_then(|c| c.gate(g.gate_no)).map(|gd| gd.symbol.clone())).map(|s| self.library.vertical_variant(&s).is_some()).unwrap_or(false);
+        if let Some(g) = self.gates.get_mut(&gid) {
+            if has && look & 1 == 1 {
+                g.variant = true;
+                g.rot = (look & crate::geom::MIRROR) | ((look + 3) & 3);
+            } else {
+                g.variant = false;
+                g.rot = look;
+            }
+        }
+    }
+
+    /// The attribute definition of a name: the project's own, else the built-in one.
+    pub fn attr_def(&self, name: &str) -> Option<AttrDef> {
+        self.attr_defs.iter().find(|d| d.name == name).cloned().or_else(|| builtin_attr_defs().into_iter().find(|d| d.name == name))
+    }
+    /// All definitions that apply (the project's replace built-ins of the same name).
+    pub fn all_attr_defs(&self) -> Vec<AttrDef> {
+        let mut v = self.attr_defs.clone();
+        v.extend(builtin_attr_defs().into_iter().filter(|b| !self.attr_defs.iter().any(|d| d.name == b.name)));
+        v
+    }
+    /// Attribute values that don't fit their definition, or sit on something they aren't for.
+    pub fn attr_problems(&self) -> Vec<(Option<Id>, String)> {
+        let defs: HashMap<String, AttrDef> = self.all_attr_defs().into_iter().map(|d| (d.name.clone(), d)).collect();
+        let mut out = vec![];
+        let mut look = |owner: AttrOwner, what: &str, sheet: Option<Id>, attrs: &BTreeMap<String, String>| {
+            for (k, v) in attrs {
+                let Some(d) = defs.get(k) else { continue };
+                if !d.owned_by(owner) {
+                    out.push((sheet, format!("{what}: attribute {k} is not for a {owner:?}")));
+                } else if let Err(e) = d.check(v) {
+                    out.push((sheet, format!("{what}: {k} {e}")));
+                }
+            }
+        };
+        look(AttrOwner::Project, "Project", None, &self.attributes);
+        for c in &self.library.components {
+            look(AttrOwner::Component, &format!("Component {}", c.name), None, &c.attributes);
+        }
+        for d in self.devices.values() {
+            let sheet = self.gates.values().find(|g| g.device == d.id).and_then(|g| g.sheet);
+            look(AttrOwner::Device, &self.designation(d), sheet, &d.attributes);
+        }
+        out
+    }
+
+    /// Every insertion of a macro in the project: instance GUID → (revision, devices).
+    pub fn macro_uses(&self, m: &MacroDef) -> BTreeMap<String, (u32, Vec<Id>)> {
+        let mut out: BTreeMap<String, (u32, Vec<Id>)> = BTreeMap::new();
+        for d in self.devices.values() {
+            let Some(o) = &d.origin else { continue };
+            let same = if m.guid.is_empty() { o.guid == format!("name:{}", m.name) } else { o.guid == m.guid };
+            if same {
+                let e = out.entry(o.instance.clone()).or_insert((o.revision, vec![]));
+                e.1.push(d.id);
+            }
+        }
+        out
+    }
+
+    /// A part's description in the drawing language: its own translation, else the
+    /// project's translation table, else as written.
+    pub fn part_description(&self, c: &ComponentDef) -> String {
+        let lang = self.settings.language.trim();
+        if !lang.is_empty() {
+            if let Some(t) = c.descriptions.get(lang).filter(|t| !t.is_empty()) {
+                return t.clone();
+            }
+        }
+        self.tr(&c.description)
+    }
+
     pub fn tr(&self, s: &str) -> String {
         if self.translations.is_empty() || s.is_empty() {
             return s.to_string();
@@ -3210,12 +3550,17 @@ impl Project {
         self.touch();
     }
 
-    pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, &SymbolDef)> {
+    /// A placement's component, gate and symbol; a scaled placement gets its symbol scaled.
+    pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, std::borrow::Cow<'_, SymbolDef>)> {
         let dev = self.devices.get(&g.device)?;
         let comp = self.device_comp(dev)?;
         let gd = comp.gate(g.gate_no)?;
-        let sym = self.library.symbol(&gd.symbol)?;
-        Some((comp, gd, sym))
+        let sym = if g.variant { self.library.vertical_variant(&gd.symbol).or_else(|| self.library.symbol(&gd.symbol))? } else { self.library.symbol(&gd.symbol)? };
+        if g.scale > 0.0 && (g.scale - 1.0).abs() > 1e-4 {
+            Some((comp, gd, std::borrow::Cow::Owned(sym.scaled(g.scale))))
+        } else {
+            Some((comp, gd, std::borrow::Cow::Borrowed(sym)))
+        }
     }
 
     /// Outline of a placed symbol's graphics on its sheet (min, max corners).
@@ -3424,6 +3769,7 @@ impl Project {
             sig_link: None,
             parent: None,
             no_bom: false,
+            origin: None,
         };
         if comp.kind == CompKind::Terminal {
             let t = self.next_terminal_no(&dev.name);
@@ -3436,7 +3782,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false },
             );
         }
         self.touch();
@@ -4710,6 +5056,7 @@ pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
         image_path: String::new(),
         picture: None,
         parts: vec![],
+        descriptions: Default::default(),
     }
 }
 
@@ -4789,6 +5136,25 @@ impl Project {
             self.attributes.entry(k).or_insert(v);
         }
     }
+}
+
+/// A new random GUID (8-4-4-4-12 hex), from the clock and a per-run counter.
+pub fn new_guid() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    #[cfg(not(target_arch = "wasm32"))]
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    #[cfg(target_arch = "wasm32")]
+    let t = (crate::web::now_ms() * 1000.0) as u64;
+    let next = || {
+        // splitmix64 over clock + counter
+        let mut z = STATE.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed).wrapping_add(t);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    let (a, b) = (next(), next());
+    format!("{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}", a >> 32, (a >> 16) & 0xffff, a & 0xfff, 0x8000 | (b >> 48) & 0x3fff, b & 0xffff_ffff_ffff)
 }
 
 pub fn today() -> String {

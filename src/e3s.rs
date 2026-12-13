@@ -13,7 +13,7 @@
 //! Symbols are taken over as drawn (their graphics, fixed texts and connection points).
 
 use crate::model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // record types
 const T_DEV: u16 = 10;
@@ -867,6 +867,14 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             part_number: article.clone(),
             supplier: attr(part, "Supplier"),
             description: attr(part, "Description"),
+            // Description_deutsch, _francais … as the description's translations
+            descriptions: attrs
+                .get(&part)
+                .into_iter()
+                .flatten()
+                .filter_map(|(k, v)| Some((lang_code(k.strip_prefix("Description_")?)?, v.clone())))
+                .filter(|(_, v)| !v.is_empty())
+                .collect(),
             // E³'s class ("HVX Circuit Breaker, accessories") as the library folder
             class_path: std::iter::once("E3 import".to_string()).chain(Some(attr(part, "Class")).filter(|c| !c.is_empty())).collect(),
             letter_code: letter,
@@ -942,6 +950,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 // a terminal under its strip
                 parent: if r.term { strip_of_e3.get(&db.u(r.e3, 60)).copied() } else { None },
                 no_bom: has_attr(r.e3, "NotBOMRelevant"),
+                origin: None,
             },
         );
         if r.parent != 0 {
@@ -952,7 +961,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
             let Some(y) = y else {
-                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false });
                 continue;
             };
             let sheet = sheet_id[&db.u(y, 56)];
@@ -965,6 +974,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
             let sym = p.library.symbol(&si.name).cloned();
             let mut text_moves = BTreeMap::new();
             let mut texts = BTreeMap::new();
+            let mut hidden = BTreeSet::new();
             if let Some(sym) = &sym {
                 for &t in texts_of.get(&y).into_iter().flatten() {
                     let tt = ttype(t);
@@ -977,7 +987,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     match tt {
                         // a text this placement hides (flag 4 of byte 2)
                         _ if db.byte(t, 2) & 4 != 0 => {
-                            texts.insert(slot_i as u32, String::new());
+                            hidden.insert(slot_i as u32);
                         }
                         // a tag or master reference E³ shows nowhere (an empty stored string)
                         12 | 16 if value.is_empty() => {
@@ -996,7 +1006,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     }
                 }
             }
-            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts });
+            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0, variant: false });
             // pictures in the symbol (logos): sheet images at the placement
             let pics: Vec<Prim> = prims(&db, db.u(y, 60)).into_iter().filter(|q| matches!(q, Prim::Image { .. })).collect();
             add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &pics);
@@ -1048,6 +1058,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 image_path: String::new(),
                 picture: None,
                 parts: vec![],
+                descriptions: Default::default(),
             });
         }
         let id = p.alloc();
@@ -1076,12 +1087,13 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 sig_link: None,
                 parent: None,
                 no_bom: false,
+                origin: None,
             },
         );
         let gid = p.alloc();
         let [x, yy] = pg.p(db.f8(y, 32), db.f8(y, 40));
         let rot = m_rot(placement_m(&db, y));
-        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new() });
+        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false });
         sum.gates += 1;
     }
     let _ = gate_nodes;
@@ -1182,6 +1194,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         ft.style.color = color(db.byte(t, 46));
         // narrowed or widened letters (byte 44), when they differ from the project's 94 %
         ft.style.width_pct = match db.byte(t, 44) { 2 => 65, 3 => 127, _ => 0 };
+        // the text's font by name (@76)
+        ft.style.font = TextFont::from_name(&db.s(t, 76));
         let lines = ft.text.lines().count().max(1) as f64;
         if rot.abs() > 1.0 {
             let ((px, py), al, vertical) = place(db.f8(t, 16), db.f8(t, 24), h, ha, va, rot, &ft.text);
@@ -1739,6 +1753,31 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         zone_x: zx,
         zone_y: zy,
     }
+}
+
+
+/// The language code of an E³ language name (attribute suffixes such as `_deutsch`).
+fn lang_code(name: &str) -> Option<String> {
+    let n = name.to_lowercase();
+    let code = match n.as_str() {
+        "english" => "en",
+        "deutsch" | "german" => "de",
+        "francais" | "français" | "french" => "fr",
+        "castellano" | "espanol" | "español" | "spanish" => "es",
+        "italiano" | "italian" => "it",
+        "russian" | "russkij" => "ru",
+        "chinese" => "zh",
+        "português" | "portugues" | "portuguese" => "pt",
+        "türkçe" | "turkce" | "turkish" => "tr",
+        "polski" | "polish" => "pl",
+        "nederlands" | "dutch" => "nl",
+        "japanese" => "ja",
+        "korean" => "ko",
+        "swedish" | "svenska" => "sv",
+        "czech" | "cesky" | "čeština" => "cs",
+        _ => return None,
+    };
+    Some(code.into())
 }
 
 #[cfg(test)]

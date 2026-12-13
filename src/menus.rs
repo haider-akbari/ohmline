@@ -546,6 +546,9 @@ impl App {
                 if item(ui, "Translations...", "", true) {
                     self.show_translations = true;
                 }
+                if item(ui, "Attribute Definitions...", "", true) {
+                    self.show_attr_defs = true;
+                }
                 ui.separator();
                 planned(ui, "Reload Settings...", "");
                 if item(ui, "Settings...", "S", true) {

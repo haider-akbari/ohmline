@@ -43,7 +43,7 @@ pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
             continue;
         }
         let key = if c.part_number.trim().is_empty() { format!("\u{1}{}\u{1}{}", c.name, c.version) } else { c.part_number.clone() };
-        groups.entry((d.loc.clone(), d.hla.clone(), key)).or_default().push((d.name.clone(), c.part_number.clone(), c.supplier.clone(), p.tr(&c.description)));
+        groups.entry((d.loc.clone(), d.hla.clone(), key)).or_default().push((d.name.clone(), c.part_number.clone(), c.supplier.clone(), p.part_description(c)));
     }
     for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
         groups.entry((st.loc.clone(), st.hla.clone(), st.part_number.clone())).or_default().push((st.name.clone(), st.part_number.clone(), st.supplier.clone(), p.tr(&st.description)));
@@ -138,7 +138,7 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
         list.sort_by_key(|l| natural_key(&l.0));
         for (_, names, c) in list {
             pos += 1;
-            rows.push((hla.clone(), vec![pos.to_string(), names.len().to_string(), c.part_number.clone(), p.tr(&c.description), c.supplier.clone(), names.join(", ")]));
+            rows.push((hla.clone(), vec![pos.to_string(), names.len().to_string(), c.part_number.clone(), p.part_description(c), c.supplier.clone(), names.join(", ")]));
         }
     }
     rows

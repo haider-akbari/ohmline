@@ -288,3 +288,8 @@ pub fn set_state(title: &str, dirty: bool) {
 pub fn now_secs() -> i64 {
     (ohm_today_ms() / 1000.0) as i64
 }
+
+/// Milliseconds since 1970 from the browser clock.
+pub fn now_ms() -> f64 {
+    ohm_today_ms()
+}

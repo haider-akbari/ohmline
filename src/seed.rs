@@ -1245,6 +1245,7 @@ fn comp(
         image_path: String::new(),
         picture: None,
         parts: vec![],
+        descriptions: Default::default(),
     }
 }
 
@@ -1964,7 +1965,7 @@ pub fn add_missing_components(lib: &mut Library) -> usize {
 fn macro_chain(name: &str, desc: &str, parts: &[(&str, u32)], lead: f32) -> MacroDef {
     let syms = symbols();
     let comps = components();
-    let mut m = MacroDef { name: name.into(), description: desc.into(), items: vec![], wires: vec![] };
+    let mut m = MacroDef { name: name.into(), description: desc.into(), items: vec![], wires: vec![], guid: String::new(), revision: 0 };
     let mut prev_bottom: Vec<[f32; 2]> = vec![];
     let mut y = 0.0;
     for (i, (cn, gno)) in parts.iter().enumerate() {
@@ -1978,7 +1979,7 @@ fn macro_chain(name: &str, desc: &str, parts: &[(&str, u32)], lead: f32) -> Macr
         top.sort_by(|a, b| a[0].total_cmp(&b[0]));
         bot.sort_by(|a, b| a[0].total_cmp(&b[0]));
         let (dx, dy) = (-top[0][0], if i == 0 { -ymin } else { y + 8.0 - ymin });
-        m.items.push(MacroItem { dev: i as u32 + 1, comp: c.name.clone(), version: c.version, gate_no: *gno, dx, dy, rot: 0, function: String::new() });
+        m.items.push(MacroItem { dev: i as u32 + 1, comp: c.name.clone(), version: c.version, gate_no: *gno, dx, dy, rot: 0, function: String::new(), hidden: Default::default(), scale: 1.0 });
         let top: Vec<[f32; 2]> = top.iter().map(|p| [p[0] + dx, p[1] + dy]).collect();
         if i == 0 {
             // staggered legs: the leftmost pin reaches the top line, the rightmost the lowest

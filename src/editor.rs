@@ -154,6 +154,7 @@ impl CompEditor {
                     image_path: String::new(),
                     picture: None,
                     parts: vec![],
+                    descriptions: Default::default(),
                 });
                 self.class_text = "User".into();
                 self.selected = None;
@@ -209,6 +210,33 @@ impl CompEditor {
                     ui.label("Unit price");
                     ui.add(egui::DragValue::new(&mut d.price).speed(0.1).range(0.0..=1.0e6));
                     ui.end_row();
+                });
+                // the description in other languages (parts lists follow the drawing language)
+                ui.collapsing(format!("Description in other languages ({})", d.descriptions.len()), |ui| {
+                    let mut drop = None;
+                    egui::Grid::new("ce_desc_tr").num_columns(3).show(ui, |ui| {
+                        for (lang, text) in d.descriptions.iter_mut() {
+                            ui.label(lang.as_str());
+                            ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                            if ui.small_button("✕").clicked() {
+                                drop = Some(lang.clone());
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(l) = drop {
+                        d.descriptions.remove(&l);
+                    }
+                    let key = ui.make_persistent_id("ce_new_lang");
+                    let mut nl: String = ui.data_mut(|m| m.get_temp(key).unwrap_or_default());
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut nl).hint_text("language code, e.g. de").desired_width(150.0));
+                        if ui.button("Add").clicked() && !nl.trim().is_empty() {
+                            d.descriptions.entry(nl.trim().to_lowercase()).or_default();
+                            nl.clear();
+                        }
+                    });
+                    ui.data_mut(|m| m.insert_temp(key, nl));
                 });
                 ui.horizontal(|ui| {
                     ui.label("Product image (G10):");

@@ -1191,7 +1191,7 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     for g in &new_comp.gates {
         if !have.contains(&g.no) {
             let gid = p_sim.alloc();
-            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default() });
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false });
         }
     }
     if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
@@ -2434,6 +2434,7 @@ mod tests {
             image_path: "vlv.png".into(),
             picture: Some(pic.clone()),
             parts: vec![],
+            descriptions: Default::default(),
         };
         my_lib.components.push(comp);
         p.import_component(&my_lib, "VLV-24DC", 1);
@@ -2835,6 +2836,144 @@ mod tests {
             }
         }
         assert!(off.is_empty(), "off the 4 mm grid: {off:?}");
+    }
+
+    #[test]
+    fn attribute_definitions_check_values() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        assert!(p.attr_problems().is_empty(), "{:?}", p.attr_problems());
+        let d = p.attr_def("Rated current").unwrap();
+        assert_eq!(d.number("16 A"), Some(16.0));
+        assert_eq!(d.number("500 mA"), Some(0.5));
+        assert_eq!(p.attr_def("Power").unwrap().number("1.5 kW"), Some(1500.0));
+        assert!(d.check("16A").is_ok() && d.check("-1").is_err() && d.check("lots").is_err());
+        let mut colour = AttrDef::new("Housing", AttrKind::Choice, "", &[AttrOwner::Device], "");
+        colour.choices = vec!["grey".into(), "black".into()];
+        p.attr_defs.push(colour);
+        let id = *p.devices.keys().next().unwrap();
+        let a = &mut p.devices.get_mut(&id).unwrap().attributes;
+        a.insert("Housing".into(), "pink".into());
+        a.insert("Max wires".into(), "1.5".into());
+        p.attributes.insert("Rated current".into(), "10".into());
+        let probs: Vec<String> = p.attr_problems().into_iter().map(|x| x.1).collect();
+        assert_eq!(probs.len(), 3, "{probs:?}");
+        assert!(probs.iter().any(|x| x.contains("not one of grey, black")));
+        assert!(probs.iter().any(|x| x.contains("not a whole number")));
+        assert!(probs.iter().any(|x| x.contains("not for a Project")));
+        // the project's definition replaces the built-in one
+        p.attr_defs.push(AttrDef::new("Max wires", AttrKind::Number, "", &[], ""));
+        assert_eq!(p.attr_problems().len(), 2);
+        assert!(crate::wiring::checks(&p, &compute(&p)).iter().any(|c| c.text.contains("pink")));
+    }
+
+    #[test]
+    fn macros_keep_their_id_and_insertions_are_traced() {
+        let mut lib = Library::default();
+        lib.save_macro(MacroDef { name: "DOL".into(), ..Default::default() });
+        let g = lib.macros[0].guid.clone();
+        assert_eq!((g.len(), lib.macros[0].revision), (36, 1));
+        lib.save_macro(MacroDef { name: "DOL".into(), ..Default::default() });
+        assert_eq!((lib.macros[0].guid.clone(), lib.macros[0].revision), (g.clone(), 2));
+        assert_ne!(new_guid(), new_guid());
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let ids: Vec<Id> = p.devices.keys().take(3).copied().collect();
+        for (k, id) in ids.iter().enumerate() {
+            p.devices.get_mut(id).unwrap().origin = Some(MacroOrigin { guid: g.clone(), name: "DOL".into(), revision: 1, instance: if k < 2 { "a".into() } else { "b".into() } });
+        }
+        let uses = p.macro_uses(&lib.macros[0]);
+        assert_eq!(uses.len(), 2);
+        assert_eq!(uses["a"].1.len(), 2);
+        assert!(uses.values().all(|u| u.0 < lib.macros[0].revision));
+    }
+
+    #[test]
+    fn wire_fit_does_not_assume_an_unknown_section() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let d = compute(&p);
+        let c = d.conductors.iter().find(|c| c.ends.iter().all(|e| e.is_some())).unwrap();
+        let pin = c.ends[0].unwrap();
+        let dev = d.pins[pin].device;
+        // no section recorded on any wire
+        for w in p.wires.values_mut() {
+            w.section.clear();
+        }
+        let a = &mut p.devices.get_mut(&dev).unwrap().attributes;
+        a.insert("Min cross-section".into(), "50".into());
+        a.insert("Max cross-section".into(), "0.1".into());
+        a.insert("Max total cross-section".into(), "0.1".into());
+        let fit = |p: &Project| crate::wiring::checks(p, &compute(p)).into_iter().filter(|c| c.text.contains("clamps") || c.text.contains("takes")).map(|c| c.text).collect::<Vec<_>>();
+        assert!(fit(&p).is_empty(), "{:?}", fit(&p));
+        // the wire count is still known
+        p.devices.get_mut(&dev).unwrap().attributes.insert("Max wires".into(), "0".into());
+        p.devices.get_mut(&dev).unwrap().attributes.insert("Max wires".into(), "0.5".into());
+        assert!(fit(&p).iter().any(|t| t.contains("wires, it takes")));
+    }
+
+    #[test]
+    fn wires_must_fit_their_terminal() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let d = compute(&p);
+        // a pin with two wires
+        let mut n: HashMap<usize, usize> = HashMap::new();
+        for c in &d.conductors {
+            for e in c.ends.into_iter().flatten() {
+                *n.entry(e).or_default() += 1;
+            }
+        }
+        let (&pin, _) = n.iter().find(|(_, k)| **k >= 2).expect("a pin with two wires");
+        let dev = d.pins[pin].device;
+        let fit = |p: &Project| crate::wiring::checks(p, &compute(p)).into_iter().filter(|c| c.text.contains("takes") || c.text.contains("clamps")).count();
+        assert_eq!(fit(&p), 0);
+        let a = &mut p.devices.get_mut(&dev).unwrap().attributes;
+        a.insert("Max wires".into(), "1".into());
+        a.insert("Min cross-section".into(), "50".into());
+        a.insert("Max cross-section".into(), "0.1".into());
+        a.insert("Max total cross-section".into(), "0.2".into());
+        let checks = crate::wiring::checks(&p, &compute(&p));
+        for k in ["wires, it takes", "thinner", "thicker", "in all"] {
+            assert!(checks.iter().any(|c| c.text.contains(k)), "{k}");
+        }
+    }
+
+    #[test]
+    fn parts_lists_use_the_description_in_the_drawing_language() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let rows = crate::listpages::bom_sheet_rows(&p);
+        let art = rows.iter().find(|r| !r[2].is_empty()).unwrap()[2].clone();
+        let c = p.library.components.iter_mut().find(|c| c.part_number == art).unwrap();
+        c.descriptions.insert("de".into(), "Schütz".into());
+        assert!(p.languages().contains("de"));
+        assert!(!crate::listpages::bom_sheet_rows(&p).iter().any(|r| r.iter().any(|x| x == "Schütz")));
+        p.settings.language = "de".into();
+        assert!(crate::listpages::bom_sheet_rows(&p).iter().any(|r| r[2] == art && r.iter().any(|x| x == "Schütz")));
+    }
+
+    #[test]
+    fn font_names_pick_the_drawing_font() {
+        for (n, f) in [("Courier New", TextFont::Mono), ("Arial Unicode MS", TextFont::Sans), ("AkzidenzGroteskBQ-MedExt", TextFont::Sans), ("Times New Roman", TextFont::Serif), ("Calibri", TextFont::Calibri), ("DejaVu Sans Mono", TextFont::Mono), ("Microsoft Sans Serif", TextFont::Sans), ("", TextFont::Sans)] {
+            assert_eq!(TextFont::from_name(n), f, "{n}");
+        }
+    }
+
+    #[test]
+    fn placements_hide_texts_and_scale() {
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        let gid = p.gates.values().find(|g| g.sheet.is_some() && !crate::render::gate_texts(&p, &compute(&p), g).is_empty()).unwrap().id;
+        let d = compute(&p);
+        let before = crate::render::gate_texts(&p, &d, &p.gates[&gid]);
+        let slot = before[0].slot;
+        p.gates.get_mut(&gid).unwrap().hidden.insert(slot);
+        let d = compute(&p);
+        let after = crate::render::gate_texts(&p, &d, &p.gates[&gid]);
+        assert!(after.iter().all(|t| t.slot != slot));
+        // twice the size: the box doubles about the placement point
+        let (lo, hi) = p.gate_box(&p.gates[&gid]).unwrap();
+        p.gates.get_mut(&gid).unwrap().scale = 2.0;
+        let (lo2, hi2) = p.gate_box(&p.gates[&gid]).unwrap();
+        assert!(((hi2[0] - lo2[0]) - 2.0 * (hi[0] - lo[0])).abs() < 1e-3);
+        // and the setting survives saving
+        let back: GateInst = serde_json::from_str(&serde_json::to_string(&p.gates[&gid]).unwrap()).unwrap();
+        assert_eq!((back.scale, back.hidden.len()), (2.0, 1));
     }
 
     #[test]
