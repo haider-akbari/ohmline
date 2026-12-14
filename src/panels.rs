@@ -1366,8 +1366,10 @@ impl App {
         let z = (area.width() / w).min(area.height() / h).min(10.0);
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let origin = area.center() - vec2(c[0] * z, c[1] * z);
+        let pal = self.palette();
+        let sym_ink = if pal.is_dark { [228, 232, 238] } else { render::INK };
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
+        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, sym_ink);
         let sep = &self.project.settings;
         let mut lines: Vec<String> = vec![];
         if !dev.hla.is_empty() {
@@ -1381,10 +1383,10 @@ impl App {
         let lh = 17.0;
         let top = rect.center().y - lh * lines.len() as f32 / 2.0;
         for (i, l) in lines.iter().enumerate() {
-            p.text(pos2(area.min.x - 6.0, top + lh * (i as f32 + 0.5)), Align2::RIGHT_CENTER, l, font.clone(), Color32::BLACK);
+            p.text(pos2(area.min.x - 6.0, top + lh * (i as f32 + 0.5)), Align2::RIGHT_CENTER, l, font.clone(), pal.text);
         }
         if !comp.part_number.is_empty() {
-            p.text(pos2(area.min.x - 6.0, top + lh * (lines.len() as f32 + 0.4)), Align2::RIGHT_CENTER, &comp.part_number, FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
+            p.text(pos2(area.min.x - 6.0, top + lh * (lines.len() as f32 + 0.4)), Align2::RIGHT_CENTER, &comp.part_number, FontId::proportional(11.0), pal.muted);
         }
         true
     }
@@ -1402,6 +1404,7 @@ impl App {
     }
 
     fn draw_preview(&self, p: &egui::Painter, rect: Rect) {
+        let pal = self.palette();
         if self.draw_tree_pick(p, rect) {
             return;
         }
@@ -1411,8 +1414,8 @@ impl App {
                 if let Some(pic) = &cdef.picture {
                     let inner = rect.shrink2(vec2(6.0, 16.0));
                     if Self::draw_embedded_image(p, inner, pic) {
-                        p.text(rect.left_top(), Align2::LEFT_TOP, format!("{}  {}", cdef.part_number, cdef.supplier), FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
-                        p.text(rect.left_bottom(), Align2::LEFT_BOTTOM, format!("{} pins · {} symbols (product image)", cdef.pins.len(), cdef.gates.len()), FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
+                        p.text(rect.left_top(), Align2::LEFT_TOP, format!("{}  {}", cdef.part_number, cdef.supplier), FontId::proportional(11.0), pal.muted);
+                        p.text(rect.left_bottom(), Align2::LEFT_BOTTOM, format!("{} pins · {} symbols (product image)", cdef.pins.len(), cdef.gates.len()), FontId::proportional(11.0), pal.muted);
                         return;
                     }
                 }
@@ -1430,15 +1433,16 @@ impl App {
             let z = (rect.width() / w).min(rect.height() / h).min(10.0);
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
             let origin = rect.center() - vec2(c[0] * z, c[1] * z);
+            let sym_ink = if pal.is_dark { [228, 232, 238] } else { render::INK };
             let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
+            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, sym_ink);
             for n in &sym.nodes {
                 pen.circle([n.x, n.y], 0.5, 0.1, [0, 100, 220], Some([0, 100, 220]));
             }
             if let Some(LibSel::Comp(n, v)) = &self.lib_sel {
                 if let Some(cdef) = self.lib.component(n, *v) {
-                    p.text(rect.left_top(), Align2::LEFT_TOP, format!("{}  {}", cdef.part_number, cdef.supplier), FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
-                    p.text(rect.left_bottom(), Align2::LEFT_BOTTOM, format!("{} pins · {} symbols", cdef.pins.len(), cdef.gates.len()), FontId::proportional(11.0), Color32::from_rgb(60, 60, 60));
+                    p.text(rect.left_top(), Align2::LEFT_TOP, format!("{}  {}", cdef.part_number, cdef.supplier), FontId::proportional(11.0), pal.muted);
+                    p.text(rect.left_bottom(), Align2::LEFT_BOTTOM, format!("{} pins · {} symbols", cdef.pins.len(), cdef.gates.len()), FontId::proportional(11.0), pal.muted);
                 }
             }
             return;
