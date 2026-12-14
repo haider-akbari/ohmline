@@ -8,17 +8,18 @@ use crate::reports::{natural_key, rows_per_page, table, ReachIndex};
 use std::collections::BTreeMap;
 
 pub const TOC_ROW_H: f32 = 5.05;
-pub const BOM_ROW_H: f32 = 10.0;
-pub const TERM_COL_W: f32 = 7.0;
-pub const TERMS_PER_PAGE: usize = 40;
+pub const BOM_ROW_H: f32 = 8.5;
+pub const TERMS_PER_HALF: usize = 20;
+pub const TERMS_PER_PAGE: usize = TERMS_PER_HALF * 2;
 
 pub fn toc_rows_per_page(p: &Project) -> usize {
     (((p.frame.title_y() - 33.0 - 41.4) / TOC_ROW_H).round() as usize).max(1)
 }
 
 pub fn bom_rows_per_page(p: &Project) -> usize {
-    let top = p.frame.area_lo()[1] + 12.0 + BOM_ROW_H;
-    (((p.frame.title_y() - 9.0 - top) / BOM_ROW_H).floor() as usize).max(1)
+    let top = p.frame.area_lo()[1] + 4.5 + 13.0 + 2.5 + 7.5;
+    let bottom = p.frame.title_y() - 4.5 - 8.5;
+    (((bottom - top) / BOM_ROW_H).floor() as usize).max(1)
 }
 
 /// Bill of material rows: one row per article and location,
@@ -144,7 +145,7 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     rows
 }
 
-/// One terminal column of a terminal list page.
+/// One terminal entry of a terminal plan page.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TermCol {
     pub placement: String,
@@ -152,7 +153,7 @@ pub struct TermCol {
     pub external: Vec<String>,
     pub number: String,
     pub potential: String,
-    /// True when this terminal shares its electrical potential with the next column on the page (G43).
+    /// True when this terminal shares its electrical potential with the next terminal on the page (G43).
     pub jumper_next: bool,
     /// The terminal's function, or else that of the device it leads out to.
     #[serde(default)]
@@ -162,6 +163,24 @@ pub struct TermCol {
     pub int_cores: Vec<(usize, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ext_cores: Vec<(usize, String)>,
+    /// Electrical signal / potential name (distinct from wire/ferrule numbers).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub signal: String,
+    /// Ferrule / wire numbers on the internal (panel) side of the terminal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub int_ferrules: Vec<String>,
+    /// Ferrule / wire numbers on the external (field) side of the terminal.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ext_ferrules: Vec<String>,
+    /// Wire colour / cross-section summary on the internal (panel) side (e.g. "BK 1.5").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub int_spec: String,
+    /// Wire colour / cross-section summary on the external (field) side (e.g. "BK 1.5").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ext_spec: String,
+    /// Terminal block article / part number (e.g. "TB-2.5-GY").
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
 }
 
 /// One parts-list page: rows `start .. start + len` of the list, all of one =HLA when the lists
@@ -190,6 +209,9 @@ pub struct TermPage {
     /// This page and the number of pages of the strip, the strip's terminal count.
     #[serde(default)]
     pub page_of: [u32; 3],
+    /// Strip description / hardware summary when defined on the strip object.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub strip_desc: String,
 }
 
 /// A designation seen from a strip: its =HLA and +location are left out where they are the
@@ -248,7 +270,8 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
         let mut kinds: Vec<(String, String)> = vec![];
         for t in &terms {
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
-            kinds.push((p.device_comp(t).map(|c| c.part_number.clone()).unwrap_or_default(), tno.clone()));
+            let part_no = p.device_comp(t).map(|c| c.part_number.clone()).unwrap_or_default();
+            kinds.push((part_no.clone(), tno.clone()));
             let gate = placed.get(&t.id).and_then(|v| v.first().copied());
             let mut col = TermCol {
                 placement: String::new(),
@@ -260,6 +283,12 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 function: p.tr(&t.function),
                 int_cores: vec![],
                 ext_cores: vec![],
+                signal: String::new(),
+                int_ferrules: vec![],
+                ext_ferrules: vec![],
+                int_spec: String::new(),
+                ext_spec: String::new(),
+                part_number: part_no,
             };
             let mut int_devs: Vec<Id> = vec![];
             let mut col_cores: Vec<(bool, String, String, String)> = vec![];
@@ -270,31 +299,87 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                     let sf = p.sheet_frame(s.id);
                     col.placement = format!("/{}.{}{}", s.name, sf.row_of(g.y), sf.column_of(g.x));
                 }
-                let mut nums: Vec<String> = vec![];
-                for node_no in [1u32, 2] {
-                    let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
-                    if pot_idx.is_none() && d.pin_connected.get(pi).copied().unwrap_or(false) {
-                        pot_idx = Some(d.pot_of_pin[pi]);
-                    }
-                    if col.potential.is_empty() {
-                        col.potential = d.potentials[d.pot_of_pin[pi]].signal.clone();
-                    }
-                    // the numbers of the wires landing on the terminal, inside and outside
-                    for &k in d.conductors_of_pin.get(&pi).into_iter().flatten() {
-                        let n = &d.conductors[k].number;
-                        if !n.is_empty() && !nums.contains(n) {
-                            nums.push(n.clone());
-                        }
-                    }
-                }
-                if !nums.is_empty() {
-                    col.potential = nums.join(" / ");
-                }
                 let [internal, external] = crate::reports::terminal_sides_dev(&ix, p, d, t, g);
                 col.internal = internal.iter().map(|x| relative_to(p, &x.0, &t.hla, &t.loc)).collect();
                 col.external = external.iter().map(|x| relative_to(p, &x.0, &t.hla, &t.loc)).collect();
                 int_devs = internal.iter().map(|x| x.1).collect();
                 ext_devs = external.iter().map(|x| x.1).collect();
+
+                let mut nums: Vec<String> = vec![];
+                let mut int_specs: Vec<String> = vec![];
+                let mut ext_specs: Vec<String> = vec![];
+                for (side_idx, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+                    let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
+                    if pot_idx.is_none() && d.pin_connected.get(pi).copied().unwrap_or(false) {
+                        pot_idx = Some(d.pot_of_pin[pi]);
+                    }
+                    let sig = d.potentials[d.pot_of_pin[pi]].signal.clone();
+                    if col.potential.is_empty() {
+                        col.potential = sig.clone();
+                    }
+                    if col.signal.is_empty() && !sig.is_empty() && !sig.starts_with('#') {
+                        col.signal = sig;
+                    }
+                    // Determine whether conductors on this pin belong to the internal or external side
+                    for &k in d.conductors_of_pin.get(&pi).into_iter().flatten() {
+                        let c = &d.conductors[k];
+                        let n = &c.number;
+                        if !n.is_empty() && !nums.contains(n) {
+                            nums.push(n.clone());
+                        }
+                        let other_dev = match c.ends {
+                            [Some(a), Some(b)] if a == pi => Some(d.pins[b].device),
+                            [Some(a), Some(b)] if b == pi => Some(d.pins[a].device),
+                            _ => None,
+                        };
+                        let is_int = match other_dev {
+                            Some(od) if int_devs.contains(&od) && !ext_devs.contains(&od) => true,
+                            Some(od) if ext_devs.contains(&od) && !int_devs.contains(&od) => false,
+                            Some(od) => p
+                                .devices
+                                .get(&od)
+                                .map(|dev| {
+                                    if int_devs.is_empty() || ext_devs.is_empty() {
+                                        side_idx == 0
+                                    } else {
+                                        dev.hla == t.hla && dev.loc == t.loc
+                                    }
+                                })
+                                .unwrap_or(side_idx == 0),
+                            None => side_idx == 0,
+                        };
+                        let ferrule = if !n.is_empty() {
+                            n.clone()
+                        } else {
+                            let ps = &d.potentials[c.potential].signal;
+                            if !ps.is_empty() && !ps.starts_with('#') { ps.clone() } else { String::new() }
+                        };
+                        if !ferrule.is_empty() {
+                            let target_f = if is_int { &mut col.int_ferrules } else { &mut col.ext_ferrules };
+                            if !target_f.contains(&ferrule) {
+                                target_f.push(ferrule);
+                            }
+                        }
+                        let (wcol, wsec, _) = crate::engine::conductor_material(p, c);
+                        let spec = match (wcol.is_empty(), wsec.is_empty()) {
+                            (false, false) => format!("{wcol} {wsec}"),
+                            (false, true) => wcol,
+                            (true, false) => wsec,
+                            (true, true) => String::new(),
+                        };
+                        if !spec.is_empty() {
+                            let target_s = if is_int { &mut int_specs } else { &mut ext_specs };
+                            if !target_s.contains(&spec) {
+                                target_s.push(spec);
+                            }
+                        }
+                    }
+                }
+                col.int_spec = int_specs.join(" / ");
+                col.ext_spec = ext_specs.join(" / ");
+                if !nums.is_empty() {
+                    col.potential = nums.join(" / ");
+                }
             }
             if col.function.is_empty() {
                 col.function = ext_devs.iter().chain(int_devs.iter()).filter_map(|id| p.devices.get(id)).map(|x| p.tr(&x.function)).find(|f| !f.is_empty()).unwrap_or_default();
@@ -331,6 +416,17 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
             chunks.push(cur);
             pot_chunks.push(cur_p);
         }
+        let strip_desc = terms
+            .first()
+            .and_then(|t| p.strip_of(t))
+            .map(|st| {
+                [p.tr(&st.description), st.supplier.clone(), st.part_number.clone()]
+                    .into_iter()
+                    .filter(|s| !s.trim().is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            })
+            .unwrap_or_default();
         let mut start = 0;
         let n_pages = chunks.len() as u32;
         let n_terms = terms.len() as u32;
@@ -386,6 +482,7 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 int_cables,
                 ext_cables,
                 page_of: [page_no as u32 + 1, n_pages, n_terms],
+                strip_desc: strip_desc.clone(),
             });
         }
     }

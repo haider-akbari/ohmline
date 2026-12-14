@@ -3307,6 +3307,57 @@ mod tests {
         assert_eq!(crate::reports::bom(&p).rows.len(), before, "not in the parts list");
         assert!(!d.checks.iter().any(|c| c.text.contains("is not connected") && c.text.contains("-S")), "no unconnected-pin warnings for a bare symbol");
     }
+
+    #[test]
+    fn redesigned_terminal_plan_ferrules_and_bom_pdf() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::starters_project(&lib);
+        number_wires(&mut p);
+        crate::reports::regenerate_reports(&mut p, &[]);
+        let d = compute(&p);
+
+        // Terminal pages populate per-side ferrule numbers and wire specs
+        let tp = crate::listpages::terminal_pages(&p, &d);
+        let sd = tp.iter().find(|t| t.strip == "=SD-X1").expect("=SD-X1 terminal plan");
+        assert!(!sd.cols.is_empty());
+        assert!(sd.cols.iter().any(|c| !c.int_ferrules.is_empty()), "internal ferrule numbers populated");
+        assert!(sd.cols.iter().any(|c| !c.ext_ferrules.is_empty()), "external ferrule numbers populated");
+
+        // Tabular terminal plan report / CSV carries internal & external ferrule columns at indices 6 and 7
+        let tbl = crate::reports::terminals(&p, &d);
+        assert_eq!(tbl.header.get(6).copied(), Some("Internal ferrule"));
+        assert_eq!(tbl.header.get(7).copied(), Some("External ferrule"));
+        assert!(tbl.rows.iter().any(|r| r[0] == "=SD-X1" && !r[6].is_empty() && !r[7].is_empty()));
+
+        // Export redesigned BOM and 2-table vertical Terminal Plan sheets to PDF
+        let bom_id = p.sheets.iter().find(|s| s.report == Some(ReportKind::Bom) && s.hla == "SD").unwrap().id;
+        let tp_id = p.sheets.iter().find(|s| s.report == Some(ReportKind::Terminals) && s.hla == "SD").unwrap().id;
+        let pdf_bytes = crate::render::export_pdf_sheets(&p, &d, &[bom_id, tp_id]);
+        assert!(!pdf_bytes.is_empty());
+        let pdf = String::from_utf8_lossy(&pdf_bytes);
+        assert!(pdf.contains("(BILL OF MATERIALS)"), "BOM banner present in PDF");
+        assert!(pdf.contains("(PAGE SUBTOTAL:"), "BOM summary footer present in PDF");
+        assert!(pdf.contains("(INTERNAL \\(PANEL SIDE\\))"), "Terminal plan internal group header present");
+        assert!(pdf.contains("(EXTERNAL \\(FIELD SIDE\\))"), "Terminal plan external group header present");
+        assert!(pdf.contains("(FERRULE)"), "Terminal plan ferrule column header present");
+        assert!(pdf.contains("(CONNECTED CABLES)"), "Terminal plan cables footer present");
+
+        // Ensure 2-table side-by-side pagination fits 40 terminals (20 left + 20 right) on one page
+        let mut p2 = crate::seed::demo_project(&lib);
+        for _ in 0..22 {
+            let id = p2.create_device("TB-2.5-GY", 1).unwrap();
+            p2.devices.get_mut(&id).unwrap().name = "X1".into();
+        }
+        let d2 = compute(&p2);
+        let tp2 = crate::listpages::terminal_pages(&p2, &d2);
+        let x1_pages: Vec<_> = tp2.iter().filter(|t| t.strip == "-X1").collect();
+        assert_eq!(x1_pages.len(), 1, "25 terminals fit in one 2-table page (20 + 20)");
+        assert!(x1_pages[0].cols.len() > crate::listpages::TERMS_PER_HALF);
+        crate::reports::update_report_sheets(&mut p2, &d2, ReportKind::Terminals);
+        let d2 = compute(&p2);
+        let tp2_id = p2.sheets.iter().find(|s| s.report == Some(ReportKind::Terminals)).unwrap().id;
+        assert!(!crate::render::export_pdf_sheets(&p2, &d2, &[tp2_id]).is_empty());
+    }
 }
 #[cfg(test)]
 mod shown_attr_tests {

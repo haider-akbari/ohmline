@@ -314,20 +314,62 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
             let gate = placed.get(&t.id).and_then(|v| v.first().copied());
             let Some(g) = gate else {
-                rows.push(vec![strip.clone(), tno, String::new(), String::new(), String::new(), "not placed".into()]);
+                rows.push(vec![strip.clone(), tno, String::new(), String::new(), String::new(), "not placed".into(), String::new(), String::new()]);
                 continue;
             };
+            let [int_dev, ext_dev] = terminal_sides_dev(&ix, p, d, t, g);
+            let int_ids: Vec<Id> = int_dev.iter().map(|x| x.1).collect();
+            let ext_ids: Vec<Id> = ext_dev.iter().map(|x| x.1).collect();
             let mut signal = String::new();
-            for node_no in [1u32, 2] {
+            let mut int_f: Vec<String> = vec![];
+            let mut ext_f: Vec<String> = vec![];
+            for (side_idx, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
                 if let Some(&pi) = d.pin_index.get(&(g.id, node_no)) {
-                    signal = d.potentials[d.pot_of_pin[pi]].signal.clone();
+                    let s = &d.potentials[d.pot_of_pin[pi]].signal;
+                    if signal.is_empty() || signal.starts_with('#') {
+                        signal = s.clone();
+                    }
+                    for &k in d.conductors_of_pin.get(&pi).into_iter().flatten() {
+                        let c = &d.conductors[k];
+                        if c.number.is_empty() {
+                            continue;
+                        }
+                        let other_dev = match c.ends {
+                            [Some(a), Some(b)] if a == pi => Some(d.pins[b].device),
+                            [Some(a), Some(b)] if b == pi => Some(d.pins[a].device),
+                            _ => None,
+                        };
+                        let is_int = match other_dev {
+                            Some(od) if int_ids.contains(&od) && !ext_ids.contains(&od) => true,
+                            Some(od) if ext_ids.contains(&od) && !int_ids.contains(&od) => false,
+                            _ => side_idx == 0,
+                        };
+                        let dst = if is_int { &mut int_f } else { &mut ext_f };
+                        if !dst.contains(&c.number) {
+                            dst.push(c.number.clone());
+                        }
+                    }
                 }
             }
-            let sides = terminal_sides_in(&ix, p, d, t, g);
-            rows.push(vec![strip.clone(), tno, signal, sides[0].join(", "), sides[1].join(", "), gate_ref(p, g, None)]);
+            let int_s: Vec<String> = int_dev.into_iter().map(|x| x.0).collect();
+            let ext_s: Vec<String> = ext_dev.into_iter().map(|x| x.0).collect();
+            rows.push(vec![
+                strip.clone(),
+                tno,
+                signal,
+                int_s.join(", "),
+                ext_s.join(", "),
+                gate_ref(p, g, None),
+                int_f.join(" / "),
+                ext_f.join(" / "),
+            ]);
         }
     }
-    Table { title: "Terminal plan", header: vec!["Strip", "Terminal", "Signal", "Internal destination", "External destination", "Location"], rows }
+    Table {
+        title: "Terminal plan",
+        header: vec!["Strip", "Terminal", "Signal", "Internal destination", "External destination", "Location", "Internal ferrule", "External ferrule"],
+        rows,
+    }
 }
 
 pub fn sheets(p: &Project) -> Table {

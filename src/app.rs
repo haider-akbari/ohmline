@@ -2593,7 +2593,9 @@ impl Pen for EguiPen {
         if let Some(f) = fill {
             self.painter.rect_filled(r, 0.0, c32(f));
         }
-        self.painter.rect_stroke(r, 0.0, Stroke::new(self.w(w), c32(c)), StrokeKind::Middle);
+        if w > 0.0 {
+            self.painter.rect_stroke(r, 0.0, Stroke::new(self.w(w), c32(c)), StrokeKind::Middle);
+        }
     }
     fn circle(&mut self, c: [f32; 2], r: f32, w: f32, col: Rgb, fill: Option<Rgb>) {
         let rr = (r * self.z).max(1.0);
