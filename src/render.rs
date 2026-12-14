@@ -945,6 +945,7 @@ fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, r
 const RPT_DARK: Rgb = [30, 36, 44];
 const RPT_WHITE: Rgb = [255, 255, 255];
 const RPT_ACCENT: Rgb = [0, 127, 95];
+const RPT_BANNER_ACCENT: Rgb = [52, 211, 168];
 const RPT_SUB_BG: Rgb = [226, 230, 235];
 const RPT_ZEBRA: Rgb = [235, 237, 240];
 const RPT_LINE: Rgb = [188, 194, 202];
@@ -1089,19 +1090,19 @@ fn draw_bom(
     let ban_h = 13.0;
     let ban_y1 = y0 + ban_h;
     pen.rect([x0, y0], [x1, ban_y1], 0.3, RPT_DARK, Some(RPT_DARK));
-    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_ACCENT, Some(RPT_ACCENT));
+    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_BANNER_ACCENT, Some(RPT_BANNER_ACCENT));
 
-    pen.text_bold([x0 + 4.0, y0 + 3.6], 2.0, "BILL OF MATERIALS", Align::Left, false, RPT_ACCENT);
+    pen.text_bold([x0 + 4.0, y0 + 3.6], 2.0, "BILL OF MATERIALS", Align::Left, false, RPT_BANNER_ACCENT);
     let heading = if page_hla.is_empty() {
-        format!("PARTS LIST  ·  {}", p.tr(&p.name))
+        format!("PARTS LIST  —  {}", p.tr(&p.name))
     } else {
-        format!("PARTS LIST  ·  {}{}", p.settings.sep_hla, page_hla)
+        format!("PARTS LIST  —  {}{}", p.settings.sep_hla, page_hla)
     };
     pen.text_bold([x0 + 4.0, y0 + 8.6], 4.0, &fit(&heading, w * 0.56, 4.0), Align::Left, false, RPT_WHITE);
 
     // Right-side summary metrics inside banner
     let metrics = format!(
-        "BUILD QTY: {} SET(S)    ·    ITEMS: {}    ·    TOTAL PCS: {}    ·    PAGE {} / {}",
+        "BUILD QTY: {} SET(S)  |  ITEMS: {}  |  TOTAL PCS: {}  |  PAGE {} / {}",
         qty, tot_items, tot_pcs, page_idx + 1, total_pages
     );
     pen.text([x1 - 4.0, y0 + 6.4], 2.4, &fit(&metrics, w * 0.42, 2.4), Align::Right, false, RPT_WHITE, true);
@@ -1241,10 +1242,10 @@ fn draw_bom(
         false,
     );
     let ftr_right = format!(
-        "PAGE SUBTOTAL: {} PCS ({} ITEMS)   ·   PROJECT TOTAL: {} PCS ({} ITEMS)",
+        "PAGE SUBTOTAL: {} PCS ({} ITEMS)  |  PROJECT TOTAL: {} PCS ({} ITEMS)",
         page_pcs, page_items, tot_pcs, tot_items
     );
-    pen.text_bold([x1 - 3.0, fy], 2.2, &ftr_right, Align::Right, false, RPT_DARK);
+    pen.text_bold([x1 - 4.0, fy], 2.0, &fit(&ftr_right, w * 0.48, 2.0), Align::Right, false, RPT_DARK);
 
     // Outer table frame
     pen.rect([x0, top], [x1, ftr_bot], 0.35, RPT_DARK, None);
@@ -1273,9 +1274,9 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
     let ban_h = 13.0;
     let ban_y1 = y0 + ban_h;
     pen.rect([x0, y0], [x1, ban_y1], 0.3, RPT_DARK, Some(RPT_DARK));
-    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_ACCENT, Some(RPT_ACCENT));
+    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_BANNER_ACCENT, Some(RPT_BANNER_ACCENT));
 
-    pen.text_bold([x0 + 4.0, y0 + 3.4], 1.9, "TERMINAL PLAN  ·  INTERNAL / EXTERNAL WIRING & FERRULES", Align::Left, false, RPT_ACCENT);
+    pen.text_bold([x0 + 4.0, y0 + 3.4], 1.9, "TERMINAL PLAN  —  INTERNAL / EXTERNAL WIRING & FERRULES", Align::Left, false, RPT_BANNER_ACCENT);
     let mut strip_title = format!("STRIP  {}", tp.strip);
     if !tp.strip_desc.is_empty() {
         strip_title.push_str(&format!("   —   {}", tp.strip_desc));
@@ -1286,7 +1287,7 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
     let page_no = tp.page_of[0].max(1);
     let page_cnt = tp.page_of[1].max(1);
     let stats = format!(
-        "TERMINALS: {}   ·   BRIDGES: {}   ·   SPARE: {}   ·   PAGE {} / {}",
+        "TERMINALS: {}  |  BRIDGES: {}  |  SPARE: {}  |  PAGE {} / {}",
         total_t, n_bridged, n_spare, page_no, page_cnt
     );
     pen.text([x1 - 4.0, y0 + 6.5], 2.3, &fit(&stats, w * 0.36, 2.3), Align::Right, false, RPT_WHITE, true);
@@ -1431,16 +1432,18 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
                 // Col 5: Terminal Number (bold focal point)
                 pen.text_bold([(xs[5] + xs[6]) * 0.5, ym], (th * 1.15).min(2.4), &fit(&t.number, xs[6] - xs[5] - 1.4, 2.2), Align::Center, false, RPT_DARK);
 
-                // Col 6: Signal / Potential
+                // Col 6: Signal / Potential (only fall back to legacy `potential` when no ferrules are populated)
                 let sig = if !t.signal.is_empty() {
                     t.signal.as_str()
-                } else if !t.potential.starts_with('#') {
+                } else if t.int_ferrules.is_empty() && t.ext_ferrules.is_empty() && !t.potential.starts_with('#') {
                     t.potential.as_str()
                 } else {
                     ""
                 };
                 if !sig.is_empty() {
                     draw_cell_lines(pen, (xs[6] + xs[7]) * 0.5, ry0, ry1, xs[7] - xs[6] - 1.2, th_sm, sig, Align::Center, SIG_INK, true, false);
+                } else {
+                    pen.text([(xs[6] + xs[7]) * 0.5, ym], th_sm, "—", Align::Center, false, RPT_LINE, false);
                 }
 
                 // Col 7: External Ferrule No.
