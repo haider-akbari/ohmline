@@ -492,6 +492,7 @@ impl App {
         let paper_mode: crate::theme::PaperMode = crate::prefs::load("paper_mode").unwrap_or_else(|| ui_theme.default_paper());
         crate::theme::apply_visuals(ctx, ui_theme);
         crate::menus::set_show_planned(crate::prefs::load("show_planned").unwrap_or(false));
+        set_high_res_images(crate::prefs::load("high_res_images").unwrap_or(true));
         let lib_path = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
@@ -2627,36 +2628,93 @@ impl Pen for EguiPen {
     }
     fn image(&mut self, a: [f32; 2], b: [f32; 2], img: &EmbeddedImage) {
         let r = Rect::from_two_pos(self.p(a), self.p(b));
-        if img.width == 0 || img.height == 0 {
+        if !draw_cached_image(&self.painter, r, img) {
             self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, c32(render::FRAME_INK)), StrokeKind::Middle);
-            return;
-        }
-        let Some(rgba) = img.to_rgba() else {
-            self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, c32(render::FRAME_INK)), StrokeKind::Middle);
-            return;
-        };
-        let step_x = ((img.width as f32 / 96.0).ceil() as u32).max(1);
-        let step_y = ((img.height as f32 / 96.0).ceil() as u32).max(1);
-        let sx = r.width() / img.width as f32;
-        let sy = r.height() / img.height as f32;
-        let pw = (step_x as f32 * sx).max(1.0);
-        let ph = (step_y as f32 * sy).max(1.0);
-        let mut y = 0u32;
-        while y < img.height {
-            let mut x = 0u32;
-            while x < img.width {
-                let idx = ((y * img.width + x) * 4) as usize;
-                let alpha = rgba[idx + 3];
-                if alpha > 8 {
-                    let col = Color32::from_rgba_unmultiplied(rgba[idx], rgba[idx + 1], rgba[idx + 2], alpha);
-                    let cell = Rect::from_min_size(r.min + vec2(x as f32 * sx, y as f32 * sy), vec2(pw, ph));
-                    self.painter.rect_filled(cell, 0.0, col);
-                }
-                x += step_x;
-            }
-            y += step_y;
         }
     }
+}
+
+static HIGH_RES_IMAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn high_res_images() -> bool {
+    HIGH_RES_IMAGES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_high_res_images(on: bool) {
+    HIGH_RES_IMAGES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Box-average RGBA downsample so Low-Res mode stays smooth and lightweight on constrained devices.
+pub(crate) fn downsample_rgba(width: u32, height: u32, rgba: &[u8], max_dim: u32) -> (u32, u32, Vec<u8>) {
+    if width == 0 || height == 0 || max_dim == 0 || (width <= max_dim && height <= max_dim) {
+        return (width, height, rgba.to_vec());
+    }
+    let (nw, nh) = if width >= height {
+        (max_dim, ((height as u64 * max_dim as u64) / width as u64).max(1) as u32)
+    } else {
+        (((width as u64 * max_dim as u64) / height as u64).max(1) as u32, max_dim)
+    };
+    let mut out = vec![0u8; (nw as usize) * (nh as usize) * 4];
+    for dy in 0..nh {
+        let y0 = (dy as u64 * height as u64 / nh as u64) as u32;
+        let y1 = (((dy + 1) as u64 * height as u64 / nh as u64) as u32).max(y0 + 1).min(height);
+        for dx in 0..nw {
+            let x0 = (dx as u64 * width as u64 / nw as u64) as u32;
+            let x1 = (((dx + 1) as u64 * width as u64 / nw as u64) as u32).max(x0 + 1).min(width);
+            let (mut r_pre, mut g_pre, mut b_pre, mut a_sum, mut cnt) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for y in y0..y1 {
+                let row = (y as usize) * (width as usize) * 4;
+                for x in x0..x1 {
+                    let i = row + (x as usize) * 4;
+                    let a = rgba[i + 3] as u64;
+                    r_pre += rgba[i] as u64 * a;
+                    g_pre += rgba[i + 1] as u64 * a;
+                    b_pre += rgba[i + 2] as u64 * a;
+                    a_sum += a;
+                    cnt += 1;
+                }
+            }
+            let di = ((dy as usize) * (nw as usize) + (dx as usize)) * 4;
+            if a_sum > 0 && cnt > 0 {
+                out[di] = (r_pre / a_sum).min(255) as u8;
+                out[di + 1] = (g_pre / a_sum).min(255) as u8;
+                out[di + 2] = (b_pre / a_sum).min(255) as u8;
+                out[di + 3] = (a_sum / cnt).min(255) as u8;
+            }
+        }
+    }
+    (nw, nh, out)
+}
+
+/// Paint an `EmbeddedImage` as a single linear-filtered GPU quad, caching the uploaded texture
+/// in egui's context memory so hex decoding and upload happen only once per image/quality mode.
+pub(crate) fn draw_cached_image(painter: &egui::Painter, rect: Rect, img: &EmbeddedImage) -> bool {
+    if img.width == 0 || img.height == 0 {
+        return false;
+    }
+    let high_res = high_res_images();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&(img.width, img.height, high_res, img.rgba_hex.len()), &mut h);
+    std::hash::Hash::hash(&img.rgba_hex, &mut h);
+    let key = std::hash::Hasher::finish(&h);
+    let id = egui::Id::NULL.with(("ohm_img_tex", key));
+    let ctx = painter.ctx();
+    let tex = if let Some(existing) = ctx.data_mut(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        existing
+    } else {
+        let Some(rgba) = img.to_rgba() else { return false };
+        let (w, h, pixels) = if high_res {
+            (img.width, img.height, rgba)
+        } else {
+            downsample_rgba(img.width, img.height, &rgba, 256)
+        };
+        let color_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
+        let uploaded = ctx.load_texture(format!("ohm_img_{key:x}"), color_img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, uploaded.clone()));
+        uploaded
+    };
+    painter.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    true
 }
 
 impl EguiPen {
@@ -4547,6 +4605,40 @@ mod tests {
         assert_eq!(map_paper_rgb(blk, PaperMode::White), eframe::egui::Color32::BLACK);
         let dark_ink = map_paper_rgb(blk, PaperMode::Dark);
         assert!(dark_ink.r() > 200 && dark_ink.g() > 200 && dark_ink.b() > 200);
+    }
+
+    #[test]
+    fn crisp_image_downsample_and_toggle() {
+        // Within max_dim: returned unchanged
+        let small = vec![10u8, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255];
+        let (w, h, out) = super::downsample_rgba(2, 2, &small, 256);
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(out, small);
+
+        // Larger than max_dim: preserves aspect ratio and averages each block
+        // 4x2 image where left half is red (200,0,0,255) and right half is blue (0,0,200,255)
+        let mut wide = Vec::with_capacity(4 * 2 * 4);
+        for _y in 0..2 {
+            for x in 0..4 {
+                if x < 2 {
+                    wide.extend_from_slice(&[200, 0, 0, 255]);
+                } else {
+                    wide.extend_from_slice(&[0, 0, 200, 255]);
+                }
+            }
+        }
+        let (nw, nh, ds) = super::downsample_rgba(4, 2, &wide, 2);
+        assert_eq!((nw, nh), (2, 1));
+        assert_eq!(&ds[0..4], &[200, 0, 0, 255]);
+        assert_eq!(&ds[4..8], &[0, 0, 200, 255]);
+
+        // Toggle state round-trips cleanly
+        let prev = super::high_res_images();
+        super::set_high_res_images(false);
+        assert!(!super::high_res_images());
+        super::set_high_res_images(true);
+        assert!(super::high_res_images());
+        super::set_high_res_images(prev);
     }
 }
 

@@ -247,6 +247,13 @@ impl App {
                 check(ui, "Crosshairs", "", &mut self.crosshair);
                 check(ui, "Connection Types", "", &mut self.connection_types);
                 check(ui, "Open Connection Ends", "", &mut self.mark_open_ends);
+                let mut hr = crate::app::high_res_images();
+                let hr0 = hr;
+                check(ui, "High-Resolution Images", "", &mut hr);
+                if hr != hr0 {
+                    crate::app::set_high_res_images(hr);
+                    crate::prefs::store("high_res_images", &hr);
+                }
                 ui.add_enabled_ui(false, |ui| {
                     ui.menu_button("Logic Lines", |_ui| {});
                 });

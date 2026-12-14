@@ -1376,32 +1376,12 @@ impl App {
         if pic.width == 0 || pic.height == 0 {
             return false;
         }
-        let Some(rgba) = pic.to_rgba() else { return false };
         let scale = (rect.width() / pic.width as f32).min(rect.height() / pic.height as f32);
         let draw_w = pic.width as f32 * scale;
         let draw_h = pic.height as f32 * scale;
         let origin = rect.center() - vec2(draw_w / 2.0, draw_h / 2.0);
-        // Subsample large images so immediate-mode preview painting stays crisp and fast
-        let step_x = ((pic.width as f32 / 96.0).ceil() as u32).max(1);
-        let step_y = ((pic.height as f32 / 96.0).ceil() as u32).max(1);
-        let pw = step_x as f32 * scale;
-        let ph = step_y as f32 * scale;
-        let mut y = 0u32;
-        while y < pic.height {
-            let mut x = 0u32;
-            while x < pic.width {
-                let idx = ((y * pic.width + x) * 4) as usize;
-                let a = rgba[idx + 3];
-                if a > 8 {
-                    let col = Color32::from_rgba_unmultiplied(rgba[idx], rgba[idx + 1], rgba[idx + 2], a);
-                    let r = Rect::from_min_size(origin + vec2(x as f32 * scale, y as f32 * scale), vec2(pw.max(1.0), ph.max(1.0)));
-                    p.rect_filled(r, 0.0, col);
-                }
-                x += step_x;
-            }
-            y += step_y;
-        }
-        true
+        let draw_rect = Rect::from_min_size(origin, vec2(draw_w, draw_h));
+        crate::app::draw_cached_image(p, draw_rect, pic)
     }
 
     fn draw_preview(&self, p: &egui::Painter, rect: Rect) {
@@ -1502,6 +1482,15 @@ impl App {
                     .fill(if self.mark_open_ends { pal.accent_soft } else { pal.elev });
                 if ui.add(oe_btn).on_hover_text("View ▸ Open Connection Ends").clicked() {
                     self.mark_open_ends = !self.mark_open_ends;
+                }
+                let hr = crate::app::high_res_images();
+                let img_lbl = if hr { "Img: HD" } else { "Img: Low" };
+                let img_btn = egui::Button::new(egui::RichText::new(img_lbl).small().color(if hr { pal.accent_hi } else { pal.muted }))
+                    .fill(if hr { pal.accent_soft } else { pal.elev });
+                if ui.add(img_btn).on_hover_text("Toggle embedded image resolution: HD (full-res cached GPU texture) vs. Low (≤256 px for low-memory/slow devices)").clicked() {
+                    let next = !hr;
+                    crate::app::set_high_res_images(next);
+                    crate::prefs::store("high_res_images", &next);
                 }
                 let g_lbl = if self.show_grid { format!("Grid {} mm", self.project.settings.grid_mm) } else { "Grid Off".into() };
                 if ui.add(egui::Button::new(egui::RichText::new(g_lbl).small()).fill(pal.elev)).on_hover_text("Toggle drawing grid").clicked() {
