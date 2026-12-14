@@ -22,6 +22,13 @@ impl App {
             let names: Vec<String> = self.clipboard.iter().filter_map(|c| self.project.devices.get(&c.dev_key).map(|d| self.project.designation(d))).collect();
             ctx.copy_text(format!("Ohmline symbols: {}", names.join(", ")));
         }
+        if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::K)) {
+            self.show_cmd_palette = !self.show_cmd_palette;
+            if self.show_cmd_palette {
+                self.cmd_palette_query.clear();
+            }
+            return;
+        }
         // U7: only a focused text field takes the keys. A button, check box or combo box that
         // was clicked last keeps egui's keyboard focus, and used to swallow C, R, Del… until
         // Esc cleared it.
