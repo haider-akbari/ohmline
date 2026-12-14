@@ -35,7 +35,7 @@ fn initial_e3_sheet(project: &Project) -> Id {
         .unwrap_or(0)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Sel {
     Gate(Id),
     Wire(Id),
@@ -47,6 +47,8 @@ pub(crate) enum Sel {
     Shape(Id),
     /// A symbol text moved on its own (G2): its symbol and text slot.
     Label(Id, u32),
+    /// An editable cover-sheet or title-block attribute text (F2 or double-click to edit).
+    FrameAttr(usize),
 }
 
 #[derive(Clone, PartialEq)]
@@ -102,7 +104,7 @@ pub(crate) struct ClipWire {
     pub section: String,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Props {
     Device(Id),
     Wire(Id),
@@ -112,6 +114,7 @@ pub(crate) enum Props {
     Project,
     Field(Id),
     Image(Id),
+    FrameAttr(Id, usize),
 }
 
 /// Fields for editing several sheets at once; each applies only when its box is ticked.
@@ -1590,7 +1593,8 @@ impl App {
             // a shape's look is on the shape bar
             Some(Sel::Shape(_)) => None,
             Some(Sel::Label(g, _)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
-            None => None,
+            Some(Sel::FrameAttr(idx)) if self.cur_sheet != 0 => Some(Props::FrameAttr(self.cur_sheet, idx)),
+            Some(Sel::FrameAttr(_)) | None => None,
         };
         if self.props.is_some() {
             self.checkpoint();
@@ -1671,6 +1675,14 @@ impl App {
         for im in self.project.images.values().filter(|im| im.sheet == self.cur_sheet) {
             if mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h {
                 return Some(Sel::Image(im.id));
+            }
+        }
+        if let Some(sheet) = self.project.sheet(self.cur_sheet) {
+            let pad = (2.0 / self.zoom).max(0.4);
+            for (idx, h) in render::frame_attr_hits(&self.project, sheet).iter().enumerate() {
+                if mm[0] >= h.lo[0] - pad && mm[0] <= h.hi[0] + pad && mm[1] >= h.lo[1] - pad && mm[1] <= h.hi[1] + pad {
+                    return Some(Sel::FrameAttr(idx));
+                }
             }
         }
         None
@@ -1917,6 +1929,11 @@ impl App {
             }
             Sel::Shape(sid) => {
                 self.project.shapes.remove(&sid);
+            }
+            Sel::FrameAttr(_) => {
+                self.undo.pop();
+                self.log("I - Cover/title-block attributes cannot be deleted; press F2 to edit or clear the value");
+                return;
             }
         }
         self.project.touch();
@@ -2388,6 +2405,13 @@ impl App {
                     if let Some(t) = render::gate_texts(&self.project, &self.derived, gi).into_iter().find(|t| t.slot == slot) {
                         let (lo, hi) = t.bbox();
                         pen.rect([lo[0] - 0.4, lo[1] - 0.2], [hi[0] + 0.4, hi[1] + 0.2], 0.2, SEL, None);
+                    }
+                }
+            }
+            Some(Sel::FrameAttr(idx)) => {
+                if let Some(sheet) = self.project.sheet(self.cur_sheet) {
+                    if let Some(h) = render::frame_attr_hits(&self.project, sheet).get(idx) {
+                        pen.rect(h.lo, h.hi, 0.25, SEL, None);
                     }
                 }
             }
@@ -4639,6 +4663,40 @@ mod tests {
         super::set_high_res_images(true);
         assert!(super::high_res_images());
         super::set_high_res_images(prev);
+    }
+
+    #[test]
+    fn cover_sheet_attributes_select_and_open_f2_editor() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::starters_project(&app.lib);
+        let cover_id = app.project.sheets.iter().find(|s| s.doc_type == crate::model::DocType::Cover).expect("cover sheet").id;
+        app.cur_sheet = cover_id;
+        app.open_sheets = vec![cover_id];
+
+        let hits = crate::render::frame_attr_hits(&app.project, app.project.sheet(cover_id).unwrap());
+        assert!(!hits.is_empty(), "cover sheet should expose editable attribute hits");
+
+        // Find the Description attribute hit on the DACI cover sheet
+        let (idx, desc_hit) = hits
+            .iter()
+            .enumerate()
+            .find(|(_, h)| h.key == crate::render::FrameAttrKey::ProjectAttr("Description".into()))
+            .expect("Description attribute should be hit-testable on cover sheet");
+        let mid = [(desc_hit.lo[0] + desc_hit.hi[0]) * 0.5, (desc_hit.lo[1] + desc_hit.hi[1]) * 0.5];
+        assert_eq!(app.hit(mid), Some(super::Sel::FrameAttr(idx)));
+
+        // Selecting it and pressing F2 (open_props_for_sel) opens Props::FrameAttr
+        app.sel = Some(super::Sel::FrameAttr(idx));
+        app.open_props_for_sel();
+        assert_eq!(app.props, Some(super::Props::FrameAttr(cover_id, idx)));
+
+        // Editing the attribute updates the project attribute and cover expansion
+        desc_hit.key.set(&mut app.project, cover_id, "NEW MOTOR CONTROL SUITE".into());
+        assert_eq!(
+            crate::render::expand_frame_text(&app.project, app.project.sheet(cover_id).unwrap(), "{attr:Description}"),
+            "NEW MOTOR CONTROL SUITE"
+        );
     }
 }
 

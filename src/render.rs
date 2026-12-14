@@ -183,6 +183,237 @@ pub fn draw_frame_with_mode(p: &Project, sheet: &Sheet, f: &FrameDef, expand_pla
     draw_frame_extras(p, sheet, f, expand_placeholders, pen);
 }
 
+/// An editable project or sheet attribute displayed by a cover-sheet or title-block placeholder.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FrameAttrKey {
+    ProjectName,
+    OrderNo,
+    ProjectAttr(String),
+    SheetTitle,
+    SheetDate,
+    SheetDrawnBy,
+    SheetIssue,
+    SheetHla,
+    SheetLoc,
+    SheetCharacteristic,
+    SheetAttr(String),
+}
+
+impl FrameAttrKey {
+    pub fn label(&self) -> String {
+        match self {
+            FrameAttrKey::ProjectName => "Project".into(),
+            FrameAttrKey::OrderNo => "Order / Document No.".into(),
+            FrameAttrKey::ProjectAttr(k) => k.clone(),
+            FrameAttrKey::SheetTitle => "Sheet title".into(),
+            FrameAttrKey::SheetDate => "Date".into(),
+            FrameAttrKey::SheetDrawnBy => "Drawn by".into(),
+            FrameAttrKey::SheetIssue => "Issue / Revision".into(),
+            FrameAttrKey::SheetHla => "Higher-level assignment (=)".into(),
+            FrameAttrKey::SheetLoc => "Location (+)".into(),
+            FrameAttrKey::SheetCharacteristic => "Characteristic".into(),
+            FrameAttrKey::SheetAttr(k) => k.clone(),
+        }
+    }
+
+    pub fn is_project_scope(&self) -> bool {
+        matches!(self, FrameAttrKey::ProjectName | FrameAttrKey::OrderNo | FrameAttrKey::ProjectAttr(_))
+    }
+
+    pub fn is_multiline(&self) -> bool {
+        match self {
+            FrameAttrKey::ProjectAttr(k) | FrameAttrKey::SheetAttr(k) => {
+                let low = k.to_ascii_lowercase();
+                low.contains("note") || low.contains("address") || low.contains("disclaimer") || low.contains("description")
+            }
+            _ => false,
+        }
+    }
+
+    pub fn get(&self, p: &Project, sheet_id: Id) -> String {
+        match self {
+            FrameAttrKey::ProjectName => p.name.clone(),
+            FrameAttrKey::OrderNo => p.order_no.clone(),
+            FrameAttrKey::ProjectAttr(k) => p.attributes.get(k).cloned().unwrap_or_default(),
+            FrameAttrKey::SheetTitle => p.sheet(sheet_id).map(|s| s.title.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetDate => p.sheet(sheet_id).map(|s| s.date.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetDrawnBy => p.sheet(sheet_id).map(|s| s.drawn_by.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetIssue => p.sheet(sheet_id).map(|s| s.issue.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetHla => p.sheet(sheet_id).map(|s| s.hla.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetLoc => p.sheet(sheet_id).map(|s| s.loc.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetCharacteristic => p.sheet(sheet_id).map(|s| s.characteristic.clone()).unwrap_or_default(),
+            FrameAttrKey::SheetAttr(k) => p
+                .sheet_attrs
+                .get(&sheet_id)
+                .and_then(|a| a.iter().find(|x| x.name == *k))
+                .map(|x| x.value.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn set(&self, p: &mut Project, sheet_id: Id, val: String) {
+        match self {
+            FrameAttrKey::ProjectName => p.name = val,
+            FrameAttrKey::OrderNo => p.order_no = val,
+            FrameAttrKey::ProjectAttr(k) => {
+                if val.is_empty() {
+                    p.attributes.remove(k);
+                } else {
+                    p.attributes.insert(k.clone(), val);
+                }
+            }
+            FrameAttrKey::SheetTitle => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.title = val;
+                }
+            }
+            FrameAttrKey::SheetDate => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.date = val;
+                }
+            }
+            FrameAttrKey::SheetDrawnBy => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.drawn_by = val;
+                }
+            }
+            FrameAttrKey::SheetIssue => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.issue = val;
+                }
+            }
+            FrameAttrKey::SheetHla => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.hla = val;
+                }
+            }
+            FrameAttrKey::SheetLoc => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.loc = val;
+                }
+            }
+            FrameAttrKey::SheetCharacteristic => {
+                if let Some(s) = p.sheets.iter_mut().find(|s| s.id == sheet_id) {
+                    s.characteristic = val;
+                }
+            }
+            FrameAttrKey::SheetAttr(k) => {
+                let attrs = p.sheet_attrs.entry(sheet_id).or_default();
+                if let Some(a) = attrs.iter_mut().find(|x| x.name == *k) {
+                    a.value = val;
+                } else if !val.is_empty() {
+                    attrs.push(SheetAttr { name: k.clone(), value: val, ..Default::default() });
+                }
+                attrs.retain(|a| a.show || !a.value.is_empty());
+            }
+        }
+    }
+}
+
+/// Clickable bounding box (in sheet mm) for an editable cover/frame attribute text.
+#[derive(Clone, Debug)]
+pub struct FrameAttrHit {
+    pub key: FrameAttrKey,
+    pub lo: [f32; 2],
+    pub hi: [f32; 2],
+}
+
+/// Extract the first editable attribute key from a frame placeholder template string.
+pub fn frame_attr_key(template: &str) -> Option<FrameAttrKey> {
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        let Some(j) = rest[i..].find('}') else { break };
+        let k = &rest[i + 1..i + j];
+        let found = match k {
+            "project" => Some(FrameAttrKey::ProjectName),
+            "order" => Some(FrameAttrKey::OrderNo),
+            "notes" => Some(FrameAttrKey::ProjectAttr("General notes".into())),
+            "title" | "title1" | "title2" | "subtitle" => Some(FrameAttrKey::SheetTitle),
+            "date" => Some(FrameAttrKey::SheetDate),
+            "drawn_by" => Some(FrameAttrKey::SheetDrawnBy),
+            "issue" => Some(FrameAttrKey::SheetIssue),
+            "hla" => Some(FrameAttrKey::SheetHla),
+            "loc" => Some(FrameAttrKey::SheetLoc),
+            "characteristic" => Some(FrameAttrKey::SheetCharacteristic),
+            s if s.starts_with("attr:") && s.len() > 5 => Some(FrameAttrKey::ProjectAttr(s[5..].into())),
+            s if s.starts_with("sattr:") && s.len() > 6 => Some(FrameAttrKey::SheetAttr(s[6..].into())),
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+        rest = &rest[i + j + 1..];
+    }
+    None
+}
+
+/// All editable attribute text boxes on `sheet` (from cover cells, title-block cells, and frame texts).
+pub fn frame_attr_hits(p: &Project, sheet: &Sheet) -> Vec<FrameAttrHit> {
+    let f = p.sheet_frame(sheet.id);
+    let is_cover = sheet.doc_type == DocType::Cover;
+    let mut out = vec![];
+
+    // 1. Cover cells or title-block cells
+    let (cells, origin, scale) = if is_cover {
+        (&f.cover_cells[..], [0.0f32, 0.0f32], 1.0f32)
+    } else if f.title_h > 0.0 {
+        let (o, k) = f.title_origin();
+        (&f.cells[..], o, k)
+    } else {
+        (&[][..], [0.0, 0.0], 1.0)
+    };
+    for c in cells {
+        if let Some(key) = frame_attr_key(&c.value) {
+            let a = [origin[0] + c.x * scale, origin[1] + c.y * scale];
+            let b = [a[0] + c.w * scale, a[1] + c.h * scale];
+            out.push(FrameAttrHit { key, lo: a, hi: b });
+        }
+    }
+
+    // 2. Frame texts (e.g. DACI cover & title block attribute fields)
+    let mut push_text = |t: &FrameText, ox: f32, oy: f32, sx: f32, sy: f32| {
+        if !t.scope.matches(sheet.doc_type) {
+            return;
+        }
+        let Some(key) = frame_attr_key(&t.text) else { return };
+        let su = (sx + sy) * 0.5;
+        let pos = [ox + t.x * sx, oy + t.y * sy];
+        let size = (t.size * su).clamp(0.8, 50.0);
+        let expanded = expand_frame_text(p, sheet, &t.text);
+        let lines: Vec<&str> = expanded.lines().filter(|l| !l.trim().is_empty()).collect();
+        let n_lines = lines.len().max(1) as f32;
+        let max_chars = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+        let text_w = (max_chars * size * 0.65 * t.width).max(24.0);
+        let text_h = (n_lines * size * 1.35).max(4.5);
+        let (lo, hi) = if t.vertical {
+            ([pos[0] - size * 0.6, pos[1] - text_w], [pos[0] + text_h, pos[1] + 1.0])
+        } else {
+            let (x0, x1) = match t.align {
+                Align::Left => (pos[0] - 0.8, pos[0] + text_w + 0.8),
+                Align::Center => (pos[0] - text_w * 0.5 - 0.8, pos[0] + text_w * 0.5 + 0.8),
+                Align::Right => (pos[0] - text_w - 0.8, pos[0] + 0.8),
+            };
+            ([x0, pos[1] - size * 0.75], [x1, pos[1] + (n_lines - 1.0) * size * 1.35 + size * 0.75])
+        };
+        out.push(FrameAttrHit { key, lo, hi });
+    };
+    for dg in &f.dxf_groups {
+        if !dg.scope.matches(sheet.doc_type) {
+            continue;
+        }
+        let nat = dg.natural_size();
+        let sx = if nat[0] > 1e-4 { dg.w / nat[0] } else { 1.0 };
+        let sy = if nat[1] > 1e-4 { dg.h / nat[1] } else { 1.0 };
+        for t in &dg.texts {
+            push_text(t, dg.x, dg.y, sx, sy);
+        }
+    }
+    for t in &f.texts {
+        push_text(t, 0.0, 0.0, 1.0, 1.0);
+    }
+    out
+}
+
 /// Fill a title-block placeholder text from the project and sheet.
 pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
     expand_depth(p, sheet, s, 0)

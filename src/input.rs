@@ -468,6 +468,7 @@ impl App {
             Sel::Image(id) => self.extra_images.contains(&id),
             Sel::Shape(id) => self.extra_shapes.contains(&id),
             Sel::Label(gid, _) => self.sel == Some(Sel::Gate(gid)) || self.extra_sel.contains(&gid),
+            Sel::FrameAttr(_) => false,
         }
     }
 
@@ -1163,7 +1164,12 @@ impl App {
                         // Device Properties; free texts, fields and images open their editors.
                         if matches!(
                             self.sel,
-                            Some(Sel::Gate(_)) | Some(Sel::Label(..)) | Some(Sel::Text(_)) | Some(Sel::Field(_)) | Some(Sel::Image(_))
+                            Some(Sel::Gate(_))
+                                | Some(Sel::Label(..))
+                                | Some(Sel::Text(_))
+                                | Some(Sel::Field(_))
+                                | Some(Sel::Image(_))
+                                | Some(Sel::FrameAttr(_))
                         ) {
                             self.open_props_for_sel();
                         }

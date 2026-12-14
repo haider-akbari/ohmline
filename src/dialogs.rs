@@ -45,6 +45,7 @@ impl App {
                 Props::Project => "Project Settings",
                 Props::Field(_) => "Field Properties",
                 Props::Image(_) => "Image Properties",
+                Props::FrameAttr(_, _) => "Edit Attribute",
             };
             let mut clicked = None;
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).scroll(true).default_width(420.0).show_with_footer(
@@ -420,6 +421,34 @@ impl App {
                             changed = true;
                         }
                     });
+                }
+            }
+            Props::FrameAttr(sheet_id, idx) => {
+                let hit = self.project.sheet(sheet_id).and_then(|s| crate::render::frame_attr_hits(&self.project, s).into_iter().nth(idx));
+                if let Some(h) = hit {
+                    let lbl = h.key.label();
+                    ui.strong(&lbl);
+                    ui.label(
+                        egui::RichText::new(if h.key.is_project_scope() {
+                            "Project attribute (applies across the project & cover sheet)"
+                        } else {
+                            "Sheet attribute (applies to this sheet)"
+                        })
+                        .small(),
+                    );
+                    ui.add_space(4.0);
+                    let mut val = h.key.get(&self.project, sheet_id);
+                    let resp = if h.key.is_multiline() || val.contains('\n') {
+                        ui.add(egui::TextEdit::multiline(&mut val).desired_width(f32::INFINITY).desired_rows(4))
+                    } else {
+                        ui.add(egui::TextEdit::singleline(&mut val).desired_width(f32::INFINITY))
+                    };
+                    if resp.changed() {
+                        h.key.set(&mut self.project, sheet_id, val);
+                        changed = true;
+                    }
+                } else {
+                    ui.label("Attribute not found on this sheet.");
                 }
             }
             Props::Sheet(id) => {
