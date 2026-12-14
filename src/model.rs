@@ -1242,6 +1242,34 @@ impl ProjectTemplate {
     }
 }
 
+/// PowerPoint-style alignment and distribution modes for selected schematic devices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AlignMode {
+    Left,
+    CenterH,
+    Right,
+    Top,
+    MiddleV,
+    Bottom,
+    DistributeH,
+    DistributeV,
+}
+
+impl AlignMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            AlignMode::Left => "Align Left",
+            AlignMode::CenterH => "Align Center",
+            AlignMode::Right => "Align Right",
+            AlignMode::Top => "Align Top",
+            AlignMode::MiddleV => "Align Middle",
+            AlignMode::Bottom => "Align Bottom",
+            AlignMode::DistributeH => "Distribute Horizontally",
+            AlignMode::DistributeV => "Distribute Vertically",
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -4833,6 +4861,121 @@ impl Project {
         }
         self.touch();
         true
+    }
+
+    /// PowerPoint-style alignment / distribution of selected placed symbols on `sheet`.
+    /// Snaps each delta to `grid`, keeps connected wires orthogonal via `move_selection`,
+    /// and returns the number of gates moved.
+    pub fn align_gates(&mut self, sheet: Id, gates: &[Id], mode: AlignMode, grid: f32) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        struct Item {
+            id: Id,
+            lo: [f32; 2],
+            hi: [f32; 2],
+            cx: f32,
+            cy: f32,
+        }
+        let mut items: Vec<Item> = vec![];
+        for &gid in gates {
+            if !seen.insert(gid) {
+                continue;
+            }
+            let Some(g) = self.gates.get(&gid) else { continue };
+            if g.sheet != Some(sheet) {
+                continue;
+            }
+            let (lo, hi) = self.gate_box(g).unwrap_or(([g.x, g.y], [g.x, g.y]));
+            items.push(Item {
+                id: gid,
+                lo,
+                hi,
+                cx: (lo[0] + hi[0]) * 0.5,
+                cy: (lo[1] + hi[1]) * 0.5,
+            });
+        }
+        let min_count = match mode {
+            AlignMode::DistributeH | AlignMode::DistributeV => 3,
+            _ => 2,
+        };
+        if items.len() < min_count {
+            return 0;
+        }
+        let snap = |v: f32| if grid > 1e-4 { (v / grid).round() * grid } else { v };
+        let mut deltas: Vec<(Id, [f32; 2])> = vec![];
+        match mode {
+            AlignMode::Left => {
+                let target = items.iter().map(|i| i.lo[0]).fold(f32::INFINITY, f32::min);
+                for it in &items {
+                    deltas.push((it.id, [snap(target - it.lo[0]), 0.0]));
+                }
+            }
+            AlignMode::CenterH => {
+                let mn = items.iter().map(|i| i.lo[0]).fold(f32::INFINITY, f32::min);
+                let mx = items.iter().map(|i| i.hi[0]).fold(f32::NEG_INFINITY, f32::max);
+                let target = (mn + mx) * 0.5;
+                for it in &items {
+                    deltas.push((it.id, [snap(target - it.cx), 0.0]));
+                }
+            }
+            AlignMode::Right => {
+                let target = items.iter().map(|i| i.hi[0]).fold(f32::NEG_INFINITY, f32::max);
+                for it in &items {
+                    deltas.push((it.id, [snap(target - it.hi[0]), 0.0]));
+                }
+            }
+            AlignMode::Top => {
+                let target = items.iter().map(|i| i.lo[1]).fold(f32::INFINITY, f32::min);
+                for it in &items {
+                    deltas.push((it.id, [0.0, snap(target - it.lo[1])]));
+                }
+            }
+            AlignMode::MiddleV => {
+                let mn = items.iter().map(|i| i.lo[1]).fold(f32::INFINITY, f32::min);
+                let mx = items.iter().map(|i| i.hi[1]).fold(f32::NEG_INFINITY, f32::max);
+                let target = (mn + mx) * 0.5;
+                for it in &items {
+                    deltas.push((it.id, [0.0, snap(target - it.cy)]));
+                }
+            }
+            AlignMode::Bottom => {
+                let target = items.iter().map(|i| i.hi[1]).fold(f32::NEG_INFINITY, f32::max);
+                for it in &items {
+                    deltas.push((it.id, [0.0, snap(target - it.hi[1])]));
+                }
+            }
+            AlignMode::DistributeH => {
+                items.sort_by(|a, b| a.cx.total_cmp(&b.cx).then(a.id.cmp(&b.id)));
+                let first = items.first().unwrap().cx;
+                let last = items.last().unwrap().cx;
+                let span = last - first;
+                let n = items.len();
+                for (idx, it) in items.iter().enumerate().skip(1).take(n - 2) {
+                    let target = first + span * (idx as f32) / ((n - 1) as f32);
+                    deltas.push((it.id, [snap(target - it.cx), 0.0]));
+                }
+            }
+            AlignMode::DistributeV => {
+                items.sort_by(|a, b| a.cy.total_cmp(&b.cy).then(a.id.cmp(&b.id)));
+                let first = items.first().unwrap().cy;
+                let last = items.last().unwrap().cy;
+                let span = last - first;
+                let n = items.len();
+                for (idx, it) in items.iter().enumerate().skip(1).take(n - 2) {
+                    let target = first + span * (idx as f32) / ((n - 1) as f32);
+                    deltas.push((it.id, [0.0, snap(target - it.cy)]));
+                }
+            }
+        }
+        let mut moved = 0usize;
+        for (gid, delta) in deltas {
+            if delta[0].abs() < 1e-5 && delta[1].abs() < 1e-5 {
+                continue;
+            }
+            if self.move_selection(sheet, &[gid], &[], &[], &[], delta, grid) {
+                moved += 1;
+            }
+        }
+        moved
     }
 
     // ── terminal strip editing (G33) ──
