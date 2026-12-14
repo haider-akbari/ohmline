@@ -471,6 +471,19 @@ impl App {
                             pill(ui, "SHAPE");
                             self.shape_bar(ui);
                         }
+                        Some(Sel::FrameAttr(idx)) => {
+                            let lbl = self
+                                .project
+                                .sheet(self.cur_sheet)
+                                .and_then(|s| render::frame_attr_hits(&self.project, s).into_iter().nth(idx))
+                                .map(|h| h.key.label())
+                                .unwrap_or_else(|| "Attribute".into());
+                            pill(ui, &format!("ATTR: {lbl}"));
+                            if ui.button("Edit Attribute (F2)").clicked() {
+                                self.open_props_for_sel();
+                            }
+                            ui.label(egui::RichText::new("Press F2 or double-click text to edit").small().color(pal.muted));
+                        }
                         Some(_) => {
                             pill(ui, "SELECTION");
                             if ui.button("Properties (F2)").clicked() {
