@@ -316,6 +316,7 @@ pub enum RibbonIco {
     SignalNum,
     DbEditor,
     PlotFrame,
+    RefreshReports,
 }
 
 /// Draw a 24x24 duotone vector icon inside `r` using the active 2-tone theme palette.
@@ -430,6 +431,27 @@ pub fn draw_ribbon(p: &egui::Painter, r: Rect, ico: RibbonIco, pal: &crate::them
             let tb = Rect::from_two_pos(u(12.0, 13.0), u(21.0, 19.5));
             p.rect_filled(tb, 0.0, accent_soft);
             p.rect_stroke(tb, 0.0, Stroke::new(1.6, accent), StrokeKind::Inside);
+        }
+        RibbonIco::RefreshReports => {
+            let doc = Rect::from_two_pos(u(3.0, 3.0), u(15.5, 18.5));
+            p.rect_filled(doc, 2.0, well);
+            p.rect_stroke(doc, 2.0, Stroke::new(1.7, ink), StrokeKind::Inside);
+            for y in [7.0, 10.5, 14.0] {
+                line((5.5, y), (13.0, y), 1.5, ink);
+            }
+            // Circular refresh badge at bottom-right
+            let cx = 16.0f32;
+            let cy = 15.5f32;
+            let rad = 5.0f32;
+            p.circle_filled(u(cx, cy), r.width() * 0.25, well);
+            let mut arc = Vec::with_capacity(11);
+            for i in 0..=10 {
+                let a = (-40.0 + i as f32 * 26.0).to_radians();
+                arc.push(u(cx + rad * a.cos(), cy + rad * a.sin()));
+            }
+            p.add(Shape::line(arc, Stroke::new(2.1, accent)));
+            // Arrowhead at the start of the arc (top-right of the circle)
+            poly(&[(19.8, 10.2), (21.6, 13.8), (17.6, 13.4)], accent, Stroke::NONE);
         }
     }
 }

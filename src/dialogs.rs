@@ -1515,6 +1515,7 @@ impl App {
             WireNum,
             SignalNum,
             Verify,
+            RefreshReports,
             FocusDrawing,
             ExportPdf,
             Theme(crate::theme::UiTheme),
@@ -1533,6 +1534,7 @@ impl App {
             ("Numbering · Wire Numbering Options".into(), "Wire No.".into(), Act::WireNum),
             ("Numbering · Signal Numbering Options".into(), "Signal No.".into(), Act::SignalNum),
             ("Tools · Verify Project".into(), "Verify".into(), Act::Verify),
+            ("Tools · Refresh All Reports".into(), "Reports".into(), Act::RefreshReports),
             ("View · Focus on the Drawing".into(), "Ctrl+Shift+F".into(), Act::FocusDrawing),
             ("File · Export PDF…".into(), "PDF".into(), Act::ExportPdf),
         ];
@@ -1639,6 +1641,7 @@ impl App {
                 Act::WireNum => self.ribbon_panel = RibbonPanel::WireNum,
                 Act::SignalNum => self.ribbon_panel = RibbonPanel::SignalNum,
                 Act::Verify => self.run_check(),
+                Act::RefreshReports => self.regenerate_reports(true),
                 Act::FocusDrawing => self.toggle_focus_drawing(),
                 Act::ExportPdf => self.export_pdf(),
                 Act::Theme(t) => self.set_theme(ctx, t),
