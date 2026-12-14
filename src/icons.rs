@@ -494,6 +494,11 @@ pub fn ribbon_tile(
         pal.text
     };
     p.text(pos2(r.center().x, r.max.y - 8.5), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), lbl_col);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     let resp = resp.on_hover_text(tip);
     enabled && resp.clicked()
 }
