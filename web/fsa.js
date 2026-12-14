@@ -267,20 +267,23 @@ export async function ohm_write_folder(files) {
   });
 }
 
-/// Hand a generated file to the browser: download it, or show it in a new tab (PDF).
+/// Hand a generated file to the browser: always download it, and also open in a new tab if `show`.
 export function ohm_download(name, mime, bytes, show) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
-  if (show && window.open(url, "_blank")) {
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    return;
-  }
+  const safeName = (name || "ohmline.pdf").replace(/[\\/:*?"<>|]/g, "_");
+  const dlUrl = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
   const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
+  a.href = dlUrl;
+  a.download = safeName;
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  setTimeout(() => URL.revokeObjectURL(dlUrl), 60000);
+
+  if (show) {
+    const viewUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+    window.open(viewUrl, "_blank");
+    setTimeout(() => URL.revokeObjectURL(viewUrl), 600000);
+  }
 }
 
 /// Print a PDF (G47): load it into a hidden frame and open the browser's print dialog.

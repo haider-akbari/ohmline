@@ -1770,6 +1770,30 @@ impl App {
         self.reorient_selected(rot_next);
     }
 
+    /// PowerPoint-style alignment & distribution of selected devices on the current sheet.
+    pub(crate) fn align_selected(&mut self, mode: crate::model::AlignMode) {
+        let gates = self.selected_gates();
+        let min_count = match mode {
+            crate::model::AlignMode::DistributeH | crate::model::AlignMode::DistributeV => 3,
+            _ => 2,
+        };
+        if gates.len() < min_count {
+            self.log(format!("I - Select at least {min_count} devices to {}", mode.label()));
+            return;
+        }
+        self.checkpoint();
+        let grid = self.project.settings.grid_mm;
+        let moved = self.project.align_gates(self.cur_sheet, &gates, mode, grid);
+        if moved > 0 {
+            self.project.touch();
+            self.refresh();
+            self.log(format!("I - {}: moved {moved} device(s)", mode.label()));
+        } else {
+            self.undo.pop();
+            self.log(format!("I - {}: selected devices are already aligned", mode.label()));
+        }
+    }
+
     /// Rotate or mirror the selected symbol; wires attached to its pins follow orthogonally.
     pub(crate) fn reorient_selected(&mut self, f: fn(u8) -> u8) {
         let Some(Sel::Gate(gid)) = self.sel else { return };
@@ -4663,6 +4687,67 @@ mod tests {
         super::set_high_res_images(true);
         assert!(super::high_res_images());
         super::set_high_res_images(prev);
+    }
+
+    #[test]
+    fn align_and_distribute_selected_devices() {
+        use crate::model::{AlignMode, DocType};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.add_sheet("A1", "Align Test", DocType::Schematic);
+        app.cur_sheet = sheet;
+        app.open_sheets.push(sheet);
+        let name = app.lib.current_components().find(|c| c.gates.len() == 1 && c.gates[0].symbol == "MCB_3P_TM").expect("3P MCB").name.clone();
+        let place = |app: &mut super::App, at: [f32; 2]| {
+            assert!(app.project.import_component(&app.lib, &name, 1));
+            let dev = app.project.create_device(&name, 1).unwrap();
+            let gid = app.project.device_gates(dev)[0].id;
+            let g = app.project.gates.get_mut(&gid).unwrap();
+            g.sheet = Some(sheet);
+            g.x = at[0];
+            g.y = at[1];
+            app.project.touch();
+            app.refresh();
+            gid
+        };
+        // Place three identical devices at staggered X and Y positions
+        let g1 = place(&mut app, [40.0, 40.0]);
+        let g2 = place(&mut app, [96.0, 64.0]);
+        let g3 = place(&mut app, [160.0, 100.0]);
+        app.sel = Some(super::Sel::Gate(g1));
+        app.extra_sel = vec![g2, g3];
+
+        // Align Top -> all three share the topmost Y
+        app.align_selected(AlignMode::Top);
+        let y1 = app.project.gates[&g1].y;
+        let y2 = app.project.gates[&g2].y;
+        let y3 = app.project.gates[&g3].y;
+        assert!((y1 - 40.0).abs() < 1e-3 && (y2 - 40.0).abs() < 1e-3 && (y3 - 40.0).abs() < 1e-3, "top align: {y1}, {y2}, {y3}");
+
+        // Distribute Horizontally -> middle gate moves to midpoint of 40 and 160 (= 100)
+        app.align_selected(AlignMode::DistributeH);
+        assert!((app.project.gates[&g1].x - 40.0).abs() < 1e-3);
+        assert!((app.project.gates[&g2].x - 100.0).abs() < 1e-3);
+        assert!((app.project.gates[&g3].x - 160.0).abs() < 1e-3);
+
+        // Undo restores previous X of g2
+        app.do_undo();
+        assert!((app.project.gates[&g2].x - 96.0).abs() < 1e-3);
+
+        // Reset Y positions staggered, then Align Left -> all share leftmost X (= 40)
+        app.do_undo(); // back to staggered Y (40, 64, 100)
+        assert!((app.project.gates[&g3].y - 100.0).abs() < 1e-3);
+        app.sel = Some(super::Sel::Gate(g1));
+        app.extra_sel = vec![g2, g3];
+        app.align_selected(AlignMode::Left);
+        assert!((app.project.gates[&g1].x - 40.0).abs() < 1e-3);
+        assert!((app.project.gates[&g2].x - 40.0).abs() < 1e-3);
+        assert!((app.project.gates[&g3].x - 40.0).abs() < 1e-3);
+
+        // Distribute Vertically -> middle gate moves from 64 to midpoint of 40 and 100 (= 70, snapped to grid)
+        app.align_selected(AlignMode::DistributeV);
+        let mid_y = app.project.gates[&g2].y;
+        assert!((mid_y - 70.0).abs() <= app.project.settings.grid_mm * 0.5 + 1e-3, "dist V mid_y={mid_y}");
     }
 
     #[test]

@@ -456,6 +456,40 @@ impl App {
                 planned(ui, "File...", "");
             });
             ui.menu_button("Format", |ui| {
+                let n_gates = self.selected_gates().len();
+                ui.add_enabled_ui(has_sheet && n_gates >= 2, |ui| {
+                    ui.menu_button("Align", |ui| {
+                        for mode in [
+                            crate::model::AlignMode::Left,
+                            crate::model::AlignMode::CenterH,
+                            crate::model::AlignMode::Right,
+                        ] {
+                            if item(ui, mode.label(), "", true) {
+                                self.align_selected(mode);
+                            }
+                        }
+                        ui.separator();
+                        for mode in [
+                            crate::model::AlignMode::Top,
+                            crate::model::AlignMode::MiddleV,
+                            crate::model::AlignMode::Bottom,
+                        ] {
+                            if item(ui, mode.label(), "", true) {
+                                self.align_selected(mode);
+                            }
+                        }
+                        ui.separator();
+                        for mode in [
+                            crate::model::AlignMode::DistributeH,
+                            crate::model::AlignMode::DistributeV,
+                        ] {
+                            if item(ui, mode.label(), "", n_gates >= 3) {
+                                self.align_selected(mode);
+                            }
+                        }
+                    });
+                });
+                ui.separator();
                 if item(ui, "Connection Properties...", "", matches!(self.sel, Some(Sel::Wire(_)))) {
                     self.open_props_for_sel();
                 }

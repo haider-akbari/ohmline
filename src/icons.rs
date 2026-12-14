@@ -317,6 +317,14 @@ pub enum RibbonIco {
     DbEditor,
     PlotFrame,
     RefreshReports,
+    AlignLeft,
+    AlignCenterH,
+    AlignRight,
+    AlignTop,
+    AlignMiddleV,
+    AlignBottom,
+    DistributeH,
+    DistributeV,
 }
 
 /// Draw a 24x24 duotone vector icon inside `r` using the active 2-tone theme palette.
@@ -453,6 +461,74 @@ pub fn draw_ribbon(p: &egui::Painter, r: Rect, ico: RibbonIco, pal: &crate::them
             // Arrowhead at the start of the arc (top-right of the circle)
             poly(&[(19.8, 10.2), (21.6, 13.8), (17.6, 13.4)], accent, Stroke::NONE);
         }
+        RibbonIco::AlignLeft => {
+            line((4.0, 3.0), (4.0, 21.0), 2.2, accent);
+            let b1 = Rect::from_two_pos(u(6.5, 5.5), u(19.5, 10.5));
+            let b2 = Rect::from_two_pos(u(6.5, 13.5), u(14.5, 18.5));
+            for b in [b1, b2] {
+                p.rect_filled(b, 1.5, accent_soft);
+                p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+            }
+        }
+        RibbonIco::AlignCenterH => {
+            line((12.0, 3.0), (12.0, 21.0), 2.0, accent);
+            let b1 = Rect::from_two_pos(u(4.5, 5.5), u(19.5, 10.5));
+            let b2 = Rect::from_two_pos(u(7.5, 13.5), u(16.5, 18.5));
+            for b in [b1, b2] {
+                p.rect_filled(b, 1.5, accent_soft);
+                p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+            }
+        }
+        RibbonIco::AlignRight => {
+            line((20.0, 3.0), (20.0, 21.0), 2.2, accent);
+            let b1 = Rect::from_two_pos(u(4.5, 5.5), u(17.5, 10.5));
+            let b2 = Rect::from_two_pos(u(9.5, 13.5), u(17.5, 18.5));
+            for b in [b1, b2] {
+                p.rect_filled(b, 1.5, accent_soft);
+                p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+            }
+        }
+        RibbonIco::AlignTop => {
+            line((3.0, 4.0), (21.0, 4.0), 2.2, accent);
+            let b1 = Rect::from_two_pos(u(5.5, 6.5), u(10.5, 19.5));
+            let b2 = Rect::from_two_pos(u(13.5, 6.5), u(18.5, 14.5));
+            for b in [b1, b2] {
+                p.rect_filled(b, 1.5, accent_soft);
+                p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+            }
+        }
+        RibbonIco::AlignMiddleV => {
+            line((3.0, 12.0), (21.0, 12.0), 2.0, accent);
+            let b1 = Rect::from_two_pos(u(5.5, 4.5), u(10.5, 19.5));
+            let b2 = Rect::from_two_pos(u(13.5, 7.5), u(18.5, 16.5));
+            for b in [b1, b2] {
+                p.rect_filled(b, 1.5, accent_soft);
+                p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+            }
+        }
+        RibbonIco::AlignBottom => {
+            line((3.0, 20.0), (21.0, 20.0), 2.2, accent);
+            let b1 = Rect::from_two_pos(u(5.5, 4.5), u(10.5, 17.5));
+            let b2 = Rect::from_two_pos(u(13.5, 9.5), u(18.5, 17.5));
+            for b in [b1, b2] {
+                p.rect_filled(b, 1.5, accent_soft);
+                p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+            }
+        }
+        RibbonIco::DistributeH => {
+            line((3.5, 4.0), (3.5, 20.0), 2.0, accent);
+            line((20.5, 4.0), (20.5, 20.0), 2.0, accent);
+            let b = Rect::from_two_pos(u(9.0, 6.5), u(15.0, 17.5));
+            p.rect_filled(b, 1.5, accent_soft);
+            p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+        }
+        RibbonIco::DistributeV => {
+            line((4.0, 3.5), (20.0, 3.5), 2.0, accent);
+            line((4.0, 20.5), (20.0, 20.5), 2.0, accent);
+            let b = Rect::from_two_pos(u(6.5, 9.0), u(17.5, 15.0));
+            p.rect_filled(b, 1.5, accent_soft);
+            p.rect_stroke(b, 1.5, Stroke::new(1.6, ink), StrokeKind::Inside);
+        }
     }
 }
 
@@ -494,6 +570,11 @@ pub fn ribbon_tile(
         pal.text
     };
     p.text(pos2(r.center().x, r.max.y - 8.5), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), lbl_col);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     let resp = resp.on_hover_text(tip);
     enabled && resp.clicked()
 }
