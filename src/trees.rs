@@ -270,10 +270,11 @@ impl App {
     /// project is listed, also those without sheets, and each assignment ends with a
     /// "<Location>" node for its sheets without a location. Only sheets are listed here.
     pub(crate) fn sheet_tree(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette();
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
         let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        ui.painter().text(hr.min + vec2(5.0, 9.0), Align2::LEFT_CENTER, "Sheets", FontId::proportional(12.0), Color32::from_rgb(20, 20, 20));
+        ui.painter().text(hr.min + vec2(5.0, 9.0), Align2::LEFT_CENTER, "Sheets", FontId::proportional(12.0), pal.text);
         let mut cmd: Option<SheetCmd> = None;
         let mut clicked: Option<Id> = None;
         let mut dbl: Option<(Id, bool)> = None;
@@ -418,8 +419,9 @@ impl App {
         // ── draw ──
         const LEVEL: f32 = 20.0;
         const ROW: f32 = 16.0;
-        let dot = Color32::from_rgb(160, 160, 160);
-        let ink = Color32::from_rgb(10, 10, 40);
+        let dot = pal.border_hi;
+        let ink = pal.text;
+        let box_edge = if pal.is_dark { pal.border_hi } else { Color32::BLACK };
         let fsel_id = ui.make_persistent_id("sheet_tree_folder_sel");
         let sel_folder: Option<String> = ui.data(|d| d.get_temp(fsel_id));
         let mut new_folder_sel: Option<Option<String>> = None;
@@ -482,12 +484,11 @@ impl App {
             let bx = cx(n.depth);
             if let Some(o) = n.open {
                 let b = Rect::from_center_size(pos2(bx, cy), vec2(9.0, 9.0));
-                p.rect_filled(b, 0.0, Color32::WHITE);
-                p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(145, 145, 145)), StrokeKind::Inside);
-                let c = Color32::from_rgb(40, 60, 120);
-                p.line_segment([pos2(bx - 2.5, cy), pos2(bx + 2.5, cy)], Stroke::new(1.0, c));
+                p.rect_filled(b, 0.0, pal.well);
+                p.rect_stroke(b, 0.0, Stroke::new(1.0, pal.border_hi), StrokeKind::Inside);
+                p.line_segment([pos2(bx - 2.5, cy), pos2(bx + 2.5, cy)], Stroke::new(1.0, pal.text));
                 if !o {
-                    p.line_segment([pos2(bx, cy - 2.5), pos2(bx, cy + 2.5)], Stroke::new(1.0, c));
+                    p.line_segment([pos2(bx, cy - 2.5), pos2(bx, cy + 2.5)], Stroke::new(1.0, pal.text));
                 }
             }
             let ix = bx + 12.0;
@@ -500,9 +501,9 @@ impl App {
                     let b = Rect::from_min_size(pos2(ix + 3.5, cy - 3.5), vec2(8.0, 10.0));
                     for r in [a, b] {
                         p.rect_filled(r, 0.0, Color32::WHITE);
-                        p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+                        p.rect_stroke(r, 0.0, Stroke::new(1.0, box_edge), StrokeKind::Inside);
                     }
-                    p.line_segment([pos2(b.max.x - 3.0, b.min.y), pos2(b.max.x, b.min.y + 3.0)], Stroke::new(1.0, Color32::BLACK));
+                    p.line_segment([pos2(b.max.x - 3.0, b.min.y), pos2(b.max.x, b.min.y + 3.0)], Stroke::new(1.0, box_edge));
                 }
                 K::Folder(key, _) => {
                     let open_icon = n.open == Some(true);
@@ -523,14 +524,14 @@ impl App {
                     }
                     tx = ix + 22.0;
                     if sel_folder.as_deref() == Some(key.as_str()) {
-                        highlight = Some((Color32::from_rgb(0, 120, 215), Color32::WHITE));
+                        highlight = Some((pal.accent, pal.accent_fg));
                     }
                 }
                 K::Sheet(id) => {
                     // check box (open sheet = red tick), then the page with a folded corner
                     let cb = Rect::from_min_size(pos2(ix - 3.0, cy - 5.5), vec2(11.0, 11.0));
                     p.rect_filled(cb, 0.0, Color32::WHITE);
-                    p.rect_stroke(cb, 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+                    p.rect_stroke(cb, 0.0, Stroke::new(1.0, box_edge), StrokeKind::Inside);
                     if self.open_sheets.contains(id) {
                         let red = Stroke::new(1.6, Color32::from_rgb(220, 20, 20));
                         p.line_segment([pos2(cb.min.x + 2.0, cy), pos2(cb.min.x + 4.5, cy + 2.5)], red);
@@ -541,25 +542,25 @@ impl App {
                     p.add(egui::Shape::convex_polygon(
                         vec![pg.min, pos2(pg.max.x - 4.0, pg.min.y), pos2(pg.max.x, pg.min.y + 4.0), pg.max, pos2(pg.min.x, pg.max.y)],
                         Color32::WHITE,
-                        Stroke::new(1.0, Color32::BLACK),
+                        Stroke::new(1.0, box_edge),
                     ));
                     p.add(egui::Shape::convex_polygon(
                         vec![pos2(pg.max.x - 4.0, pg.min.y), pos2(pg.max.x, pg.min.y + 4.0), pos2(pg.max.x - 4.0, pg.min.y + 4.0)],
                         Color32::from_rgb(150, 150, 150),
-                        Stroke::new(1.0, Color32::BLACK),
+                        Stroke::new(1.0, box_edge),
                     ));
                     tx = ix + 31.0;
                     if self.sheet_sel.contains(id) && sel_folder.is_none() {
-                        highlight = Some((Color32::from_rgb(0, 120, 215), Color32::WHITE));
+                        highlight = Some((pal.accent, pal.accent_fg));
                     } else if *id == self.cur_sheet {
-                        highlight = Some((Color32::from_rgb(229, 229, 229), ink));
+                        highlight = Some((pal.accent_soft, pal.accent_hi));
                     }
                 }
             }
             let font = if matches!(n.kind, K::Project) { FontId::new(12.0, egui::FontFamily::Name("bold".into())) } else { FontId::proportional(12.0) };
             let color = highlight.map(|h| h.1).unwrap_or(ink);
             if let Some((bg, _)) = highlight {
-                p.rect_filled(Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max), 0.0, bg);
+                p.rect_filled(Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max), 2.0, bg);
             }
             p.text(pos2(tx, cy), Align2::LEFT_CENTER, &n.text, font, color);
 
@@ -854,14 +855,14 @@ impl App {
             self.sheet_drag = Some(ids);
         }
         if let Some(ids) = self.sheet_drag.clone() {
-            let blue = Color32::from_rgb(0, 120, 215);
+            let drop_col = pal.accent;
             if let Some((t, r)) = &drop_at {
                 match t {
                     SheetDrop::Sheet(_) => {
-                        ui.painter().line_segment([pos2(r.min.x + 30.0, r.min.y + 0.5), pos2(r.max.x - 4.0, r.min.y + 0.5)], Stroke::new(2.0, blue));
+                        ui.painter().line_segment([pos2(r.min.x + 30.0, r.min.y + 0.5), pos2(r.max.x - 4.0, r.min.y + 0.5)], Stroke::new(2.0, drop_col));
                     }
                     _ => {
-                        ui.painter().rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, blue), StrokeKind::Inside);
+                        ui.painter().rect_stroke(r.shrink(0.5), 0.0, Stroke::new(1.5, drop_col), StrokeKind::Inside);
                     }
                 }
             }
