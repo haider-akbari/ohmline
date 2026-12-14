@@ -118,6 +118,23 @@ impl App {
                 if icons::ribbon_tile(ui, icons::RibbonIco::PlotFrame, "Plot Frame", "", "Plot Frame Editor (IEC / Utility A1 / A3)", &pal, true, self.show_frame_editor) {
                     self.show_frame_editor = true;
                 }
+
+                icons::ribbon_sep(ui, pal.border);
+
+                // Group 6: Reports
+                let has_reports = self.project.sheets.iter().any(|s| s.report.is_some());
+                let n_stale = self.stale_reports.len();
+                let badge = if n_stale > 0 { format!("{n_stale}") } else { String::new() };
+                let tip = if n_stale > 0 {
+                    format!("Refresh All Reports ({n_stale} out of date) — regenerate all report sheets")
+                } else if has_reports {
+                    "Refresh All Reports — regenerate all report sheets".to_string()
+                } else {
+                    "Refresh All Reports — insert a report sheet first (Tools ▸ Reports ▸ Sheet)".to_string()
+                };
+                if icons::ribbon_tile(ui, icons::RibbonIco::RefreshReports, "Refresh Reports", &badge, &tip, &pal, has_reports, n_stale > 0) {
+                    self.regenerate_reports(true);
+                }
             });
         });
     }
