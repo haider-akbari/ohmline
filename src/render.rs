@@ -941,21 +941,16 @@ fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, r
     }
 }
 
-// Shared engineering report palette (achromatic fills use sat < 24 so dark paper inverts cleanly).
-const RPT_DARK: Rgb = [30, 36, 44];
-const RPT_WHITE: Rgb = [255, 255, 255];
-const RPT_ACCENT: Rgb = [0, 127, 95];
-const RPT_BANNER_ACCENT: Rgb = [52, 211, 168];
-const RPT_SUB_BG: Rgb = [226, 230, 235];
-const RPT_ZEBRA: Rgb = [235, 237, 240];
+// Shared neutral engineering table palette (achromatic fills use sat < 24 so dark paper inverts cleanly).
+const RPT_DARK: Rgb = [32, 36, 42];
+const RPT_HEAD_BG: Rgb = [232, 235, 239];
+const RPT_BAND_BG: Rgb = [218, 222, 228];
+const RPT_SUB_BG: Rgb = [242, 244, 247];
+const RPT_ZEBRA: Rgb = [244, 246, 248];
 const RPT_LINE: Rgb = [188, 194, 202];
-const RPT_VLINE: Rgb = [208, 213, 220];
+const RPT_VLINE: Rgb = [210, 215, 222];
 const RPT_MUTED: Rgb = [92, 98, 108];
-const RPT_INT_BG: Rgb = [220, 228, 236];
-const RPT_INT_INK: Rgb = [18, 62, 130];
-const RPT_EXT_BG: Rgb = [220, 234, 228];
-const RPT_EXT_INK: Rgb = [0, 102, 72];
-const RPT_TERM_BG: Rgb = [230, 233, 238];
+const RPT_TERM_BG: Rgb = [236, 239, 243];
 const RPT_JUMPER: Rgb = [196, 44, 32];
 const RPT_PE_G: Rgb = [0, 148, 68];
 const RPT_PE_Y: Rgb = [232, 196, 20];
@@ -1086,26 +1081,25 @@ fn draw_bom(
     let (page_items, page_pcs) = count_rows(page_rows);
     let (tot_items, tot_pcs) = count_rows(all_rows);
 
-    // ── 1. Top Banner Card ──
+    // ── 1. Top Title Strip (Clean Neutral Engineering Header) ──
     let ban_h = 13.0;
     let ban_y1 = y0 + ban_h;
-    pen.rect([x0, y0], [x1, ban_y1], 0.3, RPT_DARK, Some(RPT_DARK));
-    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_BANNER_ACCENT, Some(RPT_BANNER_ACCENT));
+    pen.rect([x0, y0], [x1, ban_y1], 0.30, RPT_DARK, Some(RPT_HEAD_BG));
 
-    pen.text_bold([x0 + 4.0, y0 + 3.6], 2.0, "BILL OF MATERIALS", Align::Left, false, RPT_BANNER_ACCENT);
+    pen.text_bold([x0 + 4.0, y0 + 3.6], 1.9, "BILL OF MATERIALS", Align::Left, false, RPT_MUTED);
     let heading = if page_hla.is_empty() {
         format!("PARTS LIST  —  {}", p.tr(&p.name))
     } else {
         format!("PARTS LIST  —  {}{}", p.settings.sep_hla, page_hla)
     };
-    pen.text_bold([x0 + 4.0, y0 + 8.6], 4.0, &fit(&heading, w * 0.56, 4.0), Align::Left, false, RPT_WHITE);
+    pen.text_bold([x0 + 4.0, y0 + 8.6], 3.9, &fit(&heading, w * 0.56, 3.9), Align::Left, false, RPT_DARK);
 
-    // Right-side summary metrics inside banner
+    // Right-side summary metrics inside title strip
     let metrics = format!(
         "BUILD QTY: {} SET(S)  |  ITEMS: {}  |  TOTAL PCS: {}  |  PAGE {} / {}",
         qty, tot_items, tot_pcs, page_idx + 1, total_pages
     );
-    pen.text([x1 - 4.0, y0 + 6.4], 2.4, &fit(&metrics, w * 0.42, 2.4), Align::Right, false, RPT_WHITE, true);
+    pen.text([x1 - 4.0, y0 + 6.6], 2.3, &fit(&metrics, w * 0.42, 2.3), Align::Right, false, RPT_DARK, true);
 
     // ── 2. Table Geometry ──
     let top = ban_y1 + 2.5;
@@ -1138,7 +1132,7 @@ fn draw_bom(
     *xs.last_mut().unwrap() = x1;
 
     // Header band
-    pen.rect([x0, top], [x1, body_top], 0.25, RPT_DARK, Some(RPT_SUB_BG));
+    pen.rect([x0, top], [x1, body_top], 0.25, RPT_DARK, Some(RPT_HEAD_BG));
     for (i, h) in heads.iter().enumerate() {
         let align = if i <= 1 { Align::Center } else { Align::Left };
         let tx = if i <= 1 { (xs[i] + xs[i + 1]) * 0.5 } else { xs[i] + 2.0 };
@@ -1161,16 +1155,15 @@ fn draw_bom(
         let is_group = row_opt.map(|row| row.len() == 2 && row[0] == "#").unwrap_or(false);
 
         if is_group {
-            pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_INT_BG, Some(RPT_INT_BG));
-            pen.rect([x0, ry0], [x0 + 1.4, ry1], 0.0, RPT_ACCENT, Some(RPT_ACCENT));
+            pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_BAND_BG, Some(RPT_BAND_BG));
         } else if r % 2 == 1 {
             pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_ZEBRA, Some(RPT_ZEBRA));
         }
-        pen.line([x0, ry1], [x1, ry1], if is_group { 0.22 } else { 0.12 }, if is_group { RPT_DARK } else { RPT_LINE });
+        pen.line([x0, ry1], [x1, ry1], if is_group { 0.24 } else { 0.12 }, if is_group { RPT_DARK } else { RPT_LINE });
 
         let Some(row) = row_opt else { continue };
         if is_group {
-            pen.text_bold([x0 + 4.0, (ry0 + ry1) * 0.5], 2.7, &row[1], Align::Left, false, RPT_INT_INK);
+            pen.text_bold([x0 + 3.0, (ry0 + ry1) * 0.5], 2.6, &row[1], Align::Left, false, RPT_DARK);
             continue;
         }
         pos_num += 1;
@@ -1184,13 +1177,11 @@ fn draw_bom(
             let mfr = row.get(4).map(|s| s.as_str()).unwrap_or("");
             let devs = row.get(5).map(|s| s.as_str()).unwrap_or("");
             pen.text([(xs[0] + xs[1]) * 0.5, (ry0 + ry1) * 0.5], 2.3, pos, Align::Center, false, RPT_MUTED, true);
-            // Qty pill highlight
-            pen.rect([xs[1] + 2.2, ry0 + 1.4], [xs[2] - 2.2, ry1 - 1.4], 0.15, RPT_ACCENT, Some(RPT_EXT_BG));
-            pen.text_bold([(xs[1] + xs[2]) * 0.5, (ry0 + ry1) * 0.5], 2.5, q, Align::Center, false, RPT_EXT_INK);
+            pen.text_bold([(xs[1] + xs[2]) * 0.5, (ry0 + ry1) * 0.5], 2.5, q, Align::Center, false, RPT_DARK);
             draw_cell_lines(pen, xs[2] + 2.0, ry0, ry1, xs[3] - xs[2] - 4.0, th, art, Align::Left, INK, true, true);
             draw_cell_lines(pen, xs[3] + 2.0, ry0, ry1, xs[4] - xs[3] - 4.0, th, desc, Align::Left, INK, false, false);
             draw_cell_lines(pen, xs[4] + 2.0, ry0, ry1, xs[5] - xs[4] - 4.0, th, mfr, Align::Left, RPT_MUTED, false, false);
-            draw_cell_lines(pen, xs[5] + 2.0, ry0, ry1, xs[6] - xs[5] - 4.0, 2.2, devs, Align::Left, RPT_INT_INK, true, false);
+            draw_cell_lines(pen, xs[5] + 2.0, ry0, ry1, xs[6] - xs[5] - 4.0, 2.2, devs, Align::Left, INK, true, false);
         } else {
             // [qty_desig, loc, article, manufacturer, description, hla]
             let (q, desig) = parse_qty_desig(row.first().map(|s| s.as_str()).unwrap_or(""));
@@ -1206,12 +1197,11 @@ fn draw_bom(
                 (true, true) => "—".to_string(),
             };
             pen.text([(xs[0] + xs[1]) * 0.5, (ry0 + ry1) * 0.5], 2.3, &format!("{pos_num:02}"), Align::Center, false, RPT_MUTED, true);
-            pen.rect([xs[1] + 2.0, ry0 + 1.4], [xs[2] - 2.0, ry1 - 1.4], 0.15, RPT_ACCENT, Some(RPT_EXT_BG));
-            pen.text_bold([(xs[1] + xs[2]) * 0.5, (ry0 + ry1) * 0.5], 2.5, if q.is_empty() { "1" } else { &q }, Align::Center, false, RPT_EXT_INK);
+            pen.text_bold([(xs[1] + xs[2]) * 0.5, (ry0 + ry1) * 0.5], 2.5, if q.is_empty() { "1" } else { &q }, Align::Center, false, RPT_DARK);
             draw_cell_lines(pen, xs[2] + 2.0, ry0, ry1, xs[3] - xs[2] - 4.0, th, art, Align::Left, INK, true, true);
             draw_cell_lines(pen, xs[3] + 2.0, ry0, ry1, xs[4] - xs[3] - 4.0, th, mfr, Align::Left, RPT_MUTED, false, false);
             draw_cell_lines(pen, xs[4] + 2.0, ry0, ry1, xs[5] - xs[4] - 4.0, th, desc, Align::Left, INK, false, false);
-            draw_cell_lines(pen, xs[5] + 2.0, ry0, ry1, xs[6] - xs[5] - 4.0, 2.2, &desig, Align::Left, RPT_INT_INK, true, false);
+            draw_cell_lines(pen, xs[5] + 2.0, ry0, ry1, xs[6] - xs[5] - 4.0, 2.2, &desig, Align::Left, INK, true, false);
             draw_cell_lines(pen, xs[6] + 2.0, ry0, ry1, xs[7] - xs[6] - 4.0, 2.2, &area, Align::Left, RPT_MUTED, true, false);
         }
     }
@@ -1270,18 +1260,17 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
     let n_bridged = tp.cols.iter().filter(|c| c.jumper_next).count();
     let n_spare = tp.cols.iter().filter(|c| c.internal.is_empty() && c.external.is_empty()).count();
 
-    // ── 1. Top Strip Header Banner ──
+    // ── 1. Top Strip Header (Clean Neutral Engineering Title Bar) ──
     let ban_h = 13.0;
     let ban_y1 = y0 + ban_h;
-    pen.rect([x0, y0], [x1, ban_y1], 0.3, RPT_DARK, Some(RPT_DARK));
-    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_BANNER_ACCENT, Some(RPT_BANNER_ACCENT));
+    pen.rect([x0, y0], [x1, ban_y1], 0.30, RPT_DARK, Some(RPT_HEAD_BG));
 
-    pen.text_bold([x0 + 4.0, y0 + 3.4], 1.9, "TERMINAL PLAN  —  INTERNAL / EXTERNAL WIRING & FERRULES", Align::Left, false, RPT_BANNER_ACCENT);
+    pen.text_bold([x0 + 4.0, y0 + 3.4], 1.9, "TERMINAL PLAN  —  INTERNAL / EXTERNAL WIRING & FERRULES", Align::Left, false, RPT_MUTED);
     let mut strip_title = format!("STRIP  {}", tp.strip);
     if !tp.strip_desc.is_empty() {
         strip_title.push_str(&format!("   —   {}", tp.strip_desc));
     }
-    pen.text_bold([x0 + 4.0, y0 + 8.5], 4.0, &fit(&strip_title, w * 0.62, 4.0), Align::Left, false, RPT_WHITE);
+    pen.text_bold([x0 + 4.0, y0 + 8.5], 3.9, &fit(&strip_title, w * 0.62, 3.9), Align::Left, false, RPT_DARK);
 
     let total_t = if tp.page_of[2] > 0 { tp.page_of[2] as usize } else { tp.cols.len() };
     let page_no = tp.page_of[0].max(1);
@@ -1290,7 +1279,7 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
         "TERMINALS: {}  |  BRIDGES: {}  |  SPARE: {}  |  PAGE {} / {}",
         total_t, n_bridged, n_spare, page_no, page_cnt
     );
-    pen.text([x1 - 4.0, y0 + 6.5], 2.3, &fit(&stats, w * 0.36, 2.3), Align::Right, false, RPT_WHITE, true);
+    pen.text([x1 - 4.0, y0 + 6.6], 2.25, &fit(&stats, w * 0.36, 2.25), Align::Right, false, RPT_DARK, true);
 
     // ── 2. Two Vertical Tables Side by Side ──
     let ftr_h = 11.5;
@@ -1322,15 +1311,15 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
 
         let body_y0 = tbl_y0 + hdr_h;
 
-        // Tier 1: Group Banner (INTERNAL | TERMINAL | EXTERNAL)
-        pen.rect([xs[0], tbl_y0], [xs[4], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_INT_BG));
-        pen.text_bold([(xs[0] + xs[4]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "INTERNAL (PANEL SIDE)", Align::Center, false, RPT_INT_INK);
+        // Tier 1: Group Banner (INTERNAL | TERMINAL | EXTERNAL) — clean neutral engineering bands
+        pen.rect([xs[0], tbl_y0], [xs[4], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_HEAD_BG));
+        pen.text_bold([(xs[0] + xs[4]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "INTERNAL (PANEL SIDE)", Align::Center, false, RPT_DARK);
 
-        pen.rect([xs[4], tbl_y0], [xs[7], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_DARK));
-        pen.text_bold([(xs[4] + xs[7]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "TERMINAL", Align::Center, false, RPT_WHITE);
+        pen.rect([xs[4], tbl_y0], [xs[7], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_BAND_BG));
+        pen.text_bold([(xs[4] + xs[7]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "TERMINAL", Align::Center, false, RPT_DARK);
 
-        pen.rect([xs[7], tbl_y0], [xs[11], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_EXT_BG));
-        pen.text_bold([(xs[7] + xs[11]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "EXTERNAL (FIELD SIDE)", Align::Center, false, RPT_EXT_INK);
+        pen.rect([xs[7], tbl_y0], [xs[11], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_HEAD_BG));
+        pen.text_bold([(xs[7] + xs[11]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "EXTERNAL (FIELD SIDE)", Align::Center, false, RPT_DARK);
 
         // Tier 2: Column Headers
         pen.rect([tx0, tbl_y0 + tier1_h], [tx1, body_y0], 0.18, RPT_DARK, Some(RPT_SUB_BG));
@@ -1338,14 +1327,7 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
         let hdr_th = (1.75 * (tw / 185.0).clamp(0.76, 1.05)).clamp(1.35, 1.85);
         for (ci, h) in heads.iter().enumerate() {
             let cx = (xs[ci] + xs[ci + 1]) * 0.5;
-            let col = if ci == 3 || ci == 7 {
-                NUM_INK
-            } else if ci == 6 {
-                SIG_INK
-            } else {
-                RPT_DARK
-            };
-            pen.text_bold([cx, h_cy], hdr_th, &fit(h, xs[ci + 1] - xs[ci] - 0.8, hdr_th), Align::Center, false, col);
+            pen.text_bold([cx, h_cy], hdr_th, &fit(h, xs[ci + 1] - xs[ci] - 0.8, hdr_th), Align::Center, false, RPT_DARK);
         }
         pen.line([tx0, body_y0], [tx1, body_y0], 0.35, RPT_DARK);
 
