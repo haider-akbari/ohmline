@@ -893,9 +893,7 @@ fn draw_report(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &
     match data {
         ReportData::Contents { heads, releases, rows } => draw_contents(p, sheet, heads, *releases, rows, pen),
         ReportData::Bom { quantity, rows, pages } => {
-            // an empty list still shows its (empty) table
-            let page_rows = pages.get(sheet.report_page as usize).and_then(|pg| rows.get(pg.start..(pg.start + pg.len).min(rows.len()))).unwrap_or(&[]);
-            draw_bom(p, quantity, page_rows, pen);
+            draw_bom(p, sheet, quantity, rows, pages, pen);
         }
         ReportData::Terminals { pages } => draw_terminal_page(p, sheet, pages, pen),
         ReportData::Table { title, header, rows } => draw_table(p, sheet, title, header, rows, pen),
@@ -943,160 +941,613 @@ fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, r
     }
 }
 
-/// Bill of material: quantity line, then one row per article and location.
-/// A parts-list page with its rows.
-fn draw_bom(p: &Project, qty: &str, rows: &[Vec<String>], pen: &mut dyn Pen) {
-    let a = p.frame.area_lo();
-    let hi = p.frame.frame_hi();
-    pen.text([a[0] + 6.8, a[1] + 5.6], 3.8, &format!("Quantity:  {qty}    Nos."), Align::Left, false, INK, false);
-    let top = a[1] + 12.0;
-    let rh = crate::listpages::BOM_ROW_H;
-    let per = crate::listpages::bom_rows_per_page(p);
-    let template = p.settings.bom_layout == BomLayout::Template;
-    let xs = if template { [a[0], a[0] + 14.0, a[0] + 28.0, a[0] + 78.0, a[0] + 218.0, a[0] + 268.0, hi[0]] } else { [a[0], 113.2, 135.8, 179.0, 221.9, 364.7, hi[0]] };
-    let heads = if template {
-        ["Pos", "No.", "Article Number", "Description", "Manufacturer", "Device designation"]
-    } else {
-        ["(Quantity) Designation", "Location", "Article Number", "Manufacturer", "Description", "HLA"]
-    };
-    pen.line([a[0], top], [hi[0], top], 0.3, INK);
-    let bottom = top + rh * (per as f32 + 1.0);
-    for (i, x) in xs.iter().enumerate().skip(1).take(5) {
-        let _ = i;
-        pen.line([*x, top], [*x, bottom], 0.2, INK);
-    }
-    for r in 0..=per + 1 {
-        let y = top + rh * r as f32;
-        pen.line([a[0], y], [hi[0], y], if r <= 1 { 0.3 } else { 0.15 }, INK);
-    }
-    let th = 3.3;
-    for (i, h) in heads.iter().enumerate() {
-        pen.text([xs[i] + 1.5, top + rh / 2.0], th, h, Align::Left, false, INK, false);
-    }
-    for (r, row) in rows.iter().take(per).enumerate() {
-        let yc = top + rh * (r as f32 + 1.5);
-        if row.len() == 2 && row[0] == "#" {
-            // =HLA +Location group header (BOM_1)
-            pen.text([xs[2] + 1.5, yc], 3.6, &row[1], Align::Left, false, INK, false);
-            continue;
+// Shared engineering report palette (achromatic fills use sat < 24 so dark paper inverts cleanly).
+const RPT_DARK: Rgb = [30, 36, 44];
+const RPT_WHITE: Rgb = [255, 255, 255];
+const RPT_ACCENT: Rgb = [0, 127, 95];
+const RPT_SUB_BG: Rgb = [226, 230, 235];
+const RPT_ZEBRA: Rgb = [235, 237, 240];
+const RPT_LINE: Rgb = [188, 194, 202];
+const RPT_VLINE: Rgb = [208, 213, 220];
+const RPT_MUTED: Rgb = [92, 98, 108];
+const RPT_INT_BG: Rgb = [220, 228, 236];
+const RPT_INT_INK: Rgb = [18, 62, 130];
+const RPT_EXT_BG: Rgb = [220, 234, 228];
+const RPT_EXT_INK: Rgb = [0, 102, 72];
+const RPT_TERM_BG: Rgb = [230, 233, 238];
+const RPT_JUMPER: Rgb = [196, 44, 32];
+const RPT_PE_G: Rgb = [0, 148, 68];
+const RPT_PE_Y: Rgb = [232, 196, 20];
+
+/// Split `"(3) -K1,-K2"` into `("3", "-K1, -K2")` for crisp tabular BOM columns.
+fn parse_qty_desig(s: &str) -> (String, String) {
+    let t = s.trim();
+    if let Some(rest) = t.strip_prefix('(') {
+        if let Some((q, tail)) = rest.split_once(')') {
+            let clean = tail.trim().replace(',', ", ");
+            return (q.trim().to_string(), clean);
         }
-        for (i, cell) in row.iter().enumerate().take(6) {
-            pen.text([xs[i] + 1.5, yc], th, &fit(cell, xs[i + 1] - xs[i] - 1.5, th), Align::Left, false, INK, false);
+    }
+    (String::new(), t.to_string())
+}
+
+/// Wrap text cleanly onto at most two lines to fit `max_w` mm at font height `h`.
+fn wrap_two_lines(s: &str, max_w: f32, h: f32) -> Vec<String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return vec![];
+    }
+    let max_chars = ((max_w / (h * 0.56)).floor() as usize).max(3);
+    if s.chars().count() <= max_chars {
+        return vec![s.to_string()];
+    }
+    // Prefer breaking at a comma or space near `max_chars`
+    let chars: Vec<char> = s.chars().collect();
+    let split = (1..=max_chars.min(chars.len()))
+        .rev()
+        .find(|&i| chars[i - 1] == ',' || chars[i - 1] == ' ' || chars[i - 1] == '/')
+        .unwrap_or(max_chars.min(chars.len()));
+    let line1: String = chars[..split].iter().collect::<String>().trim().to_string();
+    let rest: String = chars[split..].iter().collect::<String>().trim().to_string();
+    if rest.is_empty() {
+        vec![line1]
+    } else {
+        vec![line1, fit(&rest, max_w, h)]
+    }
+}
+
+/// Draw 1 or 2 stacked lines vertically centred in `[y_top, y_bot]`.
+fn draw_cell_lines(
+    pen: &mut dyn Pen,
+    x: f32,
+    y_top: f32,
+    y_bot: f32,
+    max_w: f32,
+    h: f32,
+    text: &str,
+    align: Align,
+    color: Rgb,
+    mono: bool,
+    bold: bool,
+) {
+    let lines = wrap_two_lines(text, max_w, h);
+    if lines.is_empty() {
+        return;
+    }
+    let ym = (y_top + y_bot) * 0.5;
+    if lines.len() == 1 {
+        if bold {
+            pen.text_bold([x, ym], h, &lines[0], align, false, color);
+        } else {
+            pen.text([x, ym], h, &lines[0], align, false, color, mono);
+        }
+    } else {
+        let off = (h * 0.66).min((y_bot - y_top) * 0.25);
+        for (idx, line) in lines.iter().enumerate() {
+            let y = if idx == 0 { ym - off } else { ym + off };
+            if bold {
+                pen.text_bold([x, y], h, line, align, false, color);
+            } else {
+                pen.text([x, y], h, line, align, false, color, mono);
+            }
         }
     }
 }
 
-/// Terminal list: one strip per page, one column per terminal (the reference's terminal plan).
+/// Bill of Material (Parts List): redesigned modern engineering layout with top summary banner,
+/// crisp tabular hierarchy, 2-line wrapping, zebra striping, and page/project totals footer.
+fn draw_bom(
+    p: &Project,
+    sheet: &Sheet,
+    qty: &str,
+    all_rows: &[Vec<String>],
+    pages: &[crate::listpages::BomPage],
+    pen: &mut dyn Pen,
+) {
+    let sf = p.sheet_frame(sheet.id);
+    let lo = sf.area_lo();
+    let hi = sf.frame_hi();
+    let margin = 4.5;
+    let x0 = lo[0] + margin;
+    let x1 = hi[0] - margin;
+    let y0 = lo[1] + margin;
+    let y1 = sf.title_y() - margin;
+    let w = (x1 - x0).max(40.0);
+
+    let page_idx = sheet.report_page as usize;
+    let total_pages = pages.len().max(1);
+    let cur_page = pages.get(page_idx);
+    let page_start = cur_page.map(|pg| pg.start).unwrap_or(0);
+    let page_rows = cur_page
+        .and_then(|pg| all_rows.get(pg.start..(pg.start + pg.len).min(all_rows.len())))
+        .unwrap_or(&[]);
+    let page_hla = cur_page.map(|pg| pg.hla.as_str()).unwrap_or("");
+    let template = p.settings.bom_layout == BomLayout::Template;
+
+    // Count items & total component pieces across page and full BOM
+    let count_rows = |slice: &[Vec<String>]| -> (usize, usize) {
+        let mut items = 0usize;
+        let mut pcs = 0usize;
+        for r in slice {
+            if r.len() == 2 && r[0] == "#" {
+                continue;
+            }
+            items += 1;
+            let q = if template {
+                r.get(1).and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(1)
+            } else {
+                parse_qty_desig(r.first().map(|s| s.as_str()).unwrap_or("")).0.parse::<usize>().unwrap_or(1)
+            };
+            pcs += q;
+        }
+        (items, pcs)
+    };
+    let (page_items, page_pcs) = count_rows(page_rows);
+    let (tot_items, tot_pcs) = count_rows(all_rows);
+
+    // ── 1. Top Banner Card ──
+    let ban_h = 13.0;
+    let ban_y1 = y0 + ban_h;
+    pen.rect([x0, y0], [x1, ban_y1], 0.3, RPT_DARK, Some(RPT_DARK));
+    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_ACCENT, Some(RPT_ACCENT));
+
+    pen.text_bold([x0 + 4.0, y0 + 3.6], 2.0, "BILL OF MATERIALS", Align::Left, false, RPT_ACCENT);
+    let heading = if page_hla.is_empty() {
+        format!("PARTS LIST  ·  {}", p.tr(&p.name))
+    } else {
+        format!("PARTS LIST  ·  {}{}", p.settings.sep_hla, page_hla)
+    };
+    pen.text_bold([x0 + 4.0, y0 + 8.6], 4.0, &fit(&heading, w * 0.56, 4.0), Align::Left, false, RPT_WHITE);
+
+    // Right-side summary metrics inside banner
+    let metrics = format!(
+        "BUILD QTY: {} SET(S)    ·    ITEMS: {}    ·    TOTAL PCS: {}    ·    PAGE {} / {}",
+        qty, tot_items, tot_pcs, page_idx + 1, total_pages
+    );
+    pen.text([x1 - 4.0, y0 + 6.4], 2.4, &fit(&metrics, w * 0.42, 2.4), Align::Right, false, RPT_WHITE, true);
+
+    // ── 2. Table Geometry ──
+    let top = ban_y1 + 2.5;
+    let hdr_h = 7.5;
+    let ftr_h = 8.5;
+    let rh = crate::listpages::BOM_ROW_H;
+    let per = (((y1 - ftr_h - (top + hdr_h)) / rh).floor() as usize).max(1);
+    let body_top = top + hdr_h;
+    let body_bot = body_top + rh * per as f32;
+    let ftr_bot = body_bot + ftr_h;
+
+    let (fracs, heads): (Vec<f32>, Vec<&str>) = if template {
+        (
+            vec![0.05, 0.06, 0.16, 0.34, 0.15, 0.24],
+            vec!["Pos", "Qty", "Article Number", "Description", "Manufacturer", "Device designation"],
+        )
+    } else {
+        (
+            vec![0.045, 0.055, 0.15, 0.13, 0.31, 0.20, 0.11],
+            vec!["POS", "QTY", "ARTICLE NO.", "MANUFACTURER", "DESCRIPTION", "DESIGNATION", "AREA"],
+        )
+    };
+    let mut xs = Vec::with_capacity(fracs.len() + 1);
+    let mut acc = x0;
+    xs.push(acc);
+    for f in &fracs {
+        acc += w * f;
+        xs.push(acc);
+    }
+    *xs.last_mut().unwrap() = x1;
+
+    // Header band
+    pen.rect([x0, top], [x1, body_top], 0.25, RPT_DARK, Some(RPT_SUB_BG));
+    for (i, h) in heads.iter().enumerate() {
+        let align = if i <= 1 { Align::Center } else { Align::Left };
+        let tx = if i <= 1 { (xs[i] + xs[i + 1]) * 0.5 } else { xs[i] + 2.0 };
+        pen.text_bold([tx, top + hdr_h * 0.5], 2.3, h, align, false, RPT_DARK);
+    }
+    pen.line([x0, body_top], [x1, body_top], 0.35, RPT_DARK);
+
+    // Compute starting serial position for PerLocation mode across pages
+    let mut pos_num = all_rows
+        .iter()
+        .take(page_start)
+        .filter(|r| !(r.len() == 2 && r[0] == "#"))
+        .count();
+
+    // Body rows
+    for r in 0..per {
+        let ry0 = body_top + rh * r as f32;
+        let ry1 = ry0 + rh;
+        let row_opt = page_rows.get(r);
+        let is_group = row_opt.map(|row| row.len() == 2 && row[0] == "#").unwrap_or(false);
+
+        if is_group {
+            pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_INT_BG, Some(RPT_INT_BG));
+            pen.rect([x0, ry0], [x0 + 1.4, ry1], 0.0, RPT_ACCENT, Some(RPT_ACCENT));
+        } else if r % 2 == 1 {
+            pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_ZEBRA, Some(RPT_ZEBRA));
+        }
+        pen.line([x0, ry1], [x1, ry1], if is_group { 0.22 } else { 0.12 }, if is_group { RPT_DARK } else { RPT_LINE });
+
+        let Some(row) = row_opt else { continue };
+        if is_group {
+            pen.text_bold([x0 + 4.0, (ry0 + ry1) * 0.5], 2.7, &row[1], Align::Left, false, RPT_INT_INK);
+            continue;
+        }
+        pos_num += 1;
+        let th = 2.4;
+        if template {
+            // [pos, qty, article, description, manufacturer, devices]
+            let pos = row.first().map(|s| s.as_str()).unwrap_or("");
+            let q = row.get(1).map(|s| s.as_str()).unwrap_or("");
+            let art = row.get(2).map(|s| s.as_str()).unwrap_or("");
+            let desc = row.get(3).map(|s| s.as_str()).unwrap_or("");
+            let mfr = row.get(4).map(|s| s.as_str()).unwrap_or("");
+            let devs = row.get(5).map(|s| s.as_str()).unwrap_or("");
+            pen.text([(xs[0] + xs[1]) * 0.5, (ry0 + ry1) * 0.5], 2.3, pos, Align::Center, false, RPT_MUTED, true);
+            // Qty pill highlight
+            pen.rect([xs[1] + 2.2, ry0 + 1.4], [xs[2] - 2.2, ry1 - 1.4], 0.15, RPT_ACCENT, Some(RPT_EXT_BG));
+            pen.text_bold([(xs[1] + xs[2]) * 0.5, (ry0 + ry1) * 0.5], 2.5, q, Align::Center, false, RPT_EXT_INK);
+            draw_cell_lines(pen, xs[2] + 2.0, ry0, ry1, xs[3] - xs[2] - 4.0, th, art, Align::Left, INK, true, true);
+            draw_cell_lines(pen, xs[3] + 2.0, ry0, ry1, xs[4] - xs[3] - 4.0, th, desc, Align::Left, INK, false, false);
+            draw_cell_lines(pen, xs[4] + 2.0, ry0, ry1, xs[5] - xs[4] - 4.0, th, mfr, Align::Left, RPT_MUTED, false, false);
+            draw_cell_lines(pen, xs[5] + 2.0, ry0, ry1, xs[6] - xs[5] - 4.0, 2.2, devs, Align::Left, RPT_INT_INK, true, false);
+        } else {
+            // [qty_desig, loc, article, manufacturer, description, hla]
+            let (q, desig) = parse_qty_desig(row.first().map(|s| s.as_str()).unwrap_or(""));
+            let loc = row.get(1).map(|s| s.as_str()).unwrap_or("");
+            let art = row.get(2).map(|s| s.as_str()).unwrap_or("");
+            let mfr = row.get(3).map(|s| s.as_str()).unwrap_or("");
+            let desc = row.get(4).map(|s| s.as_str()).unwrap_or("");
+            let hla = row.get(5).map(|s| s.as_str()).unwrap_or("");
+            let area = match (hla.is_empty(), loc.is_empty()) {
+                (false, false) => format!("{hla} {loc}"),
+                (false, true) => hla.to_string(),
+                (true, false) => loc.to_string(),
+                (true, true) => "—".to_string(),
+            };
+            pen.text([(xs[0] + xs[1]) * 0.5, (ry0 + ry1) * 0.5], 2.3, &format!("{pos_num:02}"), Align::Center, false, RPT_MUTED, true);
+            pen.rect([xs[1] + 2.0, ry0 + 1.4], [xs[2] - 2.0, ry1 - 1.4], 0.15, RPT_ACCENT, Some(RPT_EXT_BG));
+            pen.text_bold([(xs[1] + xs[2]) * 0.5, (ry0 + ry1) * 0.5], 2.5, if q.is_empty() { "1" } else { &q }, Align::Center, false, RPT_EXT_INK);
+            draw_cell_lines(pen, xs[2] + 2.0, ry0, ry1, xs[3] - xs[2] - 4.0, th, art, Align::Left, INK, true, true);
+            draw_cell_lines(pen, xs[3] + 2.0, ry0, ry1, xs[4] - xs[3] - 4.0, th, mfr, Align::Left, RPT_MUTED, false, false);
+            draw_cell_lines(pen, xs[4] + 2.0, ry0, ry1, xs[5] - xs[4] - 4.0, th, desc, Align::Left, INK, false, false);
+            draw_cell_lines(pen, xs[5] + 2.0, ry0, ry1, xs[6] - xs[5] - 4.0, 2.2, &desig, Align::Left, RPT_INT_INK, true, false);
+            draw_cell_lines(pen, xs[6] + 2.0, ry0, ry1, xs[7] - xs[6] - 4.0, 2.2, &area, Align::Left, RPT_MUTED, true, false);
+        }
+    }
+
+    // Subtle vertical column separators (skip over group headers)
+    for &x in xs.iter().skip(1).take(xs.len().saturating_sub(2)) {
+        pen.line([x, top], [x, body_top], 0.16, RPT_LINE);
+        for r in 0..per {
+            let is_group = page_rows.get(r).map(|row| row.len() == 2 && row[0] == "#").unwrap_or(false);
+            if !is_group {
+                let ry0 = body_top + rh * r as f32;
+                pen.line([x, ry0], [x, ry0 + rh], 0.10, RPT_VLINE);
+            }
+        }
+    }
+
+    // ── 3. Summary Footer Bar ──
+    pen.rect([x0, body_bot], [x1, ftr_bot], 0.25, RPT_DARK, Some(RPT_SUB_BG));
+    pen.line([x0, body_bot], [x1, body_bot], 0.3, RPT_DARK);
+    let fy = (body_bot + ftr_bot) * 0.5;
+    pen.text(
+        [x0 + 3.0, fy],
+        2.1,
+        &format!("Quantities listed per single assembly (Build Qty: {qty} set). Verify part variants before procurement."),
+        Align::Left,
+        false,
+        RPT_MUTED,
+        false,
+    );
+    let ftr_right = format!(
+        "PAGE SUBTOTAL: {} PCS ({} ITEMS)   ·   PROJECT TOTAL: {} PCS ({} ITEMS)",
+        page_pcs, page_items, tot_pcs, tot_items
+    );
+    pen.text_bold([x1 - 3.0, fy], 2.2, &ftr_right, Align::Right, false, RPT_DARK);
+
+    // Outer table frame
+    pen.rect([x0, top], [x1, ftr_bot], 0.35, RPT_DARK, None);
+}
+
+/// Terminal Plan: redesigned modern vertical layout with TWO side-by-side tables (20 rows each =
+/// 40 terminals per page), symmetric Internal (Panel) ↔ Terminal ↔ External (Field) columns,
+/// ferrule numbers on both sides, vertical jumper bars, cable/hardware summary footer.
 fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::TermPage], pen: &mut dyn Pen) {
     let Some(tp) = pages.get(sheet.report_page as usize) else { return };
-    let x_left = p.frame.area_lo()[0];
-    let (x_lab, x_cols) = (54.8, 88.9);
-    let cw = crate::listpages::TERM_COL_W;
-    let x_end = 371.0;
-    let ys = [11.7, 16.8, 21.9, 27.0, 57.9, 119.0, 133.0, 145.8, 160.1, 224.7, 270.0];
-    // outline and row lines
-    pen.rect([x_left, ys[0]], [x_end, ys[10]], 0.3, INK, None);
-    for (i, y) in ys.iter().enumerate().skip(1).take(9) {
-        let from = if i <= 3 || i == 9 { x_left } else { x_lab };
-        pen.line([from, *y], [x_end, *y], 0.2, INK);
+    let sf = p.sheet_frame(sheet.id);
+    let lo = sf.area_lo();
+    let hi = sf.frame_hi();
+    let margin = 4.0;
+    let x0 = lo[0] + margin;
+    let x1 = hi[0] - margin;
+    let y0 = lo[1] + margin;
+    let y1 = sf.title_y() - margin;
+    let w = (x1 - x0).max(60.0);
+
+    let half_rows = crate::listpages::TERMS_PER_HALF;
+    let n_bridged = tp.cols.iter().filter(|c| c.jumper_next).count();
+    let n_spare = tp.cols.iter().filter(|c| c.internal.is_empty() && c.external.is_empty()).count();
+
+    // ── 1. Top Strip Header Banner ──
+    let ban_h = 13.0;
+    let ban_y1 = y0 + ban_h;
+    pen.rect([x0, y0], [x1, ban_y1], 0.3, RPT_DARK, Some(RPT_DARK));
+    pen.rect([x0, ban_y1 - 0.9], [x1, ban_y1], 0.0, RPT_ACCENT, Some(RPT_ACCENT));
+
+    pen.text_bold([x0 + 4.0, y0 + 3.4], 1.9, "TERMINAL PLAN  ·  INTERNAL / EXTERNAL WIRING & FERRULES", Align::Left, false, RPT_ACCENT);
+    let mut strip_title = format!("STRIP  {}", tp.strip);
+    if !tp.strip_desc.is_empty() {
+        strip_title.push_str(&format!("   —   {}", tp.strip_desc));
     }
-    pen.line([x_lab, ys[0]], [x_lab, ys[9]], 0.2, INK);
-    pen.line([x_cols, ys[0]], [x_cols, ys[10]], 0.2, INK);
-    // bottom cable table on the left, with the terminal-function label
-    for r in 1..6 {
-        let y = ys[9] + (ys[10] - ys[9]) * r as f32 / 6.0;
-        pen.line([x_left, y], [83.8, y], 0.15, INK);
-    }
-    pen.line([x_lab, ys[9]], [x_lab, ys[10]], 0.15, INK);
-    pen.line([83.8, ys[9]], [83.8, ys[10]], 0.15, INK);
-    for (y, a, b) in [(ys[2] + 2.6, "cable type", "cable designations"), (ys[9] + 2.0, "cable type", "cable designations")] {
-        pen.text([(x_left + x_lab) / 2.0 + 6.0, y], 1.4, a, Align::Center, false, INK, false);
-        pen.text([(x_lab + x_cols) / 2.0, y], 1.4, b, Align::Center, false, INK, false);
-    }
-    pen.text([86.3, (ys[9] + ys[10]) / 2.0], 1.5, "field cables", Align::Center, true, INK, false);
-    // the cables: panel-side ones in the two rows above the heading, field-side ones in the
-    // five rows under theirs; each terminal shows its core in the cable's row
-    let top_rows = [(ys[1] + ys[2]) / 2.0, (ys[0] + ys[1]) / 2.0];
-    let bottom_row = |k: usize| ys[9] + (ys[10] - ys[9]) * (k as f32 + 1.5) / 6.0;
-    for (k, (name, kind)) in tp.int_cables.iter().enumerate().take(2) {
-        pen.text([x_left + 1.5, top_rows[k]], 1.8, &fit(kind, x_lab - x_left - 3.0, 1.8), Align::Left, false, INK, false);
-        pen.text([x_lab + 1.5, top_rows[k]], 1.8, &fit(name, x_cols - x_lab - 3.0, 1.8), Align::Left, false, INK, false);
-    }
-    for (k, (name, kind)) in tp.ext_cables.iter().enumerate().take(5) {
-        pen.text([x_left + 1.5, bottom_row(k)], 1.8, &fit(kind, x_lab - x_left - 3.0, 1.8), Align::Left, false, INK, false);
-        pen.text([x_lab + 1.5, bottom_row(k)], 1.8, &fit(name, 83.8 - x_lab - 3.0, 1.8), Align::Left, false, INK, false);
-    }
-    // strip name, big and upright; its size and the page of the strip beside it
-    pen.text([31.7, (ys[3] + ys[9]) / 2.0], 3.4, "terminal strip", Align::Center, true, INK, false);
-    pen.text([45.6, (ys[3] + ys[9]) / 2.0], 6.5, &tp.strip, Align::Center, true, INK, false);
-    if tp.page_of[2] > 0 {
-        let mut info = format!("{} terminals", tp.page_of[2]);
-        if tp.page_of[1] > 1 {
-            info += &format!("  ·  page {} / {}", tp.page_of[0], tp.page_of[1]);
+    pen.text_bold([x0 + 4.0, y0 + 8.5], 4.0, &fit(&strip_title, w * 0.62, 4.0), Align::Left, false, RPT_WHITE);
+
+    let total_t = if tp.page_of[2] > 0 { tp.page_of[2] as usize } else { tp.cols.len() };
+    let page_no = tp.page_of[0].max(1);
+    let page_cnt = tp.page_of[1].max(1);
+    let stats = format!(
+        "TERMINALS: {}   ·   BRIDGES: {}   ·   SPARE: {}   ·   PAGE {} / {}",
+        total_t, n_bridged, n_spare, page_no, page_cnt
+    );
+    pen.text([x1 - 4.0, y0 + 6.5], 2.3, &fit(&stats, w * 0.36, 2.3), Align::Right, false, RPT_WHITE, true);
+
+    // ── 2. Two Vertical Tables Side by Side ──
+    let ftr_h = 11.5;
+    let tbl_y0 = ban_y1 + 2.2;
+    let tbl_y1 = y1 - ftr_h - 2.0;
+    let gap = 4.5;
+    let tw = (w - gap) * 0.5;
+    let tier1_h = 4.6;
+    let tier2_h = 5.2;
+    let hdr_h = tier1_h + tier2_h;
+    let body_h = (tbl_y1 - tbl_y0 - hdr_h).max(20.0);
+    let rh = body_h / half_rows as f32;
+
+    // 11 symmetric columns (41% Internal | 18% Terminal Center | 41% External)
+    let fracs = [0.08, 0.16, 0.08, 0.09, 0.045, 0.065, 0.07, 0.09, 0.09, 0.15, 0.08];
+    let heads = ["REF", "TARGET (INT)", "WIRE/SPEC", "FERRULE", "JMP", "TERM", "SIGNAL", "FERRULE", "WIRE/CABLE", "TARGET (EXT)", "FUNCTION"];
+
+    for half in 0..2usize {
+        let tx0 = x0 + half as f32 * (tw + gap);
+        let tx1 = tx0 + tw;
+        let mut xs = Vec::with_capacity(fracs.len() + 1);
+        let mut acc = tx0;
+        xs.push(acc);
+        for f in &fracs {
+            acc += tw * f;
+            xs.push(acc);
         }
-        pen.text([16.0, (ys[3] + ys[9]) / 2.0], 2.2, &info, Align::Center, true, INK, false);
-    }
-    // row labels
-    let lx = (x_lab + x_cols) / 2.0;
-    pen.text([lx - 1.4, (ys[3] + ys[4]) / 2.0], 1.6, "Placement in Schematics", Align::Center, true, INK, false);
-    pen.text([lx + 1.4, (ys[3] + ys[4]) / 2.0], 1.6, "function", Align::Center, true, INK, false);
-    pen.text([lx - 2.5, (ys[4] + ys[5]) / 2.0], 2.6, "target", Align::Center, true, INK, false);
-    pen.text([lx + 2.5, (ys[4] + ys[5]) / 2.0], 2.6, "internal", Align::Center, true, INK, false);
-    pen.text([lx, (ys[5] + ys[6]) / 2.0], 2.0, "jumpers", Align::Center, false, INK, false);
-    pen.text([lx, (ys[6] + ys[7]) / 2.0], 2.0, "terminal number", Align::Center, false, INK, false);
-    pen.text([lx, (ys[7] + ys[8]) / 2.0 - 1.4], 2.0, "wire number /", Align::Center, false, INK, false);
-    pen.text([lx, (ys[7] + ys[8]) / 2.0 + 1.4], 2.0, "potential", Align::Center, false, INK, false);
-    pen.text([lx - 2.5, (ys[8] + ys[9]) / 2.0], 2.6, "target", Align::Center, true, INK, false);
-    pen.text([lx + 2.5, (ys[8] + ys[9]) / 2.0], 2.6, "external", Align::Center, true, INK, false);
-    // one column per terminal
-    let th = 1.8;
-    // vertical lines of text side by side in a column, centred, reading upwards from `y`
-    let lines = |texts: &[String], cx: f32, y: f32, pen: &mut dyn Pen| {
-        let n = texts.len().min(3);
-        for (i, t) in texts.iter().take(3).enumerate() {
-            let x = cx + (i as f32 - (n as f32 - 1.0) / 2.0) * 2.6 + th * 0.35;
-            let s = if i == 2 && texts.len() > 3 { format!("{t} (+{})", texts.len() - 3) } else { t.clone() };
-            pen.text([x, y], th, &s, Align::Left, true, INK, false);
+        *xs.last_mut().unwrap() = tx1;
+
+        let body_y0 = tbl_y0 + hdr_h;
+
+        // Tier 1: Group Banner (INTERNAL | TERMINAL | EXTERNAL)
+        pen.rect([xs[0], tbl_y0], [xs[4], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_INT_BG));
+        pen.text_bold([(xs[0] + xs[4]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "INTERNAL (PANEL SIDE)", Align::Center, false, RPT_INT_INK);
+
+        pen.rect([xs[4], tbl_y0], [xs[7], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_DARK));
+        pen.text_bold([(xs[4] + xs[7]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "TERMINAL", Align::Center, false, RPT_WHITE);
+
+        pen.rect([xs[7], tbl_y0], [xs[11], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_EXT_BG));
+        pen.text_bold([(xs[7] + xs[11]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "EXTERNAL (FIELD SIDE)", Align::Center, false, RPT_EXT_INK);
+
+        // Tier 2: Column Headers
+        pen.rect([tx0, tbl_y0 + tier1_h], [tx1, body_y0], 0.18, RPT_DARK, Some(RPT_SUB_BG));
+        let h_cy = tbl_y0 + tier1_h + tier2_h * 0.5;
+        let hdr_th = (1.75 * (tw / 185.0).clamp(0.76, 1.05)).clamp(1.35, 1.85);
+        for (ci, h) in heads.iter().enumerate() {
+            let cx = (xs[ci] + xs[ci + 1]) * 0.5;
+            let col = if ci == 3 || ci == 7 {
+                NUM_INK
+            } else if ci == 6 {
+                SIG_INK
+            } else {
+                RPT_DARK
+            };
+            pen.text_bold([cx, h_cy], hdr_th, &fit(h, xs[ci + 1] - xs[ci] - 0.8, hdr_th), Align::Center, false, col);
         }
-    };
-    for (i, t) in tp.cols.iter().enumerate() {
-        let x = x_cols + cw * i as f32;
-        pen.line([x + cw, ys[0]], [x + cw, ys[10]], 0.15, INK);
-        let cx = x + cw / 2.0;
-        let mut place = vec![t.placement.clone()];
-        if !t.function.is_empty() {
-            place.push(fit(&t.function, ys[4] - ys[3] - 3.0, th));
-        }
-        lines(&place, cx - th * 0.35, ys[4] - 1.5, pen);
-        lines(&t.internal, cx - th * 0.35, ys[5] - 1.0, pen);
-        if t.jumper_next {
-            let jy = (ys[5] + ys[6]) / 2.0;
-            pen.circle([cx, jy], 0.9, 0.2, INK, Some(INK));
-            pen.line([cx, jy], [cx + cw, jy], 0.4, INK);
-            pen.circle([cx + cw, jy], 0.9, 0.2, INK, Some(INK));
-        }
-        pen.text([cx, (ys[6] + ys[7]) / 2.0], 2.4, &t.number, Align::Center, true, INK, false);
-        pen.text([cx, (ys[7] + ys[8]) / 2.0], th, &t.potential, Align::Center, true, INK, false);
-        lines(&t.external, cx - th * 0.35, ys[9] - 1.0, pen);
-        for (k, core) in &t.int_cores {
-            if *k < 2 {
-                pen.text([cx, top_rows[*k]], 1.7, core, Align::Center, false, INK, false);
+        pen.line([tx0, body_y0], [tx1, body_y0], 0.35, RPT_DARK);
+
+        // Rows for this half (0..20 or 20..40)
+        for r in 0..half_rows {
+            let global_i = half * half_rows + r;
+            let ry0 = body_y0 + rh * r as f32;
+            let ry1 = ry0 + rh;
+            let ym = (ry0 + ry1) * 0.5;
+
+            if r % 2 == 1 {
+                pen.rect([tx0, ry0], [tx1, ry1], 0.0, RPT_ZEBRA, Some(RPT_ZEBRA));
             }
-        }
-        for (k, core) in &t.ext_cores {
-            if *k < 5 {
-                pen.text([cx, bottom_row(*k)], 1.7, core, Align::Center, false, INK, false);
+            // Subtle center terminal spine shading on Term column
+            pen.rect([xs[5], ry0], [xs[6], ry1], 0.0, RPT_TERM_BG, Some(RPT_TERM_BG));
+
+            if let Some(t) = tp.cols.get(global_i) {
+                let th = (rh * 0.23).clamp(1.55, 2.05);
+                let th_sm = (th * 0.90).clamp(1.45, 1.85);
+
+                // PE / Earth terminal green-yellow accent stripe on left edge of Term cell
+                let is_pe = t.number.eq_ignore_ascii_case("PE")
+                    || t.signal.eq_ignore_ascii_case("PE")
+                    || t.number.eq_ignore_ascii_case("GND")
+                    || t.signal.eq_ignore_ascii_case("GND");
+                if is_pe {
+                    pen.rect([xs[5], ry0], [xs[5] + 1.0, ym], 0.0, RPT_PE_G, Some(RPT_PE_G));
+                    pen.rect([xs[5], ym], [xs[5] + 1.0, ry1], 0.0, RPT_PE_Y, Some(RPT_PE_Y));
+                }
+
+                // Col 0: Ref (/sheet.zone)
+                if !t.placement.is_empty() {
+                    pen.text([(xs[0] + xs[1]) * 0.5, ym], th_sm, &fit(&t.placement, xs[1] - xs[0] - 1.2, th_sm), Align::Center, false, RPT_MUTED, true);
+                }
+                // Col 1: Internal target(s)
+                if !t.internal.is_empty() {
+                    let s = t.internal.join(", ");
+                    draw_cell_lines(pen, xs[1] + 1.2, ry0, ry1, xs[2] - xs[1] - 2.4, th, &s, Align::Left, INK, true, false);
+                }
+                // Col 2: Internal wire spec / cable core
+                let int_wire = if !t.int_cores.is_empty() {
+                    t.int_cores
+                        .iter()
+                        .filter_map(|(k, core)| tp.int_cables.get(*k).map(|(cn, _)| format!("{cn}:{core}")))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    t.int_spec.clone()
+                };
+                if !int_wire.is_empty() {
+                    draw_cell_lines(pen, (xs[2] + xs[3]) * 0.5, ry0, ry1, xs[3] - xs[2] - 1.2, th_sm, &int_wire, Align::Center, RPT_MUTED, true, false);
+                }
+                // Col 3: Internal Ferrule No.
+                let int_ferr = if !t.int_ferrules.is_empty() {
+                    t.int_ferrules.join(" / ")
+                } else if !t.internal.is_empty() && !t.potential.is_empty() && !t.potential.starts_with('#') {
+                    t.potential.clone()
+                } else {
+                    String::new()
+                };
+                if !int_ferr.is_empty() {
+                    draw_cell_lines(pen, (xs[3] + xs[4]) * 0.5, ry0, ry1, xs[4] - xs[3] - 1.4, th, &int_ferr, Align::Center, NUM_INK, true, true);
+                }
+
+                // Col 4: Vertical Jumper / Bridge graphic
+                let jx = (xs[4] + xs[5]) * 0.5;
+                let prev_jumped = global_i > 0 && tp.cols.get(global_i - 1).map(|c| c.jumper_next).unwrap_or(false);
+                if prev_jumped || t.jumper_next {
+                    pen.circle([jx, ym], 0.85, 0.2, RPT_JUMPER, Some(RPT_JUMPER));
+                }
+                if t.jumper_next {
+                    if r + 1 < half_rows {
+                        pen.line([jx, ym], [jx, ym + rh], 0.55, RPT_JUMPER);
+                    } else {
+                        // Bridge continues to top of right table
+                        pen.line([jx, ym], [jx, ry1 - 0.8], 0.45, RPT_JUMPER);
+                        pen.text_bold([jx + 2.0, ry1 - 1.5], 1.5, "→", Align::Center, false, RPT_JUMPER);
+                    }
+                }
+                if prev_jumped && r == 0 && half == 1 {
+                    pen.line([jx, ry0 + 0.8], [jx, ym], 0.45, RPT_JUMPER);
+                }
+
+                // Col 5: Terminal Number (bold focal point)
+                pen.text_bold([(xs[5] + xs[6]) * 0.5, ym], (th * 1.15).min(2.4), &fit(&t.number, xs[6] - xs[5] - 1.4, 2.2), Align::Center, false, RPT_DARK);
+
+                // Col 6: Signal / Potential
+                let sig = if !t.signal.is_empty() {
+                    t.signal.as_str()
+                } else if !t.potential.starts_with('#') {
+                    t.potential.as_str()
+                } else {
+                    ""
+                };
+                if !sig.is_empty() {
+                    draw_cell_lines(pen, (xs[6] + xs[7]) * 0.5, ry0, ry1, xs[7] - xs[6] - 1.2, th_sm, sig, Align::Center, SIG_INK, true, false);
+                }
+
+                // Col 7: External Ferrule No.
+                let ext_ferr = if !t.ext_ferrules.is_empty() {
+                    t.ext_ferrules.join(" / ")
+                } else if !t.external.is_empty() && !t.potential.is_empty() && !t.potential.starts_with('#') {
+                    t.potential.clone()
+                } else {
+                    String::new()
+                };
+                if !ext_ferr.is_empty() {
+                    draw_cell_lines(pen, (xs[7] + xs[8]) * 0.5, ry0, ry1, xs[8] - xs[7] - 1.4, th, &ext_ferr, Align::Center, NUM_INK, true, true);
+                }
+
+                // Col 8: External Wire Spec / Field Cable & Core
+                let ext_wire = if !t.ext_cores.is_empty() {
+                    t.ext_cores
+                        .iter()
+                        .filter_map(|(k, core)| tp.ext_cables.get(*k).map(|(cn, _)| format!("{cn}:{core}")))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                } else {
+                    t.ext_spec.clone()
+                };
+                if !ext_wire.is_empty() {
+                    draw_cell_lines(pen, (xs[8] + xs[9]) * 0.5, ry0, ry1, xs[9] - xs[8] - 1.2, th_sm, &ext_wire, Align::Center, RPT_MUTED, true, false);
+                }
+
+                // Col 9: External target(s)
+                if !t.external.is_empty() {
+                    let s = t.external.join(", ");
+                    draw_cell_lines(pen, xs[9] + 1.2, ry0, ry1, xs[10] - xs[9] - 2.4, th, &s, Align::Left, INK, true, false);
+                }
+
+                // Col 10: Circuit / Terminal Function
+                if !t.function.is_empty() {
+                    draw_cell_lines(pen, xs[10] + 1.2, ry0, ry1, xs[11] - xs[10] - 2.0, th_sm, &t.function, Align::Left, RPT_MUTED, false, false);
+                }
+            } else {
+                // Spare / unused form slot marker
+                pen.text([(xs[5] + xs[6]) * 0.5, ym], 1.6, "·", Align::Center, false, RPT_LINE, false);
             }
+
+            pen.line([tx0, ry1], [tx1, ry1], 0.12, RPT_LINE);
         }
+
+        // Vertical dividers: strong lines flanking the Terminal Center spine, subtle hairlines elsewhere
+        for ci in 1..xs.len() - 1 {
+            let is_spine = ci == 4 || ci == 7;
+            pen.line(
+                [xs[ci], if is_spine { tbl_y0 } else { tbl_y0 + tier1_h }],
+                [xs[ci], tbl_y1],
+                if is_spine { 0.30 } else { 0.11 },
+                if is_spine { RPT_DARK } else { RPT_VLINE },
+            );
+        }
+        // Outer table frame
+        pen.rect([tx0, tbl_y0], [tx1, tbl_y1], 0.35, RPT_DARK, None);
     }
-    // terminal types on the right
-    pen.text([377.0, 225.0], 2.4, "Terminal type", Align::Left, true, INK, false);
-    for (i, ty) in tp.types.iter().enumerate() {
-        let x = 383.0 + 6.0 * i as f32;
-        pen.line([x + 3.0, 65.0], [x + 3.0, 200.0], 0.15, INK);
-        pen.text([x, 195.0], 2.0, ty, Align::Left, true, INK, false);
-        pen.text([x + 1.5, 210.0], 1.6, "terminal", Align::Left, true, INK, false);
+
+    // ── 3. Bottom Hardware, Cables & Legend Footer ──
+    let fy0 = tbl_y1 + 2.0;
+    let fy1 = y1;
+    let fmid = (fy0 + fy1) * 0.5;
+    pen.rect([x0, fy0], [x1, fy1], 0.25, RPT_DARK, Some(RPT_SUB_BG));
+
+    let x_cables = x0 + w * 0.38;
+    let x_legend = x0 + w * 0.78;
+    pen.line([x_cables, fy0], [x_cables, fy1], 0.18, RPT_LINE);
+    pen.line([x_legend, fy0], [x_legend, fy1], 0.18, RPT_LINE);
+
+    // Block A: Terminal Block Types / Hardware
+    pen.text_bold([x0 + 2.5, fy0 + 3.0], 1.8, "TERMINAL BLOCK TYPES", Align::Left, false, RPT_DARK);
+    let types_str = if tp.types.is_empty() { "—".to_string() } else { tp.types.join("   ·   ") };
+    pen.text([x0 + 2.5, fy0 + 7.5], 2.0, &fit(&types_str, x_cables - x0 - 5.0, 2.0), Align::Left, false, INK, true);
+
+    // Block B: Panel & Field Cables
+    pen.text_bold([x_cables + 2.5, fy0 + 3.0], 1.8, "CONNECTED CABLES", Align::Left, false, RPT_DARK);
+    let mut cab_parts = vec![];
+    for (n, k) in &tp.int_cables {
+        cab_parts.push(if k.is_empty() { format!("Int: {n}") } else { format!("Int: {n} ({k})") });
     }
+    for (n, k) in &tp.ext_cables {
+        cab_parts.push(if k.is_empty() { format!("Field: {n}") } else { format!("Field: {n} ({k})") });
+    }
+    let cab_str = if cab_parts.is_empty() { "Individual panel / field conductors".to_string() } else { cab_parts.join("   ·   ") };
+    pen.text([x_cables + 2.5, fy0 + 7.5], 2.0, &fit(&cab_str, x_legend - x_cables - 5.0, 2.0), Align::Left, false, INK, true);
+
+    // Block C: Visual Legend
+    pen.text_bold([x_legend + 2.5, fy0 + 3.0], 1.8, "LEGEND", Align::Left, false, RPT_DARK);
+    let leg_w = (x1 - x_legend).max(30.0);
+    let leg_th = (1.8 * (leg_w / 80.0).clamp(0.75, 1.0)).clamp(1.4, 1.8);
+    let ly = fmid + 1.8;
+    let l1 = x_legend + 3.0;
+    pen.circle([l1, ly], 0.7, 0.2, RPT_JUMPER, Some(RPT_JUMPER));
+    pen.line([l1, ly], [l1 + 4.0, ly], 0.48, RPT_JUMPER);
+    pen.circle([l1 + 4.0, ly], 0.7, 0.2, RPT_JUMPER, Some(RPT_JUMPER));
+    pen.text([l1 + 5.8, ly], leg_th, "Bridge", Align::Left, false, RPT_MUTED, false);
+
+    let l2 = x_legend + leg_w * 0.34;
+    pen.text_bold([l2, ly], leg_th, "W#", Align::Left, false, NUM_INK);
+    pen.text([l2 + 4.8, ly], leg_th, "Ferrule", Align::Left, false, RPT_MUTED, false);
+
+    let l3 = x_legend + leg_w * 0.66;
+    pen.rect([l3, ly - 1.1], [l3 + 1.1, ly], 0.0, RPT_PE_G, Some(RPT_PE_G));
+    pen.rect([l3, ly], [l3 + 1.1, ly + 1.1], 0.0, RPT_PE_Y, Some(RPT_PE_Y));
+    pen.text([l3 + 2.4, ly], leg_th, "PE Earth", Align::Left, false, RPT_MUTED, false);
 }
 
 /// Other lists: a plain table.
@@ -2291,14 +2742,23 @@ impl Pen for PdfPen {
         self.ops += &format!("{ax:.2} {ay:.2} m {bx:.2} {by:.2} l S\n");
     }
     fn rect(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb, fill: Option<Rgb>) {
-        self.stroke_cfg(w, c);
         let (ax, ay) = self.pt(a);
         let (bx, by) = self.pt(b);
-        let op = if let Some(f) = fill {
-            self.fill_cfg(f);
-            "B"
-        } else {
-            "S"
+        let op = match (w > 0.0, fill) {
+            (true, Some(f)) => {
+                self.stroke_cfg(w, c);
+                self.fill_cfg(f);
+                "B"
+            }
+            (false, Some(f)) => {
+                self.fill_cfg(f);
+                "f"
+            }
+            (true, None) => {
+                self.stroke_cfg(w, c);
+                "S"
+            }
+            (false, None) => return,
         };
         self.ops += &format!("{:.2} {:.2} {:.2} {:.2} re {op}\n", ax.min(bx), ay.min(by), (bx - ax).abs(), (by - ay).abs());
     }
