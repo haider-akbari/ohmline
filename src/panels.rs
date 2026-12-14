@@ -1330,12 +1330,13 @@ impl App {
         });
         self.bottom_tab = tab;
 
-        let avail = (ui.available_height() - 2.0).max(32.0);
         let mut goto: Option<(Id, Option<[f32; 2]>)> = None;
         egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-            ui.set_min_height(avail);
+            // Measure inside the frame so its vertical inner_margin (6 px) never feeds back
+            // into the resizable bottom panel and causes it to creep upward every frame.
+            let inner_h = ui.available_height().max(20.0);
             ui.set_width(ui.available_width());
-            egui::ScrollArea::both().id_salt("msg_scroll").max_height((avail - 6.0).max(24.0)).auto_shrink([false, false]).stick_to_bottom(self.bottom_tab == BottomTab::Messages).show(ui, |ui| {
+            egui::ScrollArea::both().id_salt("msg_scroll").max_height(inner_h).auto_shrink([false, false]).stick_to_bottom(self.bottom_tab == BottomTab::Messages).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 match self.bottom_tab {
                     BottomTab::Messages => {

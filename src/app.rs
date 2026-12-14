@@ -3281,6 +3281,8 @@ impl eframe::App for App {
                 .frame(dock_frame)
                 .resizable(true)
                 .default_size(116.0)
+                .min_size(72.0)
+                .max_size(420.0)
                 .show(ui, |ui| self.bottom_area(ui));
         } else {
             egui::Panel::bottom("output_strip").frame(bar_frame).exact_size(20.0).show(ui, |ui| {
@@ -4781,6 +4783,52 @@ mod tests {
         assert_eq!(
             crate::render::expand_frame_text(&app.project, app.project.sheet(cover_id).unwrap(), "{attr:Description}"),
             "NEW MOTOR CONTROL SUITE"
+        );
+    }
+
+    #[test]
+    fn bottom_output_drawer_does_not_creep_up_across_frames() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.layout.output = true;
+        // Seed many log lines so the scroll area has overflowing content
+        for i in 0..40 {
+            app.messages.push(format!("I - Message line {i}"));
+        }
+        let mut heights = Vec::new();
+        for tab in [super::BottomTab::Messages, super::BottomTab::Results] {
+            app.bottom_tab = tab;
+            for _ in 0..15 {
+                let mut h = 0.0f32;
+                let pal = app.palette();
+                let dock_frame = eframe::egui::Frame::new()
+                    .fill(pal.panel)
+                    .stroke(eframe::egui::Stroke::new(1.0, pal.seam))
+                    .inner_margin(eframe::egui::Margin::symmetric(4, 4));
+                let mut out = ctx.run_ui(
+                    eframe::egui::RawInput {
+                        screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1400.0, 900.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let resp = eframe::egui::Panel::bottom("output")
+                            .frame(dock_frame)
+                            .resizable(true)
+                            .default_size(116.0)
+                            .show(ui, |ui| app.bottom_area(ui));
+                        h = resp.response.rect.height();
+                        eframe::egui::CentralPanel::default().show(ui, |_| {});
+                    },
+                );
+                out.textures_delta.clear();
+                heights.push(h);
+            }
+        }
+        let first = heights[1]; // frame 0 initializes panel state; frame 1+ must stay stable
+        let last = *heights.last().unwrap();
+        assert!(
+            (last - first).abs() < 1.0 && last < 150.0,
+            "bottom drawer crept upward across frames: first={first:.1}, last={last:.1}, heights={heights:?}"
         );
     }
 }
