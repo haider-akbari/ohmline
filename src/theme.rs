@@ -324,6 +324,7 @@ pub fn apply_visuals(ctx: &egui::Context, theme: UiTheme) {
     let p = theme.palette();
     ctx.set_visuals(if p.is_dark { egui::Visuals::dark() } else { egui::Visuals::light() });
     ctx.all_styles_mut(|s| {
+        s.interaction.selectable_labels = false;
         s.spacing.item_spacing = Vec2::new(6.0, 4.0);
         s.spacing.button_padding = Vec2::new(7.0, 2.5);
         s.spacing.interact_size.y = 20.0;
