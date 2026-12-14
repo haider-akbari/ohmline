@@ -130,7 +130,7 @@ pub(crate) struct SheetDraft {
     pub mixed: [bool; 6],
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LeftTab {
     Sheet,
     Devices,
@@ -138,11 +138,26 @@ pub(crate) enum LeftTab {
     PanelNotPlaced,
     Signals,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RightTab {
     Component,
     Symbol,
     Misc,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RightDockMode {
+    Library,
+    Inspector,
+    Split,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RibbonPanel {
+    /// Follows the active drafting tool automatically.
+    Auto,
+    /// Wire Numbering options ribbon.
+    WireNum,
+    /// Signal Numbering options ribbon.
+    SignalNum,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum BottomTab {
@@ -433,6 +448,17 @@ pub struct App {
     /// Web build: the tab title and dirty flag last handed to the page.
     #[cfg(target_arch = "wasm32")]
     pub(crate) web_state: (String, bool),
+    /// Active 2-tone UI theme (Light CAD White+Red by default).
+    pub(crate) ui_theme: crate::theme::UiTheme,
+    /// Independent schematic paper surface mode (White by default).
+    pub(crate) paper_mode: crate::theme::PaperMode,
+    /// Right dock view mode: Library (default), Inspector, or Split.
+    pub(crate) right_dock_mode: RightDockMode,
+    /// Optional non-tool ribbon mode (Wire Numbering / Signal Numbering).
+    pub(crate) ribbon_panel: RibbonPanel,
+    /// Ctrl+K Command Palette visibility and search query.
+    pub(crate) show_cmd_palette: bool,
+    pub(crate) cmd_palette_query: String,
 }
 
 /// Web build: what the "Component database" question on load offers.
@@ -462,7 +488,9 @@ pub(crate) struct NewSheetDraft {
 
 impl App {
     pub fn new(ctx: &egui::Context, shot: Option<PathBuf>, open: Option<PathBuf>) -> Self {
-        setup_style(ctx);
+        let ui_theme: crate::theme::UiTheme = crate::prefs::load("ui_theme").unwrap_or_default();
+        let paper_mode: crate::theme::PaperMode = crate::prefs::load("paper_mode").unwrap_or_else(|| ui_theme.default_paper());
+        crate::theme::apply_visuals(ctx, ui_theme);
         crate::menus::set_show_planned(crate::prefs::load("show_planned").unwrap_or(false));
         let lib_path = std::env::current_exe()
             .ok()
@@ -672,7 +700,30 @@ impl App {
             after_save: None,
             #[cfg(target_arch = "wasm32")]
             web_state: (String::new(), false),
+            ui_theme,
+            paper_mode,
+            right_dock_mode: RightDockMode::Library,
+            ribbon_panel: RibbonPanel::Auto,
+            show_cmd_palette: false,
+            cmd_palette_query: String::new(),
         }
+    }
+
+    pub(crate) fn palette(&self) -> crate::theme::Palette {
+        self.ui_theme.palette()
+    }
+
+    pub(crate) fn set_theme(&mut self, ctx: &egui::Context, theme: crate::theme::UiTheme) {
+        self.ui_theme = theme;
+        self.paper_mode = theme.default_paper();
+        crate::theme::apply_visuals(ctx, theme);
+        crate::prefs::store("ui_theme", &theme);
+        crate::prefs::store("paper_mode", &self.paper_mode);
+    }
+
+    pub(crate) fn set_paper(&mut self, paper: crate::theme::PaperMode) {
+        self.paper_mode = paper;
+        crate::prefs::store("paper_mode", &paper);
     }
 
     pub(crate) fn log(&mut self, s: impl Into<String>) {
@@ -2089,48 +2140,85 @@ impl App {
         if self.open_sheets.is_empty() {
             return;
         }
+        let pal = self.palette();
         let mut goto = None;
         let mut close = None;
         let mut close_others = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            let tabs: Vec<(Id, String, String)> = self
-                .open_sheets
-                .iter()
-                .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
-                .collect();
-            for (id, name, title) in tabs {
-                let active = id == self.cur_sheet;
-                let bg = if active { Color32::WHITE } else { Color32::from_rgb(224, 224, 224) };
-                let stroke = Stroke::new(1.0, if active { Color32::from_rgb(160, 160, 160) } else { Color32::from_rgb(196, 196, 196) });
-                egui::Frame::new()
-                    .fill(bg)
-                    .stroke(stroke)
-                    .inner_margin(egui::Margin::symmetric(6, 2))
-                    .show(ui, |ui| {
-                        let r = ui
-                            .add(egui::Label::new(egui::RichText::new(format!("Sheet {name}")).strong().color(if active { Color32::BLACK } else { Color32::from_rgb(60, 60, 60) })).sense(Sense::click()))
-                            .on_hover_text(format!("Sheet {name} – {title} (middle-click or × to close)"));
-                        if r.clicked() {
-                            goto = Some(id);
+        egui::Frame::new()
+            .fill(pal.bar)
+            .stroke(Stroke::new(1.0, pal.seam))
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let tabs: Vec<(Id, String, String)> = self
+                        .open_sheets
+                        .iter()
+                        .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
+                        .collect();
+                    for (id, name, title) in tabs {
+                        let active = id == self.cur_sheet;
+                        let bg = if active { pal.panel } else { pal.bar };
+                        let stroke = Stroke::new(1.0, if active { pal.border_hi } else { Color32::TRANSPARENT });
+                        let frame_resp = egui::Frame::new()
+                            .fill(bg)
+                            .stroke(stroke)
+                            .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                let label_txt = if title.is_empty() { format!("Sheet {name}") } else { format!("{name} · {title}") };
+                                let r = ui
+                                    .add(
+                                        egui::Label::new(
+                                            egui::RichText::new(label_txt)
+                                                .strong()
+                                                .color(if active { pal.text } else { pal.muted }),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_text(format!("Sheet {name} – {title} (middle-click or × to close)"));
+                                if r.clicked() {
+                                    goto = Some(id);
+                                }
+                                if r.middle_clicked() {
+                                    close = Some(id);
+                                }
+                                r.context_menu(|ui| {
+                                    if crate::menus::item(ui, "Close", "Ctrl+F4", true) {
+                                        close = Some(id);
+                                    }
+                                    if crate::menus::item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
+                                        close_others = Some(id);
+                                    }
+                                });
+                                if ui.add(egui::Button::new(egui::RichText::new("×").small().color(pal.muted)).frame(false)).on_hover_text("Close sheet").clicked() {
+                                    close = Some(id);
+                                }
+                            });
+                        if active {
+                            let rr = frame_resp.response.rect;
+                            ui.painter().line_segment([pos2(rr.min.x + 1.0, rr.min.y + 1.0), pos2(rr.max.x - 1.0, rr.min.y + 1.0)], Stroke::new(2.0, pal.accent));
                         }
-                        if r.middle_clicked() {
-                            close = Some(id);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(s) = self.project.sheet(self.cur_sheet) {
+                            let sf = self.project.sheet_frame(s.id);
+                            let sz = sf.size();
+                            ui.label(egui::RichText::new(format!("{} · {:.0}×{:.0} mm", sf.name, sz[0], sz[1])).monospace().small().color(pal.muted));
                         }
-                        r.context_menu(|ui| {
-                            if crate::menus::item(ui, "Close", "Ctrl+F4", true) {
-                                close = Some(id);
+                        if !self.stale_reports.is_empty() {
+                            let n = self.stale_reports.len();
+                            if ui
+                                .add(egui::Button::new(egui::RichText::new(format!("↻ {n} Report Stale")).small().color(pal.warn)).fill(pal.warn_soft).stroke(Stroke::new(1.0, pal.warn)))
+                                .on_hover_text("Tools ▸ Regenerate Reports")
+                                .clicked()
+                            {
+                                self.regenerate_reports(false);
                             }
-                            if crate::menus::item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
-                                close_others = Some(id);
-                            }
-                        });
-                        if ui.add(egui::Button::new(egui::RichText::new("×").small()).frame(false)).on_hover_text("Close sheet").clicked() {
-                            close = Some(id);
                         }
                     });
-            }
-        });
+                });
+            });
         if let Some(id) = goto {
             self.goto_sheet(id);
         }
@@ -2144,6 +2232,7 @@ impl App {
 
     pub(crate) fn canvas(&mut self, ui: &mut egui::Ui) {
         self.sheet_tab_bar(ui);
+        let pal = self.palette();
         let (resp, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         self.canvas_rect = resp.rect;
         let rect = resp.rect;
@@ -2159,7 +2248,7 @@ impl App {
             resp.request_focus();
             self.focus_canvas = false;
         }
-        painter.rect_filled(rect, 0.0, CANVAS_BG);
+        painter.rect_filled(rect, 0.0, pal.stage);
         if self.cur_sheet == 0 || self.project.sheet(self.cur_sheet).is_none() {
             self.mouse_mm = None;
             painter.text(
@@ -2167,7 +2256,7 @@ impl App {
                 egui::Align2::CENTER_CENTER,
                 "No sheet open — double-click a sheet in the Sheets tree to open it",
                 FontId::proportional(14.0),
-                Color32::from_rgb(100, 100, 100),
+                pal.muted,
             );
             return;
         }
@@ -2231,20 +2320,21 @@ impl App {
 
         let sf = self.project.sheet_frame(self.cur_sheet);
         let paper = Rect::from_min_max(self.to_screen(rect, [0.0, 0.0]), self.to_screen(rect, sf.size()));
-        painter.rect_filled(paper.translate(vec2(3.0, 3.0)), 0.0, Color32::from_rgb(190, 190, 190));
-        painter.rect_filled(paper, 0.0, Color32::WHITE);
+        painter.rect_filled(paper.translate(vec2(4.0, 4.0)), 0.0, self.paper_mode.shadow(pal.is_dark));
+        painter.rect_filled(paper, 0.0, self.paper_mode.bg());
         // the paper edge, also where a frame's own border runs on it (A3 / cover)
-        painter.rect_stroke(paper, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 70, 70)), StrokeKind::Inside);
+        painter.rect_stroke(paper, 0.0, Stroke::new(1.0, self.paper_mode.edge()), StrokeKind::Inside);
         if self.show_grid && self.zoom > 3.0 {
             let g = self.project.settings.grid_mm;
             let step = if self.zoom * g < 8.0 { g * 4.0 } else { g };
+            let grid_col = self.paper_mode.grid();
             let mut x = (sf.frame_lo()[0] / step).ceil() * step;
             while x < sf.frame_hi()[0] {
                 let mut y = (sf.frame_lo()[1] / step).ceil() * step;
                 while y < sf.title_y() {
                     let sp = self.to_screen(rect, [x, y]);
                     if rect.contains(sp) {
-                        painter.rect_filled(Rect::from_center_size(sp, vec2(1.0, 1.0)), 0.0, Color32::from_rgb(175, 175, 175));
+                        painter.rect_filled(Rect::from_center_size(sp, vec2(1.0, 1.0)), 0.0, grid_col);
                     }
                     y += step;
                 }
@@ -2254,7 +2344,9 @@ impl App {
         let clip = painter.with_clip_rect(rect);
         let origin = self.to_screen(rect, [0.0, 0.0]);
         let mut pen = EguiPen { painter: clip.clone(), origin, z: self.zoom, open_ends: self.mark_open_ends };
-        render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
+        crate::theme::with_paper(self.paper_mode, || {
+            render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
+        });
 
         if let Some(k) = self.hi_net {
             for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
@@ -2360,7 +2452,7 @@ pub(crate) struct EguiPen {
 }
 
 pub(crate) fn c32(c: Rgb) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
+    crate::theme::map_paper_rgb(c, crate::theme::active_paper())
 }
 
 /// Is the closed outline convex (every turn the same way)?
@@ -3052,26 +3144,42 @@ impl eframe::App for App {
             self.last_title = title;
         }
 
-        let bar = egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 1));
-        egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbars").frame(bar).show(ui, |ui| self.toolbars(ui));
+        let pal = self.palette();
+        let bar_frame = egui::Frame::new()
+            .fill(pal.bar)
+            .stroke(Stroke::new(1.0, pal.seam))
+            .inner_margin(egui::Margin::symmetric(6, 2));
+        let cmd_frame = egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.seam))
+            .inner_margin(egui::Margin::symmetric(6, 3));
+        let opt_frame = egui::Frame::new()
+            .fill(pal.sub)
+            .stroke(Stroke::new(1.0, pal.seam))
+            .inner_margin(egui::Margin::symmetric(8, 3));
+        let dock_frame = egui::Frame::new()
+            .fill(pal.panel)
+            .stroke(Stroke::new(1.0, pal.seam))
+            .inner_margin(egui::Margin::symmetric(4, 4));
+
+        egui::Panel::top("menu").frame(bar_frame).show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("command_bar").frame(cmd_frame).show(ui, |ui| self.command_bar(ui));
+        egui::Panel::top("options_bar").frame(opt_frame).show(ui, |ui| self.context_options_bar(ui));
         if self.show_status {
-            egui::Panel::bottom("status").frame(bar).exact_size(22.0).show(ui, |ui| self.status_bar(ui));
+            egui::Panel::bottom("status").frame(bar_frame).exact_size(24.0).show(ui, |ui| self.status_bar(ui));
         }
-        egui::Panel::bottom("gfxbar").frame(bar).exact_size(30.0).show(ui, |ui| self.graphics_bar(ui));
-        egui::Panel::bottom("shapebar").frame(bar).exact_size(30.0).show(ui, |ui| self.shape_bar(ui));
         // collapsible side panels: × closes one, the strip left at its edge opens it again
         let mut l = self.layout;
         if l.output {
             egui::Panel::bottom("output")
-                .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+                .frame(dock_frame)
                 .resizable(true)
-                .default_size(222.0)
+                .default_size(116.0)
                 .show(ui, |ui| self.bottom_area(ui));
         } else {
-            egui::Panel::bottom("output_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
+            egui::Panel::bottom("output_strip").frame(bar_frame).exact_size(20.0).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if Self::panel_strip(ui, "▴ Messages", "Show the messages and tables") {
+                    if Self::panel_strip(ui, "▴ Verify & Messages", "Show the diagnostics and messages drawer") {
                         l.output = true;
                     }
                 });
@@ -3079,12 +3187,12 @@ impl eframe::App for App {
         }
         if l.tree {
             egui::Panel::left("tree")
-                .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+                .frame(dock_frame)
                 .resizable(true)
-                .default_size(372.0)
+                .default_size(320.0)
                 .show(ui, |ui| self.left_panel(ui));
         } else {
-            egui::Panel::left("tree_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
+            egui::Panel::left("tree_strip").frame(bar_frame).exact_size(20.0).show(ui, |ui| {
                 if Self::panel_strip(ui, "▸", "Show the project tree") {
                     l.tree = true;
                 }
@@ -3092,13 +3200,13 @@ impl eframe::App for App {
         }
         if l.database {
             egui::Panel::right("database")
-                .frame(egui::Frame::new().fill(PANEL_BG).inner_margin(egui::Margin::symmetric(4, 4)))
+                .frame(dock_frame)
                 .resizable(true)
-                .default_size(366.0)
+                .default_size(340.0)
                 .show(ui, |ui| self.right_panel(ui));
         } else {
-            egui::Panel::right("database_strip").frame(bar).exact_size(18.0).show(ui, |ui| {
-                if Self::panel_strip(ui, "◂", "Show the component database") {
+            egui::Panel::right("database_strip").frame(bar_frame).exact_size(20.0).show(ui, |ui| {
+                if Self::panel_strip(ui, "◂", "Show the component database & inspector") {
                     l.database = true;
                 }
             });
@@ -3113,9 +3221,10 @@ impl eframe::App for App {
             self.focus_saved = None;
             self.set_layout(l);
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS_BG)).show(ui, |ui| self.canvas(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.stage)).show(ui, |ui| self.canvas(ui));
 
         self.dialogs(&ctx);
+        self.cmd_palette_dialog(&ctx);
         self.file_guard(&ctx);
         self.renumber_dialog(&ctx);
         self.folder_props_dialog(&ctx);
@@ -4404,6 +4513,40 @@ mod tests {
         if let Ok(dir) = std::env::var("OHMLINE_TEST_PDF_DIR") {
             let _ = std::fs::write(std::path::Path::new(&dir).join("daci.pdf"), &pdf);
         }
+    }
+
+    #[test]
+    fn modern_ui_themes_and_paper_modes_default_to_light_white_red() {
+        use crate::theme::{map_paper_rgb, PaperMode, UiTheme};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        // Default: Light CAD (White + Red) + White Paper, Sheets left tab, Library right dock
+        assert_eq!(app.ui_theme, UiTheme::WhiteRed);
+        assert_eq!(app.paper_mode, PaperMode::White);
+        assert_eq!(app.left_tab, super::LeftTab::Sheet);
+        assert_eq!(app.right_dock_mode, super::RightDockMode::Library);
+        assert_eq!(app.ribbon_panel, super::RibbonPanel::Auto);
+
+        // White + Green keeps identical neutral white chrome as White + Red, with green accent
+        let wr = UiTheme::WhiteRed.palette();
+        let wg = UiTheme::WhiteGreen.palette();
+        assert_eq!(wr.panel, wg.panel);
+        assert_eq!(wr.bar, wg.bar);
+        assert_eq!(wr.well, wg.well);
+        assert_ne!(wr.accent, wg.accent);
+
+        // Switching to Dark Gray + Yellow updates visuals and syncs paper to Dark; paper stays independently overrideable
+        app.set_theme(&ctx, UiTheme::GrayYellow);
+        assert_eq!(app.ui_theme, UiTheme::GrayYellow);
+        assert_eq!(app.paper_mode, PaperMode::Dark);
+        app.set_paper(PaperMode::White);
+        assert_eq!(app.paper_mode, PaperMode::White);
+
+        // Dark paper adapts black ink to light gray while leaving White paper untouched
+        let blk = [0u8, 0, 0];
+        assert_eq!(map_paper_rgb(blk, PaperMode::White), eframe::egui::Color32::BLACK);
+        let dark_ink = map_paper_rgb(blk, PaperMode::Dark);
+        assert!(dark_ink.r() > 200 && dark_ink.g() > 200 && dark_ink.b() > 200);
     }
 }
 

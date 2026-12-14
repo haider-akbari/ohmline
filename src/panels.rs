@@ -2,7 +2,7 @@
 
 use crate::app::*;
 use crate::engine::{self, Severity};
-use crate::icons::{self, Ico};
+use crate::icons;
 use crate::model::*;
 use crate::render::{self, Pen};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
@@ -24,325 +24,478 @@ impl App {
         self.editor.open_for(&self.lib, name.as_deref());
     }
 
-    pub(crate) fn toolbars(&mut self, ui: &mut egui::Ui) {
+    /// Top horizontal command bar with larger 2-tone duotone icons and labels.
+    pub(crate) fn command_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette();
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
-        let is_select = self.tool == Tool::Select;
-        let is_wire = matches!(self.tool, Tool::Wire(_));
-        let is_text = self.tool == Tool::Text;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            icons::grip(ui);
-            if icons::button(ui, Ico::New, "New project", true, false) {
-                self.file_cmd(crate::app::FileAct::New, &ui.ctx().clone());
-            }
-            if icons::button(ui, Ico::Open, "Open project", true, false) {
-                self.file_cmd(crate::app::FileAct::Open, &ui.ctx().clone());
-            }
-            if icons::button(ui, Ico::SaveAs, "Save project as", true, false) {
-                self.save(true);
-            }
-            if icons::button(ui, Ico::Save, "Save project", true, false) {
-                self.save(false);
-            }
-            icons::sep(ui);
-            let has_sel = self.sel.is_some();
-            if icons::button(ui, Ico::Delete, "Delete selection", has_sel, false) {
-                self.delete_selected();
-            }
-            if icons::button(ui, Ico::Rotate, "Rotate symbol", matches!(self.sel, Some(Sel::Gate(_))), false) {
-                self.rotate_selected();
-            }
-            if icons::button(ui, Ico::DevProps, "Properties", has_sel, false) {
-                self.open_props_for_sel();
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::Pdf, "Export PDF", true, false) {
-                self.export_pdf();
-            }
-            if icons::button(ui, Ico::Help, "Keyboard help", true, false) {
-                self.log("I - F1 lists every keyboard command (E3 default keys)");
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::Undo, "Undo", !self.undo.is_empty(), false) {
-                self.do_undo();
-            }
-            if icons::button(ui, Ico::Redo, "Redo", !self.redo.is_empty(), false) {
-                self.do_redo();
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::Select, "Select / move", has_sheet, is_select && has_sheet) {
-                self.tool = Tool::Select;
-            }
-            if icons::button(ui, Ico::Text, "Insert text", has_sheet, is_text) {
-                self.tool = Tool::Text;
-            }
-            if icons::button(ui, Ico::Wire, &format!("Insert connection ({})", crate::keymap::label(crate::keymap::Cmd::Connect)), has_sheet, is_wire) {
-                self.tool = Tool::Wire(vec![]);
-            }
-            if icons::button(ui, Ico::BatchWire, &format!("Multi-connection: frame several pins, draw them all at once ({})", crate::keymap::label(crate::keymap::Cmd::BatchConnect)), has_sheet, matches!(self.tool, Tool::BatchWire { .. })) {
-                self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
-            }
-            if icons::button(ui, Ico::Net, "Highlight net of selected wire", matches!(self.sel, Some(Sel::Wire(_))) || self.hi_net.is_some(), self.hi_net.is_some()) {
-                if self.hi_net.is_some() {
-                    self.hi_net = None;
-                } else if let Some(Sel::Wire(w)) = self.sel {
-                    self.hi_net = self.derived.wirenet_of_wire.get(&w).map(|k| self.derived.wirenets[*k].potential);
+        let is_sig_out = matches!(&self.tool, Tool::PlaceComp { name, .. } if name.eq_ignore_ascii_case("SIG-OUT"));
+        let is_sig_in = matches!(&self.tool, Tool::PlaceComp { name, .. } if name.eq_ignore_ascii_case("SIG-IN"));
+        let is_place_other = matches!(&self.tool, Tool::PlaceComp { .. } | Tool::PlaceGate { .. } | Tool::PlaceTerminal { .. }) && !is_sig_out && !is_sig_in;
+        let auto = self.ribbon_panel == RibbonPanel::Auto;
+
+        egui::ScrollArea::horizontal().id_salt("cmd_ribbon_scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+
+                // Group 1: Select & Wiring
+                if icons::ribbon_tile(ui, icons::RibbonIco::Select, "Select", "", "Select / move (Esc)", &pal, has_sheet, auto && self.tool == Tool::Select && has_sheet) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Select;
                 }
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::ZoomIn, "Zoom in", has_sheet, false) {
-                self.zoom_by(1.25);
-            }
-            if icons::button(ui, Ico::ZoomOut, "Zoom out", has_sheet, false) {
-                self.zoom_by(0.8);
-            }
-            if icons::button(ui, Ico::ZoomFit, "Fit to window (O)", has_sheet, false) {
-                self.need_fit = true;
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::Grid, "Show grid", has_sheet, self.show_grid) {
-                self.show_grid = !self.show_grid;
-            }
-            if icons::button(ui, Ico::PrevSheet, "Previous sheet (PgUp)", !self.project.sheets.is_empty(), false) {
-                self.step_sheet(-1);
-            }
-            if icons::button(ui, Ico::NextSheet, "Next sheet (PgDn)", !self.project.sheets.is_empty(), false) {
-                self.step_sheet(1);
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::WireNum, "Automatic wire numbering", true, false) {
-                self.run_numbering();
-            }
-            if icons::button(ui, Ico::ClearNum, "Clear wire numbers", true, false) {
-                self.checkpoint();
-                engine::clear_wire_numbers(&mut self.project);
-                self.log("I - Wire numbers cleared");
-            }
-            if icons::button(ui, Ico::Renumber, "Renumber devices", true, false) {
-                self.renumber_devices();
-            }
-            if icons::button(ui, Ico::Check, "Check project", true, false) {
-                self.run_check();
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::Reports, "Reports: BOM, devices, wires, terminals", true, self.show_reports) {
-                self.show_reports = !self.show_reports;
-            }
-            if icons::button(ui, Ico::Csv, "Export reports as CSV", true, false) {
-                self.export_csv();
-            }
-            if icons::button(ui, Ico::CompEditor, "Component editor", true, self.editor.open) {
-                self.open_editor();
-            }
-            if icons::button(ui, Ico::UpdateLib, "Update project from library", true, false) {
-                self.update_from_library();
-            }
-            if icons::button(ui, Ico::Settings, "Project settings", true, false) {
-                self.checkpoint();
-                self.props = Some(Props::Project);
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            icons::grip(ui);
-            if icons::button(ui, Ico::NewSheet, "Insert sheet", true, false) {
-                self.add_sheet();
-            }
-            if icons::button(ui, Ico::DelSheet, "Delete current sheet", has_sheet && self.project.sheets.len() > 1, false) {
-                self.delete_sheet();
-            }
-            if icons::button(ui, Ico::SheetProps, "Sheet properties", has_sheet, false) {
-                self.checkpoint();
-                self.props = Some(Props::Sheet(self.cur_sheet));
-            }
-            icons::sep(ui);
-            if icons::button(ui, Ico::PlaceNext, "Place next symbol of the selected device (slave)", has_sheet && matches!(self.sel, Some(Sel::Gate(_))), false) {
-                self.place_next_unplaced();
-            }
-            icons::sep(ui);
-            ui.label("Grid");
-            let mut g = self.project.settings.grid_mm;
-            egui::ComboBox::from_id_salt("grid").width(64.0).selected_text(format!("{g} mm")).show_ui(ui, |ui| {
-                for v in [1.0, 2.0, 4.0, 8.0] {
-                    ui.selectable_value(&mut g, v, format!("{v} mm"));
+                if icons::ribbon_tile(ui, icons::RibbonIco::Wire, "Wire", "C", "Insert connection (C)", &pal, has_sheet, auto && matches!(self.tool, Tool::Wire(_))) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Wire(vec![]);
                 }
-            });
-            if g != self.project.settings.grid_mm {
-                self.project.settings.grid_mm = g;
-                self.project.touch();
-            }
-            icons::sep(ui);
-            ui.label("Wire numbers");
-            let mut m = self.project.settings.numbering;
-            egui::ComboBox::from_id_salt("numbering").width(150.0).selected_text(m.label()).show_ui(ui, |ui| {
-                for v in WireNumbering::ALL {
-                    ui.selectable_value(&mut m, v, v.label());
+                if icons::ribbon_tile(ui, icons::RibbonIco::Batch, "Batch", "B", "Multi-connection batch wire (B)", &pal, has_sheet, auto && matches!(self.tool, Tool::BatchWire { .. })) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
                 }
-            });
-            if m != self.project.settings.numbering {
-                self.project.settings.numbering = m;
-                self.project.touch();
-            }
-            let mut wl = self.project.settings.wire_label;
-            egui::ComboBox::from_id_salt("wire_label").width(130.0).selected_text(wl.label()).show_ui(ui, |ui| {
-                for v in WireLabel::ALL {
-                    ui.selectable_value(&mut wl, v, v.label());
+                if icons::ribbon_tile(ui, icons::RibbonIco::AutoWire, "Auto-Wire", "", "Autoconnect facing pins inside area", &pal, has_sheet, auto && matches!(self.tool, Tool::Autoconnect { .. })) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
                 }
-            })
-            .response
-            .on_hover_text("What wires show on the drawing");
-            if wl != self.project.settings.wire_label {
-                self.project.settings.wire_label = wl;
-                self.project.touch();
-            }
-            let mut ti = self.project.settings.terminals_interrupt;
-            if ui.checkbox(&mut ti, "Terminals interrupt").changed() {
-                self.project.settings.terminals_interrupt = ti;
-                self.project.touch();
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            icons::grip(ui);
-            ui.label("Wire colour");
-            egui::ComboBox::from_id_salt("wcol").width(70.0).selected_text(self.wire_color.clone()).show_ui(ui, |ui| {
-                for c in ["BK", "BU", "BN", "GY", "RD", "WH", "GNYE", "OG", "VT"] {
-                    ui.selectable_value(&mut self.wire_color, c.to_string(), c);
-                }
-            });
-            ui.label("Cross-section");
-            egui::ComboBox::from_id_salt("wsec").width(76.0).selected_text(format!("{} mm²", self.wire_section)).show_ui(ui, |ui| {
-                for c in ["0.5", "0.75", "1.0", "1.5", "2.5", "4", "6"] {
-                    ui.selectable_value(&mut self.wire_section, c.to_string(), format!("{c} mm²"));
-                }
-            });
-            let can = matches!(self.sel, Some(Sel::Wire(_)));
-            if ui.add_enabled(can, egui::Button::new("Apply to connection")).on_hover_text("Set colour and cross-section on every segment of the selected wire's connection").clicked() {
-                if let Some(Sel::Wire(w)) = self.sel {
-                    if let Some(k) = self.derived.wirenet_of_wire.get(&w).copied() {
-                        self.checkpoint();
-                        for wid in self.derived.wirenets[k].wires.clone() {
-                            if let Some(x) = self.project.wires.get_mut(&wid) {
-                                x.color = self.wire_color.clone();
-                                x.section = self.wire_section.clone();
-                            }
-                        }
-                        self.project.touch();
+
+                icons::ribbon_sep(ui, pal.border);
+
+                // Group 2: Devices, Signal References (TO / FROM) & Fields
+                if icons::ribbon_tile(ui, icons::RibbonIco::Place, "Place", "D", "Place last component or browse Library (D)", &pal, has_sheet, auto && is_place_other) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    if let Some((n, v)) = self.last_comp.clone() {
+                        self.start_place_comp(&n, v);
+                    } else {
+                        self.right_dock_mode = RightDockMode::Library;
+                        let mut l = self.layout;
+                        l.database = true;
+                        self.set_layout(l);
                     }
                 }
-            }
-            let mut udw = self.project.settings.use_default_wire;
-            if ui.checkbox(&mut udw, "Wire marker").on_hover_text("Connect and use default wire: show mid-wire type marker (e.g. H07V-K 1.5mm²-BK)").changed() {
-                self.project.settings.use_default_wire = udw;
-                self.project.touch();
-            }
-            let mut cont = self.project.settings.wire_continuous;
-            if ui.checkbox(&mut cont, "Continuous").on_hover_text("Stay in connection drawing mode after completing each connection").changed() {
-                self.project.settings.wire_continuous = cont;
-                self.project.touch();
-            }
-            icons::sep(ui);
-            ui.label("Text height");
-            egui::ComboBox::from_id_salt("th").width(70.0).selected_text(format!("{} mm", self.text_h)).show_ui(ui, |ui| {
-                for v in [2.0, 2.5, 3.5, 5.0, 7.0] {
-                    ui.selectable_value(&mut self.text_h, v, format!("{v} mm"));
+                if icons::ribbon_tile(ui, icons::RibbonIco::RefTo, "Ref TO", "", "Insert Signal Reference TO (outgoing · SIG-OUT)", &pal, has_sheet, auto && is_sig_out) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.start_place_comp("SIG-OUT", 1);
+                }
+                if icons::ribbon_tile(ui, icons::RibbonIco::RefFrom, "Ref FROM", "", "Insert Signal Reference FROM (incoming · SIG-IN)", &pal, has_sheet, auto && is_sig_in) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.start_place_comp("SIG-IN", 1);
+                }
+                if icons::ribbon_tile(ui, icons::RibbonIco::Field, "Field", "", "Insert location field (=HLA / +LOC)", &pal, has_sheet, auto && matches!(self.tool, Tool::Field { .. })) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Field { start: None };
+                }
+
+                icons::ribbon_sep(ui, pal.border);
+
+                // Group 3: Annotate & View
+                if icons::ribbon_tile(ui, icons::RibbonIco::Text, "Text", "T", "Insert text annotation (T)", &pal, has_sheet, auto && self.tool == Tool::Text) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Text;
+                }
+                if icons::ribbon_tile(ui, icons::RibbonIco::Shapes, "Shapes", "", "Draw shapes (Line, Rect, Circle, Curve, Polygon, Cloud)", &pal, has_sheet, auto && matches!(self.tool, Tool::Shape { .. })) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.clear_selection();
+                    self.tool = Tool::Shape { kind: ShapeKind::Rect, pts: vec![] };
+                }
+                if icons::ribbon_tile(ui, icons::RibbonIco::Zoom, "Zoom", "Z", "Zoom window (Z) · Fit sheet (O)", &pal, has_sheet, auto && matches!(self.tool, Tool::Zoom { .. })) {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Zoom { start: None };
+                }
+
+                icons::ribbon_sep(ui, pal.border);
+
+                // Group 4: Wire Numbering & Signal Numbering
+                if icons::ribbon_tile(ui, icons::RibbonIco::WireNum, "Wire No.", "", "Wire numbering options & run", &pal, true, self.ribbon_panel == RibbonPanel::WireNum) {
+                    self.ribbon_panel = if self.ribbon_panel == RibbonPanel::WireNum { RibbonPanel::Auto } else { RibbonPanel::WireNum };
+                }
+                if icons::ribbon_tile(ui, icons::RibbonIco::SignalNum, "Signal No.", "", "Signal numbering & potential tools", &pal, true, self.ribbon_panel == RibbonPanel::SignalNum) {
+                    self.ribbon_panel = if self.ribbon_panel == RibbonPanel::SignalNum { RibbonPanel::Auto } else { RibbonPanel::SignalNum };
+                }
+
+                icons::ribbon_sep(ui, pal.border);
+
+                // Group 5: Editors
+                if icons::ribbon_tile(ui, icons::RibbonIco::DbEditor, "DB Editor", "", "Start Component & Symbol Database Editor", &pal, true, self.editor.open) {
+                    self.open_editor();
+                }
+                if icons::ribbon_tile(ui, icons::RibbonIco::PlotFrame, "Plot Frame", "", "Plot Frame Editor (IEC / Utility A1 / A3)", &pal, true, self.show_frame_editor) {
+                    self.show_frame_editor = true;
                 }
             });
-            icons::sep(ui);
-            let moving = self.drag.as_ref().map(|d| d.follow).unwrap_or(false);
-            let status = match &self.tool {
-                // as the original reports a move: position and shift, sheet coordinates in mm with
-                // the origin at the bottom left (G6)
-                _ if moving => match &self.drag {
-                    Some(d) => {
-                        let h = self.project.sheet_frame(self.cur_sheet).size()[1];
-                        format!(
-                            "Move to position ({:.0},{:.0}) Shift ({:.0},{:.0}) · click drops it · Esc aborts",
-                            d.last[0],
-                            h - d.last[1],
-                            d.last[0] - d.orig[0],
-                            d.orig[1] - d.last[1]
-                        )
-                    }
-                    None => String::new(),
-                },
-                Tool::Select => "Select: click or drag a frame · drag a symbol, a wire segment or a junction dot to move it · F1 keys".to_string(),
-                Tool::Wire(p) if p.is_empty() => "Connection: click a start point (Esc aborts)".into(),
-                Tool::Wire(_) => format!(
-                    "Connection: click bends · Space corner ({}) · Backspace back · click a pin/wire or right-click to end",
-                    if self.wire_vfirst { "vertical first" } else { "horizontal first" }
-                ),
-                Tool::Shape { kind, pts } => match (kind, pts.len()) {
-                    (ShapeKind::Ellipse, 0) => "Circle: click the centre (or drag from the centre)".into(),
-                    (ShapeKind::Ellipse, _) => "Circle: click a point on the circle".into(),
-                    (k, 0) => format!("{}: click the first point{}", k.name(), if crate::shapes::points_needed(*k) == Some(2) { " (or drag)" } else { "" }),
-                    (k, _) if crate::shapes::points_needed(*k) == Some(2) => format!("{}: click the second point", k.name()),
-                    (ShapeKind::Cloud, _) => "Revision cloud: click the corners; double-click or right-click closes it (two points: a box)".into(),
-                    (k, _) => format!("{}: click the next point; double-click or right-click ends · Backspace removes the last point · Esc restarts", k.name()),
-                },
-                Tool::BatchWire { pins, start: None, .. } if pins.is_empty() => "Batch connection: drag a window across the pins to connect (or click two corners)".into(),
-                Tool::BatchWire { pins, .. } if pins.is_empty() => "Batch connection: click the second corner".into(),
-                Tool::BatchWire { pins, .. } => format!(
-                    "Batch connection ({} pins): click bends · Space corner · Backspace back · click a pin to end, the other pins follow · Esc reframes",
-                    pins.len()
-                ),
-                Tool::PlaceComp { name, .. } => {
-                    let (h, l) = self.mouse_mm.map(|m| self.project.area_at(self.cur_sheet, m)).unwrap_or_default();
-                    format!("Place {name} here as ={h} +{l} (from the field or sheet): click · R rotate · X / Y mirror · Esc ends")
-                }
-                Tool::Field { start: None } => "Field: click the first corner (or drag a frame); devices inside take its = and +".into(),
-                Tool::Field { .. } => "Field: click the second corner".into(),
-                Tool::PlaceGate { .. } => "Place symbol: click · R rotate · X / Y mirror · Esc cancels".into(),
-                Tool::Text => "Text: click where the text goes".into(),
-                Tool::Zoom { start: None } => "Zoom: click the first corner (or drag a frame)".into(),
-                Tool::Autoconnect { start: None, .. } => "Autoconnect: click the first corner of the area (or drag a frame)".into(),
-                Tool::Autoconnect { .. } => "Autoconnect: click the second corner".into(),
-                Tool::Zoom { .. } => "Zoom: click the second corner".into(),
-                Tool::Paste { items } => format!("Paste {} symbols: click to drop · R / X / Y orient · Esc aborts", items.len()),
-                Tool::PlaceTerminal { strip, hla, loc, .. } => format!("Terminals {}{}: click places {}{}{} · each click the next number · R / X / Y orient · Esc ends", self.project.settings.sep_dev, strip, strip, self.project.settings.sep_pin, self.project.next_terminal_no_at(strip, hla, loc)),
-            };
-            ui.label(egui::RichText::new(status).color(Color32::from_rgb(90, 90, 90)));
         });
     }
 
-    /// A pane's title row; returns true when its ✕ (hide the pane) was clicked.
+    /// Zero-jump contextual options bar directly beneath the command bar.
+    /// Every command shows its dedicated Ohmline options here, replacing the legacy multi-row bars.
+    pub(crate) fn context_options_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette();
+        let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(24.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+
+            let pill = |ui: &mut egui::Ui, text: &str| {
+                egui::Frame::new()
+                    .fill(pal.accent_soft)
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(text).monospace().small().strong().color(pal.accent_hi));
+                    });
+            };
+
+            match self.ribbon_panel {
+                RibbonPanel::WireNum => {
+                    pill(ui, "WIRE NUMBERING");
+                    ui.label(egui::RichText::new("Mode:").color(pal.muted));
+                    let mut m = self.project.settings.numbering;
+                    egui::ComboBox::from_id_salt("opt_numbering").width(142.0).selected_text(m.label()).show_ui(ui, |ui| {
+                        for v in WireNumbering::ALL {
+                            ui.selectable_value(&mut m, v, v.label());
+                        }
+                    });
+                    if m != self.project.settings.numbering {
+                        self.project.settings.numbering = m;
+                        self.project.touch();
+                    }
+                    ui.label(egui::RichText::new("Label:").color(pal.muted));
+                    let mut wl = self.project.settings.wire_label;
+                    egui::ComboBox::from_id_salt("opt_wire_label").width(122.0).selected_text(wl.label()).show_ui(ui, |ui| {
+                        for v in WireLabel::ALL {
+                            ui.selectable_value(&mut wl, v, v.label());
+                        }
+                    });
+                    if wl != self.project.settings.wire_label {
+                        self.project.settings.wire_label = wl;
+                        self.project.touch();
+                    }
+                    let mut ti = self.project.settings.terminals_interrupt;
+                    if ui.checkbox(&mut ti, "Terminals interrupt").changed() {
+                        self.project.settings.terminals_interrupt = ti;
+                        self.project.touch();
+                    }
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Run Numbering").strong().color(pal.accent_fg)).fill(pal.accent).stroke(Stroke::NONE))
+                        .clicked()
+                    {
+                        self.run_numbering();
+                    }
+                    if ui.button("Clear").on_hover_text("Clear wire numbers").clicked() {
+                        self.checkpoint();
+                        engine::clear_wire_numbers(&mut self.project);
+                        self.log("I - Wire numbers cleared");
+                    }
+                    return;
+                }
+                RibbonPanel::SignalNum => {
+                    pill(ui, "SIGNAL & DEVICE NUMBERING");
+                    let n_pots = self.derived.potentials.iter().filter(|p| !p.pins.is_empty()).count();
+                    ui.label(egui::RichText::new(format!("{n_pots} active potentials")).color(pal.muted));
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Open Signals Tree").strong().color(pal.accent_fg)).fill(pal.accent).stroke(Stroke::NONE))
+                        .clicked()
+                    {
+                        self.left_tab = LeftTab::Signals;
+                        let mut l = self.layout;
+                        l.tree = true;
+                        self.set_layout(l);
+                    }
+                    if ui.button("Renumber Devices").on_hover_text("Add-ons ▸ Rename device designation").clicked() {
+                        self.renumber_devices();
+                    }
+                    if ui.add_enabled(self.hi_net.is_some(), egui::Button::new("Reset Highlight")).clicked() {
+                        self.hi_net = None;
+                    }
+                    if ui.button("Wire Labels…").clicked() {
+                        self.ribbon_panel = RibbonPanel::WireNum;
+                    }
+                    return;
+                }
+                RibbonPanel::Auto => {}
+            }
+
+            match &self.tool {
+                Tool::Wire(_) | Tool::BatchWire { .. } | Tool::Autoconnect { .. } => {
+                    let tag = match &self.tool {
+                        Tool::Wire(_) => "WIRE",
+                        Tool::BatchWire { .. } => "BATCH WIRE",
+                        _ => "AUTO-WIRE",
+                    };
+                    pill(ui, tag);
+                    ui.label(egui::RichText::new("Colour:").color(pal.muted));
+                    egui::ComboBox::from_id_salt("opt_wcol").width(64.0).selected_text(self.wire_color.clone()).show_ui(ui, |ui| {
+                        for c in ["BK", "BU", "BN", "GY", "RD", "WH", "GNYE", "OG", "VT"] {
+                            ui.selectable_value(&mut self.wire_color, c.to_string(), c);
+                        }
+                    });
+                    ui.label(egui::RichText::new("Section:").color(pal.muted));
+                    egui::ComboBox::from_id_salt("opt_wsec").width(72.0).selected_text(format!("{} mm²", self.wire_section)).show_ui(ui, |ui| {
+                        for c in ["0.5", "0.75", "1.0", "1.5", "2.5", "4", "6"] {
+                            ui.selectable_value(&mut self.wire_section, c.to_string(), format!("{c} mm²"));
+                        }
+                    });
+                    let mut cont = self.project.settings.wire_continuous;
+                    if ui.checkbox(&mut cont, "Continuous").changed() {
+                        self.project.settings.wire_continuous = cont;
+                        self.project.touch();
+                    }
+                    let mut udw = self.project.settings.use_default_wire;
+                    if ui.checkbox(&mut udw, "Wire marker").changed() {
+                        self.project.settings.use_default_wire = udw;
+                        self.project.touch();
+                    }
+                    if let Tool::Autoconnect { vertical, horizontal, .. } = self.tool {
+                        let mode_lbl = match (vertical, horizontal) {
+                            (true, true) => "Dir: Both",
+                            (true, false) => "Dir: Vertical",
+                            _ => "Dir: Horizontal",
+                        };
+                        if ui.button(mode_lbl).clicked() {
+                            self.tool = match (vertical, horizontal) {
+                                (true, true) => Tool::Autoconnect { vertical: true, horizontal: false, start: None },
+                                (true, false) => Tool::Autoconnect { vertical: false, horizontal: true, start: None },
+                                _ => Tool::Autoconnect { vertical: true, horizontal: true, start: None },
+                            };
+                        }
+                    } else if ui
+                        .button(if self.wire_vfirst { "Bend: Vertical (Space)" } else { "Bend: Horizontal (Space)" })
+                        .clicked()
+                    {
+                        self.wire_vfirst = !self.wire_vfirst;
+                    }
+                }
+                Tool::Text => {
+                    pill(ui, "TEXT");
+                    self.text_format_bar(ui);
+                }
+                Tool::Shape { .. } => {
+                    pill(ui, "SHAPES");
+                    self.shape_bar(ui);
+                }
+                Tool::PlaceComp { name, .. } => {
+                    let is_out = name.eq_ignore_ascii_case("SIG-OUT");
+                    let is_in = name.eq_ignore_ascii_case("SIG-IN");
+                    if is_out {
+                        pill(ui, "REF TO (SIG-OUT)");
+                    } else if is_in {
+                        pill(ui, "REF FROM (SIG-IN)");
+                    } else {
+                        pill(ui, &format!("PLACE {name}"));
+                    }
+                    let (h, l) = self.mouse_mm.map(|m| self.project.area_at(self.cur_sheet, m)).unwrap_or_default();
+                    ui.label(egui::RichText::new(format!("Area: ={h} +{l}")).monospace().color(pal.muted));
+                    if ui.button("Rotate (R)").clicked() {
+                        if let Tool::PlaceComp { rot, .. } = &mut self.tool {
+                            *rot = crate::geom::rot_next(*rot);
+                        }
+                    }
+                    if ui.button("Mirror X").clicked() {
+                        if let Tool::PlaceComp { rot, .. } = &mut self.tool {
+                            *rot = crate::geom::mirror_x(*rot);
+                        }
+                    }
+                    if ui.button("Mirror Y").clicked() {
+                        if let Tool::PlaceComp { rot, .. } = &mut self.tool {
+                            *rot = crate::geom::mirror_y(*rot);
+                        }
+                    }
+                    ui.label(egui::RichText::new("Click sheet to place · Esc returns to Select").small().color(pal.muted));
+                }
+                Tool::PlaceGate { .. } | Tool::PlaceTerminal { .. } | Tool::Paste { .. } => {
+                    pill(ui, "PLACE");
+                    ui.label(egui::RichText::new("Click sheet to drop · R rotate · X / Y mirror · Esc cancels").color(pal.muted));
+                }
+                Tool::Field { .. } => {
+                    pill(ui, "LOCATION FIELD");
+                    ui.label(egui::RichText::new("Drag a rectangle to assign =HLA / +LOC to devices inside").color(pal.muted));
+                    ui.label(egui::RichText::new("Grid:").color(pal.muted));
+                    let mut g = self.project.settings.grid_mm;
+                    egui::ComboBox::from_id_salt("opt_fgrid").width(64.0).selected_text(format!("{g} mm")).show_ui(ui, |ui| {
+                        for v in [1.0, 2.0, 4.0, 8.0] {
+                            ui.selectable_value(&mut g, v, format!("{v} mm"));
+                        }
+                    });
+                    if g != self.project.settings.grid_mm {
+                        self.project.settings.grid_mm = g;
+                        self.project.touch();
+                    }
+                }
+                Tool::Zoom { .. } => {
+                    pill(ui, "ZOOM & VIEW");
+                    if ui.add_enabled(has_sheet, egui::Button::new("Fit Sheet (O)")).clicked() {
+                        self.need_fit = true;
+                    }
+                    if ui.add_enabled(has_sheet, egui::Button::new("Adjust Zoom (J)")).clicked() {
+                        self.adjust_zoom();
+                    }
+                    if ui.add_enabled(has_sheet, egui::Button::new("Zoom In (+)")).clicked() {
+                        self.zoom_by(1.25);
+                    }
+                    if ui.add_enabled(has_sheet, egui::Button::new("Zoom Out (−)")).clicked() {
+                        self.zoom_by(0.8);
+                    }
+                    ui.checkbox(&mut self.show_grid, "Grid");
+                    ui.checkbox(&mut self.crosshair, "Crosshairs");
+                }
+                Tool::Select => {
+                    match self.sel {
+                        Some(Sel::Gate(g)) => {
+                            let tag = self
+                                .project
+                                .gates
+                                .get(&g)
+                                .and_then(|gi| self.project.devices.get(&gi.device))
+                                .map(|d| self.project.designation(d))
+                                .unwrap_or_else(|| "Device".into());
+                            pill(ui, &tag);
+                            if ui.button("Rotate (R)").clicked() {
+                                self.rotate_selected();
+                            }
+                            if ui.button("Mirror X").clicked() {
+                                self.orient(crate::geom::mirror_x);
+                            }
+                            if ui.button("Mirror Y").clicked() {
+                                self.orient(crate::geom::mirror_y);
+                            }
+                            if ui.button("+ Place Slave").on_hover_text("Place next unplaced symbol of this device").clicked() {
+                                self.place_next_unplaced();
+                            }
+                            if ui.button("Properties (F2)").clicked() {
+                                self.open_props_for_sel();
+                            }
+                            if ui.button("Delete").clicked() {
+                                self.delete_selected();
+                            }
+                        }
+                        Some(Sel::Wire(w)) => {
+                            pill(ui, "CONNECTION");
+                            ui.label(egui::RichText::new("Colour:").color(pal.muted));
+                            egui::ComboBox::from_id_salt("sel_wcol").width(64.0).selected_text(self.wire_color.clone()).show_ui(ui, |ui| {
+                                for c in ["BK", "BU", "BN", "GY", "RD", "WH", "GNYE", "OG", "VT"] {
+                                    ui.selectable_value(&mut self.wire_color, c.to_string(), c);
+                                }
+                            });
+                            egui::ComboBox::from_id_salt("sel_wsec").width(72.0).selected_text(format!("{} mm²", self.wire_section)).show_ui(ui, |ui| {
+                                for c in ["0.5", "0.75", "1.0", "1.5", "2.5", "4", "6"] {
+                                    ui.selectable_value(&mut self.wire_section, c.to_string(), format!("{c} mm²"));
+                                }
+                            });
+                            if ui.button("Apply to net").clicked() {
+                                if let Some(k) = self.derived.wirenet_of_wire.get(&w).copied() {
+                                    self.checkpoint();
+                                    for wid in self.derived.wirenets[k].wires.clone() {
+                                        if let Some(x) = self.project.wires.get_mut(&wid) {
+                                            x.color = self.wire_color.clone();
+                                            x.section = self.wire_section.clone();
+                                        }
+                                    }
+                                    self.project.touch();
+                                }
+                            }
+                            let hi = self.hi_net.is_some();
+                            if ui.button(if hi { "Clear Highlight" } else { "Highlight Net (F6)" }).clicked() {
+                                if hi {
+                                    self.hi_net = None;
+                                } else if let Some(k) = self.derived.wirenet_of_wire.get(&w) {
+                                    self.hi_net = Some(self.derived.wirenets[*k].potential);
+                                }
+                            }
+                            if ui.button("Delete").clicked() {
+                                self.delete_selected();
+                            }
+                        }
+                        Some(Sel::Text(_)) => {
+                            pill(ui, "TEXT");
+                            self.text_format_bar(ui);
+                        }
+                        Some(Sel::Shape(_)) => {
+                            pill(ui, "SHAPE");
+                            self.shape_bar(ui);
+                        }
+                        Some(_) => {
+                            pill(ui, "SELECTION");
+                            if ui.button("Properties (F2)").clicked() {
+                                self.open_props_for_sel();
+                            }
+                            if ui.button("Delete").clicked() {
+                                self.delete_selected();
+                            }
+                        }
+                        None => {
+                            pill(ui, "SELECT");
+                            ui.label(egui::RichText::new("Grid:").color(pal.muted));
+                            let mut g = self.project.settings.grid_mm;
+                            egui::ComboBox::from_id_salt("opt_grid").width(64.0).selected_text(format!("{g} mm")).show_ui(ui, |ui| {
+                                for v in [1.0, 2.0, 4.0, 8.0] {
+                                    ui.selectable_value(&mut g, v, format!("{v} mm"));
+                                }
+                            });
+                            if g != self.project.settings.grid_mm {
+                                self.project.settings.grid_mm = g;
+                                self.project.touch();
+                            }
+                            if ui.add_enabled(has_sheet, egui::Button::new("Fit (O)")).clicked() {
+                                self.need_fit = true;
+                            }
+                            if ui.button("Reports").clicked() {
+                                self.show_reports = !self.show_reports;
+                            }
+                            ui.label(egui::RichText::new("Click symbol to inspect · Double-click for Properties · Ctrl+K Commands").small().color(pal.muted));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Compact modern dock header bar with close button.
     pub(crate) fn pane_title(ui: &mut egui::Ui, title: &str, active: bool) -> bool {
         let mut close = false;
+        let (accent, text_col, muted) = {
+            let vis = ui.visuals();
+            (vis.selection.stroke.color, vis.text_color(), vis.weak_text_color())
+        };
         ui.horizontal(|ui| {
             ui.add_space(2.0);
-            ui.label(egui::RichText::new(title).size(19.0).color(if active { TITLE_ACTIVE } else { TITLE_GREY }));
+            ui.label(egui::RichText::new(title).size(13.0).strong().color(if active { accent } else { text_col }));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(TITLE_GREY)).sense(Sense::click()));
-                let x = x.on_hover_text("Hide this pane (View menu or the strip at the edge shows it again)");
+                let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(muted)).sense(Sense::click()));
+                let x = x.on_hover_text("Hide this pane (View menu or the edge strip shows it again)");
                 if x.hovered() {
                     ui.painter().text(x.rect.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(11.0), Color32::from_rgb(196, 43, 28));
                 }
                 close = x.clicked();
-                ui.label(egui::RichText::new("▫").size(11.0).color(TITLE_GREY));
-                ui.label(egui::RichText::new("▼").size(9.0).color(TITLE_GREY));
             });
         });
         close
     }
 
+    /// Flush 2-tone top-accent tab strip for docks and drawers.
     pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, items: &[(T, &str, Color32)]) {
+        let (accent, active_bg, hover_bg, border, text_col, muted_col) = {
+            let vis = ui.visuals();
+            (
+                vis.selection.stroke.color,
+                vis.panel_fill,
+                vis.widgets.hovered.bg_fill,
+                vis.widgets.noninteractive.bg_stroke.color,
+                vis.text_color(),
+                vis.weak_text_color(),
+            )
+        };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (v, label, col) in items {
+            for (v, label, _col) in items {
                 let sel = *cur == *v;
-                let (rect, resp) = ui.allocate_exact_size(vec2(18.0 + label.len() as f32 * 5.9, 20.0), Sense::click());
+                let w = (16.0 + label.chars().count() as f32 * 6.5).max(52.0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
                 let p = ui.painter();
                 if sel {
-                    p.rect_filled(rect, 0.0, Color32::WHITE);
-                    p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_rgb(190, 190, 190)), StrokeKind::Inside);
+                    p.rect_filled(rect, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, active_bg);
+                    p.rect_stroke(rect, egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, border), StrokeKind::Inside);
+                    p.line_segment([rect.left_top() + vec2(1.0, 1.0), rect.right_top() + vec2(-1.0, 1.0)], Stroke::new(2.0, accent));
+                } else if resp.hovered() {
+                    p.rect_filled(rect, 3.0, hover_bg);
                 }
-                let ib = Rect::from_min_size(rect.min + vec2(3.0, 5.0), vec2(9.0, 11.0));
-                p.rect_filled(ib, 0.0, *col);
-                p.rect_stroke(ib, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 70, 70)), StrokeKind::Inside);
-                p.text(rect.min + vec2(15.0, 10.0), Align2::LEFT_CENTER, *label, FontId::proportional(11.0), Color32::BLACK);
-                if sel {
-                    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(2.0, Color32::from_rgb(240, 196, 64)));
-                }
+                p.text(rect.center(), Align2::CENTER_CENTER, *label, FontId::proportional(11.5), if sel { text_col } else { muted_col });
                 if resp.clicked() {
                     *cur = *v;
                 }
@@ -350,19 +503,70 @@ impl App {
         });
     }
 
+    /// Left Project Dock: tabs in exact order Sheets -> Devices -> Signals -> Panel,
+    /// preserving Ohmline's existing folder trees with modernized icons and docked Live Preview.
     pub(crate) fn left_panel(&mut self, ui: &mut egui::Ui) {
-        let title = match self.left_tab {
-            LeftTab::Sheet => "Sheets",
-            LeftTab::Devices => "Devices",
-            LeftTab::PanelPlaced => "Panel - Placed",
-            LeftTab::PanelNotPlaced => "Panel - Not Placed",
-            LeftTab::Signals => "Signals",
-        };
-        if Self::pane_title(ui, title, false) {
-            self.pane_close = Some(0);
+        let pal = self.palette();
+        #[derive(Clone, Copy, PartialEq)]
+        enum LeftGroup {
+            Sheets,
+            Devices,
+            Signals,
+            Panel,
         }
-        let avail = ui.available_height() - 26.0;
-        egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(200, 200, 200))).show(ui, |ui| {
+        let mut grp = match self.left_tab {
+            LeftTab::Sheet => LeftGroup::Sheets,
+            LeftTab::Devices => LeftGroup::Devices,
+            LeftTab::Signals => LeftGroup::Signals,
+            LeftTab::PanelPlaced | LeftTab::PanelNotPlaced => LeftGroup::Panel,
+        };
+        // Top flush tab bar + close button
+        egui::Frame::new().fill(pal.bar).inner_margin(egui::Margin::symmetric(2, 1)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                Self::tab_strip(
+                    ui,
+                    &mut grp,
+                    &[
+                        (LeftGroup::Sheets, "Sheets", pal.accent),
+                        (LeftGroup::Devices, "Devices", pal.ok),
+                        (LeftGroup::Signals, "Signals", pal.warn),
+                        (LeftGroup::Panel, "Panel", pal.muted),
+                    ],
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(pal.muted)).sense(Sense::click()));
+                    if x.on_hover_text("Collapse Project dock").clicked() {
+                        self.pane_close = Some(0);
+                    }
+                });
+            });
+        });
+        match grp {
+            LeftGroup::Sheets => self.left_tab = LeftTab::Sheet,
+            LeftGroup::Devices => self.left_tab = LeftTab::Devices,
+            LeftGroup::Signals => self.left_tab = LeftTab::Signals,
+            LeftGroup::Panel => {
+                if !matches!(self.left_tab, LeftTab::PanelPlaced | LeftTab::PanelNotPlaced) {
+                    self.left_tab = LeftTab::PanelPlaced;
+                }
+            }
+        }
+        // Compact Placed / Not Placed toggle inside Panel tab (no truncated tab labels)
+        if matches!(self.left_tab, LeftTab::PanelPlaced | LeftTab::PanelNotPlaced) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.selectable_label(self.left_tab == LeftTab::PanelPlaced, "Placed").clicked() {
+                    self.left_tab = LeftTab::PanelPlaced;
+                }
+                if ui.selectable_label(self.left_tab == LeftTab::PanelNotPlaced, "Not Placed").clicked() {
+                    self.left_tab = LeftTab::PanelNotPlaced;
+                }
+            });
+        }
+
+        let preview_h = if self.show_preview { 126.0 } else { 0.0 };
+        let avail = (ui.available_height() - preview_h - 4.0).max(80.0);
+        egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).show(ui, |ui| {
             ui.set_min_height(avail);
             ui.set_width(ui.available_width());
             egui::ScrollArea::both().id_salt("left_scroll").max_height(avail).auto_shrink([false, false]).show(ui, |ui| match self.left_tab {
@@ -379,91 +583,110 @@ impl App {
         if self.left_tab != LeftTab::Devices && self.dev_drag.is_some() && ui.input(|i| i.pointer.any_released()) {
             self.dev_drag = None;
         }
-        let mut t = self.left_tab;
-        Self::tab_strip(
-            ui,
-            &mut t,
-            &[
-                (LeftTab::Sheet, "Sheets", Color32::WHITE),
-                (LeftTab::Devices, "Devices", Color32::from_rgb(90, 190, 90)),
-                (LeftTab::PanelPlaced, "Panel - Pla...", Color32::from_rgb(110, 200, 90)),
-                (LeftTab::PanelNotPlaced, "Panel - Not...", Color32::from_rgb(230, 200, 60)),
-                (LeftTab::Signals, "Signals", Color32::from_rgb(240, 200, 60)),
-            ],
-        );
-        self.left_tab = t;
+
+        // Docked Live Preview card at the bottom of the Left Dock (frees bottom drawer height)
+        if self.show_preview {
+            ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(pal.sub)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("PREVIEW").small().strong().color(pal.muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(egui::Label::new(egui::RichText::new("✕").small().color(pal.muted)).sense(Sense::click())).on_hover_text("Hide preview (View ▸ Preview Window)").clicked() {
+                                self.show_preview = false;
+                            }
+                        });
+                    });
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(40.0), 92.0), Sense::hover());
+                    let p = ui.painter_at(rect);
+                    p.rect_filled(rect, 3.0, self.paper_mode.bg());
+                    p.rect_stroke(rect, 3.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+                    crate::theme::with_paper(self.paper_mode, || {
+                        self.draw_preview(&p, rect.shrink(4.0));
+                    });
+                });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn tree_row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: u8, text: &str, info: &str, selected: bool) -> egui::Response {
         let w = ui.available_width().max(200.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 19.0), Sense::click_and_drag());
+        let vis = ui.visuals();
+        let accent = vis.selection.stroke.color;
+        let sel_bg = vis.selection.bg_fill;
+        let txt_col = vis.text_color();
+        let muted_col = vis.weak_text_color();
         let p = ui.painter();
-        let x = rect.min.x + 4.0 + indent;
+        if selected {
+            p.rect_filled(rect, 3.0, sel_bg);
+            p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, accent));
+        } else if resp.hovered() {
+            p.rect_filled(rect, 3.0, vis.widgets.hovered.bg_fill);
+        }
+        let x = rect.min.x + 5.0 + indent;
         let cy = rect.center().y;
         if let Some(open) = expander {
-            let b = Rect::from_center_size(pos2(x + 4.0, cy), vec2(8.0, 8.0));
-            p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(140, 140, 140)), StrokeKind::Inside);
-            p.line_segment([pos2(b.min.x + 2.0, cy), pos2(b.max.x - 2.0, cy)], Stroke::new(1.0, Color32::BLACK));
-            if !open {
-                p.line_segment([pos2(b.center().x, b.min.y + 2.0), pos2(b.center().x, b.max.y - 2.0)], Stroke::new(1.0, Color32::BLACK));
-            }
+            let glyph = if open { "▾" } else { "▸" };
+            p.text(pos2(x + 4.0, cy), Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), muted_col);
         }
-        let ix = x + 12.0;
+        let ix = x + 13.0;
         match icon {
             1 => {
-                let cb = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(10.0, 10.0));
-                p.rect_stroke(cb, 0.0, Stroke::new(1.0, Color32::from_rgb(110, 110, 110)), StrokeKind::Inside);
-                p.line_segment([pos2(cb.min.x + 2.0, cy), pos2(cb.min.x + 4.0, cy + 3.0)], Stroke::new(1.4, Color32::from_rgb(200, 30, 30)));
-                p.line_segment([pos2(cb.min.x + 4.0, cy + 3.0), pos2(cb.max.x - 1.5, cy - 3.5)], Stroke::new(1.4, Color32::from_rgb(200, 30, 30)));
-                let pg = Rect::from_min_size(pos2(ix + 13.0, cy - 6.0), vec2(9.0, 12.0));
-                p.rect_filled(pg, 0.0, Color32::WHITE);
-                p.rect_stroke(pg, 0.0, Stroke::new(1.0, Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
+                // Sheet icon with crisp corner fold
+                let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
+                p.rect_filled(pg, 1.0, vis.extreme_bg_color);
+                p.rect_stroke(pg, 1.0, Stroke::new(1.1, muted_col), StrokeKind::Inside);
+                p.line_segment([pos2(pg.min.x + 2.0, cy - 2.0), pos2(pg.max.x - 2.0, cy - 2.0)], Stroke::new(1.2, accent));
+                p.line_segment([pos2(pg.min.x + 2.0, cy + 1.5), pos2(pg.max.x - 3.0, cy + 1.5)], Stroke::new(1.0, muted_col));
             }
             2 => {
-                let f = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(14.0, 10.0));
-                p.rect_filled(f, 1.0, Color32::from_rgb(244, 204, 84));
-                p.rect_stroke(f, 1.0, Stroke::new(1.0, Color32::from_rgb(176, 132, 30)), StrokeKind::Inside);
+                // Modernized folder icon
+                let f = Rect::from_min_size(pos2(ix, cy - 4.5), vec2(13.0, 9.5));
+                p.rect_filled(f, 1.5, Color32::from_rgba_unmultiplied(235, 179, 67, 56));
+                p.rect_stroke(f, 1.5, Stroke::new(1.2, Color32::from_rgb(196, 142, 24)), StrokeKind::Inside);
+                p.line_segment([pos2(ix + 1.0, cy - 5.5), pos2(ix + 6.0, cy - 5.5)], Stroke::new(1.4, Color32::from_rgb(196, 142, 24)));
             }
             3 => {
+                // Project root icon
                 let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
-                p.rect_filled(pg, 0.0, Color32::WHITE);
-                p.rect_stroke(pg, 0.0, Stroke::new(1.0, Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
-                p.line_segment([pos2(pg.min.x + 2.0, pg.min.y + 3.0), pos2(pg.max.x - 2.0, pg.min.y + 3.0)], Stroke::new(1.0, Color32::from_rgb(200, 40, 40)));
+                p.rect_filled(pg, 1.5, sel_bg);
+                p.rect_stroke(pg, 1.5, Stroke::new(1.2, accent), StrokeKind::Inside);
+                p.line_segment([pos2(pg.min.x + 2.5, cy - 2.0), pos2(pg.max.x - 2.5, cy - 2.0)], Stroke::new(1.2, accent));
             }
             4 => {
-                for (i, c) in [Color32::from_rgb(30, 60, 200), Color32::from_rgb(40, 160, 60), Color32::from_rgb(210, 40, 40)].iter().enumerate() {
-                    p.rect_filled(Rect::from_min_size(pos2(ix + i as f32 * 4.0, cy - 5.0), vec2(4.0, 10.0)), 0.0, *c);
+                for (i, c) in [Color32::from_rgb(45, 110, 220), Color32::from_rgb(40, 165, 78), accent].iter().enumerate() {
+                    p.rect_filled(Rect::from_min_size(pos2(ix + i as f32 * 4.0, cy - 4.5), vec2(3.5, 9.0)), 1.0, *c);
                 }
             }
             5 => {
-                p.circle_filled(pos2(ix + 5.0, cy), 3.0, Color32::from_rgb(40, 150, 64));
+                p.circle_filled(pos2(ix + 5.0, cy), 3.5, Color32::from_rgb(40, 165, 78));
             }
             6 => {
-                p.circle_stroke(pos2(ix + 5.0, cy), 3.0, Stroke::new(1.0, Color32::from_rgb(150, 150, 150)));
+                p.circle_stroke(pos2(ix + 5.0, cy), 3.5, Stroke::new(1.3, Color32::from_rgb(212, 155, 26)));
             }
             _ => {}
         }
-        let tx = ix + if icon == 1 { 26.0 } else { 17.0 };
-        if selected {
-            let tw = text.chars().count() as f32 * 7.0 + 6.0;
-            p.rect_filled(Rect::from_min_size(pos2(tx - 2.0, rect.min.y), vec2(tw, 16.0)), 0.0, Color32::from_rgb(204, 228, 247));
-        }
-        p.text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), Color32::BLACK);
+        let tx = ix + 18.0;
+        p.text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), txt_col);
         if !info.is_empty() {
-            let ix2 = (rect.min.x + 154.0).max(tx + text.chars().count() as f32 * 7.0 + 10.0);
-            p.text(pos2(ix2, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), Color32::from_rgb(70, 70, 70));
+            let ix2 = (rect.min.x + 158.0).max(tx + text.chars().count() as f32 * 6.8 + 10.0);
+            p.text(pos2(ix2, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), muted_col);
         }
         resp
     }
 
     fn signal_tree(&mut self, ui: &mut egui::Ui) {
-        // as in the original: "Signals" column, project, "Project Signals" folder, one "Sig <name>"
-        // row per signal (named ones first, then the automatic #n ones)
         ui.spacing_mut().item_spacing.y = 0.0;
+        let pal = self.palette();
         let w = ui.available_width();
-        let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        ui.painter().text(hr.min + vec2(4.0, 9.0), Align2::LEFT_CENTER, "Signals", FontId::proportional(12.0), Color32::BLACK);
+        let (hr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        ui.painter().rect_filled(hr, 0.0, pal.sub);
+        ui.painter().text(hr.min + vec2(6.0, 10.0), Align2::LEFT_CENTER, "Signals", FontId::proportional(11.5), pal.muted);
         let pots = &self.derived.potentials;
         let mut list: Vec<(bool, String, usize, usize)> =
             pots.iter().enumerate().filter(|(_, p)| !p.pins.is_empty()).map(|(i, p)| (!p.user, p.signal.clone(), i, p.pins.len())).collect();
@@ -479,15 +702,18 @@ impl App {
         }
         let mut act: Option<(usize, bool)> = None;
         for (_, name, k, n) in list {
-            let (rect, r) = ui.allocate_exact_size(vec2(w.max(200.0), 16.0), Sense::click());
+            let (rect, r) = ui.allocate_exact_size(vec2(w.max(200.0), 19.0), Sense::click());
             let p = ui.painter();
             if self.hi_net == Some(k) {
-                p.rect_filled(Rect::from_min_max(pos2(rect.min.x + 52.0, rect.min.y), rect.max), 0.0, Color32::from_rgb(204, 228, 247));
+                p.rect_filled(rect, 3.0, pal.ok_soft);
+                p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, pal.ok));
+            } else if r.hovered() {
+                p.rect_filled(rect, 3.0, pal.hover);
             }
-            p.text(pos2(rect.min.x + 56.0, rect.center().y), Align2::LEFT_CENTER, "Sig", FontId::new(11.5, egui::FontFamily::Proportional), Color32::BLACK);
-            p.text(pos2(rect.min.x + 57.0, rect.center().y), Align2::LEFT_CENTER, "Sig", FontId::new(11.5, egui::FontFamily::Proportional), Color32::BLACK);
-            p.text(pos2(rect.min.x + 80.0, rect.center().y), Align2::LEFT_CENTER, &name, FontId::proportional(12.0), Color32::BLACK);
-            let r = r.on_hover_text(format!("{n} pins"));
+            p.circle_filled(pos2(rect.min.x + 42.0, rect.center().y), 3.0, pal.accent);
+            p.text(pos2(rect.min.x + 52.0, rect.center().y), Align2::LEFT_CENTER, &name, FontId::monospace(12.0), pal.text);
+            p.text(pos2(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, format!("{n} pins"), FontId::proportional(11.0), pal.muted);
+            let r = r.on_hover_text(format!("Click to highlight signal {name} ({n} pins)"));
             if r.clicked() {
                 act = Some((k, self.hi_net == Some(k)));
             }
@@ -508,23 +734,200 @@ impl App {
         }
     }
 
+    /// Right Dock: Library (default, preserving Ohmline's Component/Symbol/Misc folder tree) |
+    /// Inspector (quick inline edits + U3 visibility + multi-gate jump) | Split (both together).
     pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) {
-        if Self::pane_title(ui, "Component", true) {
-            self.pane_close = Some(1);
+        let pal = self.palette();
+        let mut mode = self.right_dock_mode;
+        egui::Frame::new().fill(pal.bar).inner_margin(egui::Margin::symmetric(2, 1)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                Self::tab_strip(
+                    ui,
+                    &mut mode,
+                    &[
+                        (RightDockMode::Library, "Library", pal.accent),
+                        (RightDockMode::Inspector, "Inspector", pal.ok),
+                        (RightDockMode::Split, "◫ Split", pal.muted),
+                    ],
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(pal.muted)).sense(Sense::click()));
+                    if x.on_hover_text("Collapse Right dock").clicked() {
+                        self.pane_close = Some(1);
+                    }
+                });
+            });
+        });
+        self.right_dock_mode = mode;
+
+        match self.right_dock_mode {
+            RightDockMode::Library => self.library_browser_ui(ui, ui.available_height()),
+            RightDockMode::Inspector => self.inspector_panel_ui(ui, ui.available_height()),
+            RightDockMode::Split => {
+                let total = ui.available_height().max(180.0);
+                let top_h = (total * 0.44).clamp(140.0, 290.0);
+                self.inspector_panel_ui(ui, top_h);
+                ui.add_space(4.0);
+                let rem = (ui.available_height()).max(100.0);
+                self.library_browser_ui(ui, rem);
+            }
         }
+    }
+
+    /// Inline Inspector for the selected device (quick Designation / =HLA / +LOC / Function + U3 checkboxes + Multi-Gate list).
+    fn inspector_panel_ui(&mut self, ui: &mut egui::Ui, max_h: f32) {
+        let pal = self.palette();
+        egui::Frame::new()
+            .fill(pal.well)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(3.0)
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_max_height(max_h);
+                egui::ScrollArea::vertical().id_salt("inspector_scroll").max_height((max_h - 12.0).max(60.0)).auto_shrink([false, false]).show(ui, |ui| {
+                    let dev_id = match self.sel {
+                        Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|x| x.device),
+                        _ => None,
+                    };
+                    let Some(did) = dev_id else {
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Select a device on the sheet to edit its designation, area, and gates inline.").color(pal.muted));
+                        if self.sel.is_some() {
+                            ui.add_space(6.0);
+                            if ui.button("Open Properties (F2)").clicked() {
+                                self.open_props_for_sel();
+                            }
+                        }
+                        return;
+                    };
+                    let Some(dev_snap) = self.project.devices.get(&did).cloned() else { return };
+                    let comp_name = dev_snap.component.clone();
+                    let gates: Vec<(Id, u32, Option<Id>, String)> = self
+                        .project
+                        .device_gates(did)
+                        .into_iter()
+                        .map(|g| {
+                            let sym = self.project.device_comp(&dev_snap).and_then(|c| c.gate(g.gate_no)).map(|gd| gd.symbol.clone()).unwrap_or_else(|| format!("Slot {}", g.gate_no));
+                            (g.id, g.gate_no, g.sheet, sym)
+                        })
+                        .collect();
+
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("DEVICE IDENTITY").small().strong().color(pal.muted));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new(&comp_name).monospace().small().color(pal.accent_hi));
+                        });
+                    });
+                    ui.add_space(4.0);
+
+                    let mut name = dev_snap.name.clone();
+                    let mut hla = dev_snap.hla.clone();
+                    let mut loc = dev_snap.loc.clone();
+                    let mut func = dev_snap.function.clone();
+                    let mut show_name = !dev_snap.hide_name;
+                    let mut show_hla = !dev_snap.hide_hla;
+                    let mut show_loc = !dev_snap.hide_loc;
+                    let mut changed = false;
+
+                    egui::Grid::new("ins_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut show_name, "").on_hover_text("U3: Show designation on drawing").changed();
+                            ui.label("Tag");
+                        });
+                        changed |= ui.add(egui::TextEdit::singleline(&mut name).desired_width(140.0)).changed();
+                        ui.end_row();
+
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut show_hla, "").on_hover_text("U3: Show =HLA on drawing").changed();
+                            ui.label("Assign (=)");
+                        });
+                        changed |= ui.add(egui::TextEdit::singleline(&mut hla).desired_width(140.0)).changed();
+                        ui.end_row();
+
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut show_loc, "").on_hover_text("U3: Show +LOC on drawing").changed();
+                            ui.label("Loc (+)");
+                        });
+                        changed |= ui.add(egui::TextEdit::singleline(&mut loc).desired_width(140.0)).changed();
+                        ui.end_row();
+
+                        ui.label("Function");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut func).desired_width(140.0)).changed();
+                        ui.end_row();
+                    });
+
+                    if changed {
+                        self.checkpoint();
+                        if let Some(d) = self.project.devices.get_mut(&did) {
+                            d.name = name;
+                            d.hla = hla;
+                            d.loc = loc;
+                            d.function = func;
+                            d.hide_name = !show_name;
+                            d.hide_hla = !show_hla;
+                            d.hide_loc = !show_loc;
+                        }
+                        self.project.touch();
+                    }
+
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("GATES / SYMBOLS").small().strong().color(pal.muted));
+                    let mut goto_gate: Option<(Id, Id)> = None;
+                    let mut place_gate: Option<Id> = None;
+                    for (gid, gno, sh, sym) in gates {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("{gno}. {sym}")).small());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if let Some(sid) = sh {
+                                    let sname = self.project.sheet(sid).map(|s| s.name.clone()).unwrap_or_default();
+                                    if ui.small_button(format!("/{sname} ↗")).on_hover_text("Jump to gate on sheet").clicked() {
+                                        goto_gate = Some((sid, gid));
+                                    }
+                                } else if ui
+                                    .add(egui::Button::new(egui::RichText::new("+ Place").small().color(pal.warn)).fill(pal.warn_soft))
+                                    .clicked()
+                                {
+                                    place_gate = Some(gid);
+                                }
+                            });
+                        });
+                    }
+                    if let Some((sid, gid)) = goto_gate {
+                        self.goto_sheet(sid);
+                        self.sel = Some(Sel::Gate(gid));
+                        if let Some(g) = self.project.gates.get(&gid) {
+                            self.center_on = Some([g.x, g.y]);
+                        }
+                    }
+                    if let Some(gid) = place_gate {
+                        self.tool = Tool::PlaceGate { gate: gid, rot: 0 };
+                    }
+                    ui.add_space(6.0);
+                    if ui.button("All Properties (F2)…").clicked() {
+                        self.open_props_for_sel();
+                    }
+                });
+            });
+    }
+
+    /// Component Database browser: preserves Ohmline's exact folder hierarchy,
+    /// `Component | Characteristic` columns, `Component / Symbol / Misc` tabs, and wildcard filters.
+    fn library_browser_ui(&mut self, ui: &mut egui::Ui, max_h: f32) {
+        let pal = self.palette();
         let mut articles: Vec<String> = self.lib.current_components().map(|c| c.part_number.clone()).filter(|s| !s.is_empty()).collect();
         articles.sort();
         articles.dedup();
         let mut descs: Vec<String> = self.lib.current_components().map(|c| c.description.clone()).filter(|s| !s.is_empty()).collect();
         descs.sort();
         descs.dedup();
-        let w = ui.available_width() - 100.0;
-        egui::Grid::new("filters").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
-            for (label, value, list) in [("Article number", &mut self.filter_article, &articles), ("Description", &mut self.filter_desc, &descs)] {
-                let lr = ui.label(label);
+        let w = ui.available_width() - 96.0;
+        egui::Grid::new("filters").num_columns(2).spacing([6.0, 3.0]).show(ui, |ui| {
+            for (label, value, list) in [("Article", &mut self.filter_article, &articles), ("Description", &mut self.filter_desc, &descs)] {
+                let lr = ui.label(egui::RichText::new(label).small().color(pal.muted));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add(egui::TextEdit::singleline(value).hint_text("<All>").desired_width((w - 22.0).max(60.0))).labelled_by(lr.id);
+                    ui.add(egui::TextEdit::singleline(value).hint_text("<All> (* ?)").desired_width((w - 22.0).max(60.0))).labelled_by(lr.id);
                     egui::ComboBox::from_id_salt(label).width(18.0).selected_text("").show_ui(ui, |ui| {
                         if ui.selectable_label(value.is_empty(), "<All>").clicked() {
                             value.clear();
@@ -541,29 +944,42 @@ impl App {
                 ui.end_row();
             }
         });
-        ui.vertical_centered(|ui| {
-            if ui.add(egui::Button::new("Reset search").min_size(vec2(104.0, 18.0))).clicked() {
-                self.filter_article.clear();
-                self.filter_desc.clear();
-            }
+        ui.horizontal(|ui| {
+            let mut t = self.right_tab;
+            Self::tab_strip(
+                ui,
+                &mut t,
+                &[
+                    (RightTab::Component, "Component", pal.accent),
+                    (RightTab::Symbol, "Symbol", pal.ok),
+                    (RightTab::Misc, "Misc", pal.warn),
+                ],
+            );
+            self.right_tab = t;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if (!self.filter_article.is_empty() || !self.filter_desc.is_empty()) && ui.small_button("Reset").clicked() {
+                    self.filter_article.clear();
+                    self.filter_desc.clear();
+                }
+            });
         });
-        ui.add_space(4.0);
-        let avail = ui.available_height() - 26.0;
-        egui::Frame::new().fill(Color32::WHITE).stroke(Stroke::new(1.0, Color32::from_rgb(200, 200, 200))).show(ui, |ui| {
+        let avail = (max_h - 86.0).max(80.0);
+        egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).show(ui, |ui| {
             ui.set_min_height(avail);
             ui.set_width(ui.available_width());
             let w = ui.available_width();
-            let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            let (hr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
             let p = ui.painter();
+            p.rect_filled(hr, 0.0, pal.sub);
             let head = match self.right_tab {
                 RightTab::Component => "Component",
                 RightTab::Symbol => "Symbol",
                 RightTab::Misc => "Misc",
             };
-            p.text(hr.min + vec2(4.0, 9.0), Align2::LEFT_CENTER, head, FontId::proportional(12.0), Color32::BLACK);
-            p.line_segment([pos2(hr.min.x + w * 0.66, hr.min.y), pos2(hr.min.x + w * 0.66, hr.max.y)], Stroke::new(1.0, Color32::from_rgb(210, 210, 210)));
-            p.text(hr.min + vec2(w * 0.66 + 6.0, 9.0), Align2::LEFT_CENTER, "Characteristic", FontId::proportional(12.0), Color32::BLACK);
-            egui::ScrollArea::both().id_salt("db_scroll").max_height(avail - 20.0).auto_shrink([false, false]).show(ui, |ui| {
+            p.text(hr.min + vec2(6.0, 10.0), Align2::LEFT_CENTER, head, FontId::proportional(11.5), pal.muted);
+            p.line_segment([pos2(hr.min.x + w * 0.62, hr.min.y), pos2(hr.min.x + w * 0.62, hr.max.y)], Stroke::new(1.0, pal.border));
+            p.text(hr.min + vec2(w * 0.62 + 6.0, 10.0), Align2::LEFT_CENTER, "Characteristic", FontId::proportional(11.5), pal.muted);
+            egui::ScrollArea::both().id_salt("db_scroll").max_height((avail - 22.0).max(50.0)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 match self.right_tab {
                     RightTab::Component => self.component_tree(ui, w),
@@ -572,48 +988,41 @@ impl App {
                 }
             });
         });
-        let mut t = self.right_tab;
-        Self::tab_strip(
-            ui,
-            &mut t,
-            &[
-                (RightTab::Component, "Component", Color32::from_rgb(60, 120, 220)),
-                (RightTab::Symbol, "Symbol", Color32::from_rgb(80, 180, 80)),
-                (RightTab::Misc, "Misc", Color32::from_rgb(220, 60, 60)),
-            ],
-        );
-        self.right_tab = t;
     }
 
     #[allow(clippy::too_many_arguments)]
     fn lib_row(ui: &mut egui::Ui, w: f32, indent: f32, expander: Option<bool>, folder: bool, text: &str, info: &str, selected: bool) -> egui::Response {
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 19.0), Sense::click_and_drag());
+        let vis = ui.visuals();
+        let accent = vis.selection.stroke.color;
+        let sel_bg = vis.selection.bg_fill;
+        let txt_col = vis.text_color();
+        let muted_col = vis.weak_text_color();
         let p = ui.painter();
-        let x = rect.min.x + 4.0 + indent;
+        if selected {
+            p.rect_filled(rect, 3.0, sel_bg);
+            p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, accent));
+        } else if resp.hovered() {
+            p.rect_filled(rect, 3.0, vis.widgets.hovered.bg_fill);
+        }
+        let x = rect.min.x + 5.0 + indent;
         let cy = rect.center().y;
         if let Some(open) = expander {
-            let b = Rect::from_center_size(pos2(x + 4.0, cy), vec2(8.0, 8.0));
-            p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(140, 140, 140)), StrokeKind::Inside);
-            p.line_segment([pos2(b.min.x + 2.0, cy), pos2(b.max.x - 2.0, cy)], Stroke::new(1.0, Color32::BLACK));
-            if !open {
-                p.line_segment([pos2(b.center().x, b.min.y + 2.0), pos2(b.center().x, b.max.y - 2.0)], Stroke::new(1.0, Color32::BLACK));
-            }
+            let glyph = if open { "▾" } else { "▸" };
+            p.text(pos2(x + 4.0, cy), Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), muted_col);
         }
         let ix = x + 13.0;
         if folder {
-            let f = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(15.0, 10.0));
-            p.rect_filled(f, 1.0, Color32::from_rgb(244, 204, 84));
-            p.rect_stroke(f, 1.0, Stroke::new(1.0, Color32::from_rgb(176, 132, 30)), StrokeKind::Inside);
+            let f = Rect::from_min_size(pos2(ix, cy - 4.5), vec2(13.0, 9.5));
+            p.rect_filled(f, 1.5, Color32::from_rgba_unmultiplied(235, 179, 67, 56));
+            p.rect_stroke(f, 1.5, Stroke::new(1.2, Color32::from_rgb(196, 142, 24)), StrokeKind::Inside);
+            p.line_segment([pos2(ix + 1.0, cy - 5.5), pos2(ix + 6.0, cy - 5.5)], Stroke::new(1.4, Color32::from_rgb(196, 142, 24)));
         }
-        // components and symbols carry no icon, only folders do
-        let tx = if folder { ix + 19.0 } else { ix + 2.0 };
-        let col_x = rect.min.x + w * 0.66;
-        if selected {
-            p.rect_filled(Rect::from_min_max(pos2(tx - 2.0, rect.min.y), pos2(col_x - 2.0, rect.max.y)), 0.0, Color32::from_rgb(204, 228, 247));
-        }
+        let tx = if folder { ix + 18.0 } else { ix + 2.0 };
+        let col_x = rect.min.x + w * 0.62;
         let clip = Rect::from_min_max(rect.min, pos2(col_x - 4.0, rect.max.y));
-        p.with_clip_rect(clip).text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), Color32::BLACK);
-        p.text(pos2(col_x + 6.0, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), Color32::from_rgb(60, 60, 60));
+        p.with_clip_rect(clip).text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), txt_col);
+        p.text(pos2(col_x + 6.0, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), muted_col);
         resp
     }
 
@@ -813,65 +1222,94 @@ impl App {
         }
     }
 
+    /// Slim collapsible Diagnostics & Messages drawer (Live Preview now lives in the Left Dock).
     pub(crate) fn bottom_area(&mut self, ui: &mut egui::Ui) {
-        if self.show_preview {
-        egui::Panel::right("preview").exact_size(340.0).resizable(false).frame(egui::Frame::new().fill(PANEL_BG)).show(ui, |ui| {
-            if Self::pane_title(ui, "Preview", false) {
-                self.pane_close = Some(2);
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4.0, (ui.available_height() - 4.0).max(10.0)), Sense::hover());
-            let p = ui.painter_at(rect);
-            p.rect_filled(rect, 0.0, Color32::WHITE);
-            self.draw_preview(&p, rect.shrink(6.0));
+        let pal = self.palette();
+        let n_issues = self.derived.checks.len();
+        let mut tab = self.bottom_tab;
+        egui::Frame::new().fill(pal.bar).inner_margin(egui::Margin::symmetric(4, 1)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let res_lbl = if n_issues > 0 { format!("Verify Results ({n_issues})") } else { "Verify Results".into() };
+                Self::tab_strip(
+                    ui,
+                    &mut tab,
+                    &[
+                        (BottomTab::Results, &res_lbl, pal.warn),
+                        (BottomTab::Messages, "Messages Log", pal.muted),
+                    ],
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(pal.muted)).sense(Sense::click()));
+                    if x.on_hover_text("Collapse diagnostics drawer").clicked() {
+                        self.pane_close = Some(2);
+                    }
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("✓ Verify").small().color(pal.ok)).fill(pal.ok_soft).stroke(Stroke::new(1.0, pal.ok)))
+                        .on_hover_text("Run project verification")
+                        .clicked()
+                    {
+                        self.run_check();
+                    }
+                });
+            });
         });
-        }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(PANEL_BG)).show(ui, |ui| {
-            if Self::pane_title(ui, "Messages", false) {
-                self.pane_close = Some(2);
-            }
-            let avail = ui.available_height() - 26.0;
-            let mut goto: Option<(Id, Option<[f32; 2]>)> = None;
-            egui::Frame::new().fill(Color32::WHITE).show(ui, |ui| {
-                ui.set_min_height(avail);
-                ui.set_width(ui.available_width());
-                egui::ScrollArea::both().id_salt("msg_scroll").max_height(avail).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    match self.bottom_tab {
-                        BottomTab::Messages => {
-                            for m in &self.messages {
-                                let col = if m.starts_with("E -") { Color32::from_rgb(180, 0, 0) } else { Color32::BLACK };
-                                ui.label(egui::RichText::new(m).font(FontId::proportional(13.0)).color(col));
-                            }
+        self.bottom_tab = tab;
+
+        let avail = (ui.available_height() - 2.0).max(32.0);
+        let mut goto: Option<(Id, Option<[f32; 2]>)> = None;
+        egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
+            ui.set_min_height(avail);
+            ui.set_width(ui.available_width());
+            egui::ScrollArea::both().id_salt("msg_scroll").max_height((avail - 6.0).max(24.0)).auto_shrink([false, false]).stick_to_bottom(self.bottom_tab == BottomTab::Messages).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                match self.bottom_tab {
+                    BottomTab::Messages => {
+                        for m in &self.messages {
+                            let col = if m.starts_with("E -") {
+                                pal.err
+                            } else if m.starts_with("W -") {
+                                pal.warn
+                            } else {
+                                pal.muted
+                            };
+                            ui.label(egui::RichText::new(m).monospace().size(11.5).color(col));
                         }
-                        BottomTab::Results => {
-                            if self.derived.checks.is_empty() {
-                                ui.label(egui::RichText::new("No problems found.").font(FontId::proportional(13.0)));
-                            }
-                            for c in &self.derived.checks {
-                                let (tag, col) = match c.severity {
-                                    Severity::Error => ("E -", Color32::from_rgb(190, 0, 0)),
-                                    Severity::Warning => ("W -", Color32::from_rgb(170, 110, 0)),
-                                    Severity::Info => ("I -", Color32::from_rgb(60, 60, 60)),
-                                };
-                                let r = ui.add(egui::Label::new(egui::RichText::new(format!("{tag} {}", c.text)).font(FontId::proportional(13.0)).color(col)).sense(Sense::click()));
+                    }
+                    BottomTab::Results => {
+                        if self.derived.checks.is_empty() {
+                            ui.horizontal(|ui| {
+                                egui::Frame::new().fill(pal.ok_soft).corner_radius(3.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
+                                    ui.label(egui::RichText::new("I -").monospace().small().strong().color(pal.ok));
+                                });
+                                ui.label(egui::RichText::new("No problems found — schematic checks passed.").color(pal.muted));
+                            });
+                        }
+                        for c in &self.derived.checks {
+                            let (tag, col, bg) = match c.severity {
+                                Severity::Error => ("E -", pal.err, pal.err_soft),
+                                Severity::Warning => ("W -", pal.warn, pal.warn_soft),
+                                Severity::Info => ("I -", pal.ok, pal.ok_soft),
+                            };
+                            ui.horizontal(|ui| {
+                                egui::Frame::new().fill(bg).corner_radius(3.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
+                                    ui.label(egui::RichText::new(tag).monospace().small().strong().color(col));
+                                });
+                                let r = ui.add(egui::Label::new(egui::RichText::new(&c.text).size(12.0).color(pal.text)).sense(Sense::click()));
                                 if r.clicked() {
                                     if let Some(s) = c.sheet {
                                         goto = Some((s, c.at));
                                     }
                                 }
-                            }
+                            });
                         }
                     }
-                });
+                }
             });
-            if let Some((s, at)) = goto {
-                self.goto_sheet(s);
-                self.center_on = at;
-            }
-            let mut t = self.bottom_tab;
-            Self::tab_strip(ui, &mut t, &[(BottomTab::Messages, "Messages", Color32::from_rgb(220, 220, 230)), (BottomTab::Results, "Results", Color32::from_rgb(200, 220, 240))]);
-            self.bottom_tab = t;
         });
+        if let Some((s, at)) = goto {
+            self.goto_sheet(s);
+            self.center_on = at;
+        }
     }
 
     /// The selected tree item in the Preview window, as the original shows it: a device or symbol
@@ -1020,71 +1458,67 @@ impl App {
         render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
     }
 
+    /// Precision CAD status bar: active tool badge, live hint, mm coordinates + IEC zone,
+    /// Grid & Open-Ends toggles, and interactive Zoom controls.
     pub(crate) fn status_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            match (&self.status_note, &self.tool) {
-                (Some(n), Tool::Wire(_)) => ui.label(egui::RichText::new(n).color(Color32::from_rgb(200, 0, 0))),
-                _ => ui.label("Ready"),
-            };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let dim = Color32::from_rgb(150, 150, 150);
-                ui.label(egui::RichText::new("SCRL").color(dim));
-                ui.label("NUM");
-                ui.label(egui::RichText::new("CAP").color(dim));
-                ui.add_space(12.0);
-                ui.label("MM");
-                ui.add_space(12.0);
-                let pos = self.mouse_mm.map(|m| format!("{:.3},{:.3}", m[0], m[1])).unwrap_or_default();
-                ui.label(pos);
-                ui.add_space(16.0);
-                if let Some(m) = self.mouse_mm {
-                    if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() {
-                        let sf = self.project.sheet_frame(self.cur_sheet);
-                        if m[0] >= 0.0 && m[0] <= sf.size()[0] && m[1] >= 0.0 && m[1] <= sf.size()[1] {
-                            ui.label(format!("column {}  row {}", sf.column_of(m[0]), sf.row_of(m[1])));
-                        }
-                    }
-                }
-            });
-        });
-    }
-
-    pub(crate) fn graphics_bar(&mut self, ui: &mut egui::Ui) {
+        let pal = self.palette();
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            icons::grip(ui);
-            if icons::button(ui, Ico::Text, "Insert text", has_sheet, self.tool == Tool::Text) {
-                self.tool = Tool::Text;
-            }
-            if icons::button(ui, Ico::Wire, &format!("Insert connection ({})", crate::keymap::label(crate::keymap::Cmd::Connect)), has_sheet, matches!(self.tool, Tool::Wire(_))) {
-                self.tool = Tool::Wire(vec![]);
-            }
-            if icons::button(ui, Ico::Select, "Select", has_sheet, self.tool == Tool::Select && has_sheet) {
-                self.tool = Tool::Select;
-            }
-            icons::sep(ui);
-            ui.spacing_mut().item_spacing.x = 3.0;
-            self.text_format_bar(ui);
-            ui.spacing_mut().item_spacing.x = 1.0;
-            icons::sep(ui);
-            ui.label(format!("Zoom {:.0} %", self.zoom / 3.78 * 100.0));
-            icons::sep(ui);
-            let sheet = self.project.sheet(self.cur_sheet).map(|s| format!("Sheet {}  –  {}", s.name, s.title)).unwrap_or_else(|| "No sheet open".into());
-            ui.label(sheet);
-            icons::sep(ui);
-            let e = self.derived.checks.iter().filter(|c| c.severity == Severity::Error).count();
-            let w = self.derived.checks.iter().filter(|c| c.severity == Severity::Warning).count();
-            let col = if e > 0 {
-                Color32::from_rgb(190, 0, 0)
-            } else if w > 0 {
-                Color32::from_rgb(170, 110, 0)
-            } else {
-                Color32::from_rgb(40, 140, 60)
+            let mode_tag = match &self.tool {
+                Tool::Select => "SELECT",
+                Tool::Wire(_) => "WIRE",
+                Tool::BatchWire { .. } => "BATCH",
+                Tool::Autoconnect { .. } => "AUTO-WIRE",
+                Tool::PlaceComp { name, .. } if name.eq_ignore_ascii_case("SIG-OUT") => "REF TO",
+                Tool::PlaceComp { name, .. } if name.eq_ignore_ascii_case("SIG-IN") => "REF FROM",
+                Tool::PlaceComp { .. } | Tool::PlaceGate { .. } | Tool::PlaceTerminal { .. } => "PLACE",
+                Tool::Field { .. } => "FIELD",
+                Tool::Text => "TEXT",
+                Tool::Shape { .. } => "SHAPE",
+                Tool::Zoom { .. } => "ZOOM",
+                Tool::Paste { .. } => "PASTE",
             };
-            if ui.add(egui::Label::new(egui::RichText::new(format!("Check: {e} errors, {w} warnings")).color(col)).sense(Sense::click())).clicked() {
-                self.bottom_tab = BottomTab::Results;
-            }
+            egui::Frame::new().fill(pal.accent_soft).corner_radius(3.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
+                ui.label(egui::RichText::new(mode_tag).monospace().small().strong().color(pal.accent_hi));
+            });
+            match (&self.status_note, &self.tool) {
+                (Some(n), Tool::Wire(_)) => ui.label(egui::RichText::new(n).small().color(pal.err)),
+                _ => ui.label(egui::RichText::new("Ready · C Wire · B Batch · T Text · O Fit · Ctrl+K Commands").small().color(pal.muted)),
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if ui.add_enabled(has_sheet, egui::Button::new("Fit").small()).on_hover_text("Fit to window (O)").clicked() {
+                    self.need_fit = true;
+                }
+                if ui.add_enabled(has_sheet, egui::Button::new("+").small()).on_hover_text("Zoom in").clicked() {
+                    self.zoom_by(1.25);
+                }
+                ui.label(egui::RichText::new(format!("{:.0}%", self.zoom / 3.78 * 100.0)).monospace().small().color(pal.text));
+                if ui.add_enabled(has_sheet, egui::Button::new("−").small()).on_hover_text("Zoom out").clicked() {
+                    self.zoom_by(0.8);
+                }
+                ui.separator();
+                let oe_btn = egui::Button::new(egui::RichText::new("Open Ends").small().color(if self.mark_open_ends { pal.accent_hi } else { pal.muted }))
+                    .fill(if self.mark_open_ends { pal.accent_soft } else { pal.elev });
+                if ui.add(oe_btn).on_hover_text("View ▸ Open Connection Ends").clicked() {
+                    self.mark_open_ends = !self.mark_open_ends;
+                }
+                let g_lbl = if self.show_grid { format!("Grid {} mm", self.project.settings.grid_mm) } else { "Grid Off".into() };
+                if ui.add(egui::Button::new(egui::RichText::new(g_lbl).small()).fill(pal.elev)).on_hover_text("Toggle drawing grid").clicked() {
+                    self.show_grid = !self.show_grid;
+                }
+                ui.separator();
+                if let Some(m) = self.mouse_mm {
+                    let mut readout = format!("X:{:.1}  Y:{:.1} mm", m[0], m[1]);
+                    if has_sheet {
+                        let sf = self.project.sheet_frame(self.cur_sheet);
+                        if m[0] >= 0.0 && m[0] <= sf.size()[0] && m[1] >= 0.0 && m[1] <= sf.size()[1] {
+                            readout.push_str(&format!(" · Col {} Row {}", sf.column_of(m[0]), sf.row_of(m[1])));
+                        }
+                    }
+                    ui.label(egui::RichText::new(readout).monospace().small().color(pal.text));
+                }
+            });
         });
     }
 }

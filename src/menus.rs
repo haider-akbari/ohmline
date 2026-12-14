@@ -66,7 +66,13 @@ impl App {
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
         let gate = has_sheet && matches!(self.sel, Some(Sel::Gate(_)));
         let any = has_sheet && self.sel.is_some();
+        let pal = self.palette();
         egui::MenuBar::new().ui(ui, |ui| {
+            let (badge_rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+            ui.painter().rect_filled(badge_rect, 4.0, pal.accent);
+            ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, "Ω", egui::FontId::proportional(13.0), pal.accent_fg);
+            ui.label(egui::RichText::new("Ohmline").strong().color(pal.text));
+            ui.separator();
             ui.menu_button("File", |ui| {
                 if item(ui, "New", &crate::keymap::label(crate::keymap::Cmd::New), true) {
                     self.file_cmd(crate::app::FileAct::New, &ui.ctx().clone());
@@ -327,6 +333,26 @@ impl App {
                 ui.separator();
                 planned(ui, "Workspace Configurations...", "");
                 planned(ui, "Clipboard Window", "");
+                ui.separator();
+                ui.menu_button("Theme (2-Tone)", |ui| {
+                    let ctx = ui.ctx().clone();
+                    for t in crate::theme::UiTheme::ALL {
+                        let on = self.ui_theme == t;
+                        if ui.selectable_label(on, t.label()).clicked() {
+                            self.set_theme(&ctx, t);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.menu_button("Sheet Paper", |ui| {
+                    for pm in crate::theme::PaperMode::ALL {
+                        let on = self.paper_mode == pm;
+                        if ui.selectable_label(on, pm.label()).clicked() {
+                            self.set_paper(pm);
+                            ui.close();
+                        }
+                    }
+                });
                 ui.separator();
                 if item(ui, "Refresh", "F5", true) {
                     self.project.touch();
@@ -682,6 +708,84 @@ impl App {
                 }
                 ui.separator();
                 ui.label("Ohmline – data-driven electrical schematics.");
+            });
+
+            // Right-aligned quick workstation controls
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Export PDF").strong().color(pal.accent_fg))
+                            .fill(pal.accent)
+                            .stroke(egui::Stroke::NONE),
+                    )
+                    .on_hover_text("File ▸ Export ▸ PDF…")
+                    .clicked()
+                {
+                    self.export_pdf();
+                }
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("⌘ Commands  Ctrl+K").small().color(pal.muted))
+                            .fill(pal.well)
+                            .stroke(egui::Stroke::new(1.0, pal.border)),
+                    )
+                    .on_hover_text("Open Command Palette (Ctrl+K)")
+                    .clicked()
+                {
+                    self.show_cmd_palette = true;
+                    self.cmd_palette_query.clear();
+                }
+                // Verify status pill
+                let e_cnt = self.derived.checks.iter().filter(|c| c.severity == engine::Severity::Error).count();
+                let w_cnt = self.derived.checks.iter().filter(|c| c.severity == engine::Severity::Warning).count();
+                let (v_lbl, v_col, v_bg) = if e_cnt > 0 {
+                    (format!("Verify {e_cnt}E"), pal.err, pal.err_soft)
+                } else if w_cnt > 0 {
+                    (format!("Verify {w_cnt}W"), pal.warn, pal.warn_soft)
+                } else {
+                    ("Verify ✓".to_string(), pal.ok, pal.ok_soft)
+                };
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(v_lbl).small().strong().color(v_col)).fill(v_bg).stroke(egui::Stroke::new(1.0, v_col)))
+                    .on_hover_text("Tools ▸ Verify project")
+                    .clicked()
+                {
+                    self.run_check();
+                }
+                // Paper quick cycle pill
+                let next_paper = match self.paper_mode {
+                    crate::theme::PaperMode::White => crate::theme::PaperMode::Warm,
+                    crate::theme::PaperMode::Warm => crate::theme::PaperMode::Dark,
+                    crate::theme::PaperMode::Dark => crate::theme::PaperMode::White,
+                };
+                if ui
+                    .add(egui::Button::new(egui::RichText::new(format!("Paper: {}", self.paper_mode.label())).small()).fill(pal.elev))
+                    .on_hover_text("Cycle schematic paper (White / Warm / Dark) — PDF export is always print-white")
+                    .clicked()
+                {
+                    self.set_paper(next_paper);
+                }
+                // Compact 2-tone Theme picker
+                let ctx = ui.ctx().clone();
+                let cur_theme = self.ui_theme;
+                egui::ComboBox::from_id_salt("ui_theme_pick")
+                    .width(118.0)
+                    .selected_text(cur_theme.label())
+                    .show_ui(ui, |ui| {
+                        for t in crate::theme::UiTheme::ALL {
+                            if ui.selectable_label(cur_theme == t, t.label()).clicked() {
+                                self.set_theme(&ctx, t);
+                            }
+                        }
+                    });
+                // Undo / Redo quick buttons
+                if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("↷").small()).on_hover_text("Redo (Ctrl+Y)").clicked() {
+                    self.do_redo();
+                }
+                if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("↶").small()).on_hover_text("Undo (Ctrl+Z)").clicked() {
+                    self.do_undo();
+                }
             });
         });
     }

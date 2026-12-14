@@ -142,110 +142,113 @@ fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Optio
 #[allow(clippy::too_many_arguments)]
 fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text: &str, place: &str, info: &str, selected: bool) -> egui::Response {
     let w = ui.available_width().max(COL_INFO + 80.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 19.0), Sense::click_and_drag());
+    let vis = ui.visuals();
+    let accent = vis.selection.stroke.color;
+    let sel_bg = vis.selection.bg_fill;
+    let txt_col = vis.text_color();
+    let muted_col = vis.weak_text_color();
     let p = ui.painter();
-    let x = rect.min.x + 4.0 + indent;
+    if selected {
+        p.rect_filled(rect, 3.0, sel_bg);
+        p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, accent));
+    } else if resp.hovered() {
+        p.rect_filled(rect, 3.0, vis.widgets.hovered.bg_fill);
+    }
+    let x = rect.min.x + 5.0 + indent;
     let cy = rect.center().y;
     if let Some(open) = expander {
-        let b = Rect::from_center_size(pos2(x + 4.0, cy), vec2(8.0, 8.0));
-        p.rect_filled(b, 0.0, Color32::WHITE);
-        p.rect_stroke(b, 0.0, Stroke::new(1.0, Color32::from_rgb(150, 150, 150)), StrokeKind::Inside);
-        p.line_segment([pos2(b.min.x + 2.0, cy), pos2(b.max.x - 2.0, cy)], Stroke::new(1.0, Color32::BLACK));
-        if !open {
-            p.line_segment([pos2(b.center().x, b.min.y + 2.0), pos2(b.center().x, b.max.y - 2.0)], Stroke::new(1.0, Color32::BLACK));
-        }
+        let glyph = if open { "▾" } else { "▸" };
+        p.text(pos2(x + 4.0, cy), Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), muted_col);
     }
-    let ix = x + 12.0;
-    let st = |c: Color32| Stroke::new(1.0, c);
+    let ix = x + 13.0;
+    let st = |c: Color32| Stroke::new(1.1, c);
     match icon {
         Icon::Project => {
             let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
-            p.rect_filled(pg, 0.0, Color32::WHITE);
-            p.rect_stroke(pg, 0.0, st(Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
-            p.rect_stroke(pg.translate(vec2(2.0, -2.0)), 0.0, st(Color32::from_rgb(30, 30, 30)), StrokeKind::Inside);
+            p.rect_filled(pg, 1.5, sel_bg);
+            p.rect_stroke(pg, 1.5, st(accent), StrokeKind::Inside);
+            p.line_segment([pos2(pg.min.x + 2.5, cy - 2.0), pos2(pg.max.x - 2.5, cy - 2.0)], Stroke::new(1.2, accent));
+            p.line_segment([pos2(pg.min.x + 2.5, cy + 1.5), pos2(pg.max.x - 2.5, cy + 1.5)], Stroke::new(1.0, muted_col));
         }
         Icon::Folder => {
-            let f = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(14.0, 10.0));
-            p.rect_filled(f, 1.0, Color32::from_rgb(244, 204, 84));
-            p.rect_stroke(f, 1.0, st(Color32::from_rgb(176, 132, 30)), StrokeKind::Inside);
+            let f = Rect::from_min_size(pos2(ix, cy - 4.5), vec2(13.0, 9.5));
+            p.rect_filled(f, 1.5, Color32::from_rgba_unmultiplied(235, 179, 67, 56));
+            p.rect_stroke(f, 1.5, st(Color32::from_rgb(196, 142, 24)), StrokeKind::Inside);
+            p.line_segment([pos2(ix + 1.0, cy - 5.5), pos2(ix + 6.0, cy - 5.5)], Stroke::new(1.4, Color32::from_rgb(196, 142, 24)));
         }
         Icon::Sheet => {
-            let pg = Rect::from_min_size(pos2(ix + 13.0, cy - 6.0), vec2(9.0, 12.0));
-            p.rect_filled(pg, 0.0, Color32::WHITE);
-            p.rect_stroke(pg, 0.0, st(Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
+            let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
+            p.rect_filled(pg, 1.0, vis.extreme_bg_color);
+            p.rect_stroke(pg, 1.0, st(muted_col), StrokeKind::Inside);
+            p.line_segment([pos2(pg.min.x + 2.0, cy - 2.0), pos2(pg.max.x - 2.0, cy - 2.0)], Stroke::new(1.2, accent));
+            p.line_segment([pos2(pg.min.x + 2.0, cy + 1.5), pos2(pg.max.x - 3.0, cy + 1.5)], Stroke::new(1.0, muted_col));
         }
         Icon::Device => {
-            // green "device" glyph with a dark outline (as in the original)
-            for (w, c) in [(3.2, Color32::from_rgb(20, 60, 20)), (2.0, Color32::from_rgb(40, 200, 60))] {
-                let s = Stroke::new(w, c);
-                p.line_segment([pos2(ix, cy + 5.0), pos2(ix, cy - 5.0)], s);
-                p.line_segment([pos2(ix, cy - 5.0), pos2(ix + 5.0, cy + 3.0)], s);
-                p.line_segment([pos2(ix + 5.0, cy + 3.0), pos2(ix + 10.0, cy - 5.0)], s);
-                p.line_segment([pos2(ix + 10.0, cy - 5.0), pos2(ix + 10.0, cy + 5.0)], s);
-            }
+            let b = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(11.0, 10.0));
+            p.rect_filled(b, 2.0, Color32::from_rgba_unmultiplied(40, 180, 75, 42));
+            p.rect_stroke(b, 2.0, Stroke::new(1.3, Color32::from_rgb(40, 175, 78)), StrokeKind::Inside);
+            p.line_segment([pos2(b.center().x - 2.5, cy), pos2(b.center().x + 2.5, cy)], Stroke::new(1.3, Color32::from_rgb(40, 175, 78)));
+            p.line_segment([pos2(b.center().x, cy - 2.5), pos2(b.center().x, cy + 2.5)], Stroke::new(1.3, Color32::from_rgb(40, 175, 78)));
         }
         Icon::Strip => {
-            // grey terminal strip: a row of blocks on a rail
-            let g = Color32::from_rgb(120, 120, 120);
+            let g = muted_col;
             for i in 0..4 {
-                let b = Rect::from_min_size(pos2(ix + i as f32 * 3.2, cy - 4.0 + i as f32 * 0.6), vec2(3.0, 7.0));
-                p.rect_filled(b, 0.0, Color32::from_rgb(200, 200, 200));
-                p.rect_stroke(b, 0.0, st(g), StrokeKind::Inside);
+                let b = Rect::from_min_size(pos2(ix + i as f32 * 3.1, cy - 4.0), vec2(2.8, 7.5));
+                p.rect_filled(b, 0.5, vis.faint_bg_color);
+                p.rect_stroke(b, 0.5, st(g), StrokeKind::Inside);
             }
-            p.line_segment([pos2(ix - 1.0, cy + 4.5), pos2(ix + 13.0, cy + 4.5)], Stroke::new(1.5, Color32::from_rgb(70, 70, 70)));
+            p.line_segment([pos2(ix - 0.5, cy + 4.5), pos2(ix + 12.5, cy + 4.5)], Stroke::new(1.4, accent));
         }
         Icon::Terminal => {
-            // green terminal: a block with screw slots on top
-            let b = Rect::from_min_size(pos2(ix, cy - 3.0), vec2(13.0, 8.0));
-            p.rect_filled(b, 0.0, Color32::from_rgb(40, 200, 60));
-            p.rect_stroke(b, 0.0, st(Color32::from_rgb(20, 60, 20)), StrokeKind::Inside);
-            for i in 0..3 {
-                let x = ix + 2.0 + i as f32 * 4.0;
-                p.line_segment([pos2(x, cy - 6.0), pos2(x, cy - 3.0)], Stroke::new(1.5, Color32::from_rgb(20, 60, 20)));
-            }
+            let b = Rect::from_min_size(pos2(ix, cy - 3.5), vec2(12.0, 7.5));
+            p.rect_filled(b, 1.0, Color32::from_rgba_unmultiplied(40, 180, 75, 50));
+            p.rect_stroke(b, 1.0, st(Color32::from_rgb(40, 175, 78)), StrokeKind::Inside);
+            p.circle_stroke(b.center(), 2.0, Stroke::new(1.1, Color32::from_rgb(40, 175, 78)));
         }
         Icon::Panel => {
-            let b = Rect::from_min_size(pos2(ix + 1.0, cy - 6.0), vec2(9.0, 12.0));
-            p.rect_filled(b, 1.0, Color32::from_rgb(244, 214, 80));
-            p.rect_stroke(b, 1.0, st(Color32::from_rgb(60, 60, 60)), StrokeKind::Inside);
-            p.line_segment([pos2(b.min.x + 3.0, b.min.y + 2.0), pos2(b.min.x + 3.0, b.max.y - 2.0)], st(Color32::from_rgb(60, 60, 60)));
+            let b = Rect::from_min_size(pos2(ix + 1.0, cy - 5.5), vec2(10.0, 11.0));
+            p.rect_filled(b, 1.5, Color32::from_rgba_unmultiplied(235, 179, 67, 56));
+            p.rect_stroke(b, 1.5, st(Color32::from_rgb(196, 142, 24)), StrokeKind::Inside);
+            p.line_segment([pos2(b.min.x + 3.0, b.min.y + 2.0), pos2(b.min.x + 3.0, b.max.y - 2.0)], st(Color32::from_rgb(196, 142, 24)));
         }
-        Icon::SymPlaced | Icon::SymOpen => {
-            let c = if icon == Icon::SymPlaced { BLUE } else { YELLOW };
-            let r = Rect::from_center_size(pos2(ix + 5.0, cy), vec2(5.0, 11.0));
-            p.rect_filled(r, 0.0, c);
-            p.rect_filled(Rect::from_center_size(pos2(ix + 5.0, cy), vec2(11.0, 4.0)), 0.0, c);
+        Icon::SymPlaced => {
+            p.circle_filled(pos2(ix + 5.0, cy), 3.6, BLUE);
+        }
+        Icon::SymOpen => {
+            p.circle_stroke(pos2(ix + 5.0, cy), 3.6, Stroke::new(1.5, YELLOW));
         }
         Icon::Pin => {
-            p.line_segment([pos2(ix, cy), pos2(ix + 9.0, cy)], Stroke::new(2.0, BLUE));
-            p.circle_filled(pos2(ix + 9.0, cy), 2.5, BLUE);
+            p.line_segment([pos2(ix, cy), pos2(ix + 8.5, cy)], Stroke::new(1.8, BLUE));
+            p.circle_filled(pos2(ix + 8.5, cy), 2.3, BLUE);
         }
     }
-    let tx = ix + if icon == Icon::Sheet { 26.0 } else { 17.0 };
+    let tx = ix + 17.0;
     let col1 = rect.min.x + COL_PLACE;
     let col2 = rect.min.x + COL_INFO;
-    if selected {
-        p.rect_filled(Rect::from_min_max(pos2(tx - 2.0, rect.min.y), pos2(rect.max.x, rect.max.y)), 0.0, Color32::from_rgb(204, 228, 247));
-    }
     let clip1 = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(if place.is_empty() && info.is_empty() { rect.max.x } else { col1 - 3.0 }, rect.max.y)));
-    clip1.text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), Color32::BLACK);
+    clip1.text(pos2(tx, cy), Align2::LEFT_CENTER, text, FontId::proportional(12.0), txt_col);
     p.with_clip_rect(Rect::from_min_max(pos2(col1, rect.min.y), pos2(col2 - 3.0, rect.max.y)))
-        .text(pos2(col1 + 4.0, cy), Align2::LEFT_CENTER, place, FontId::proportional(11.5), Color32::from_rgb(40, 40, 40));
-    p.text(pos2(col2 + 4.0, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), Color32::from_rgb(40, 40, 40));
+        .text(pos2(col1 + 4.0, cy), Align2::LEFT_CENTER, place, FontId::proportional(11.5), muted_col);
+    p.text(pos2(col2 + 4.0, cy), Align2::LEFT_CENTER, info, FontId::proportional(11.5), muted_col);
     resp
 }
 
 fn header(ui: &mut egui::Ui, cols: &[&str]) {
     let w = ui.available_width().max(COL_INFO + 80.0);
-    let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+    let (hr, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    let vis = ui.visuals();
     let p = ui.painter();
+    p.rect_filled(hr, 0.0, vis.faint_bg_color);
+    let border = vis.widgets.noninteractive.bg_stroke.color;
+    let muted = vis.weak_text_color();
     let xs = [0.0, COL_PLACE, COL_INFO];
     for (i, c) in cols.iter().enumerate() {
         let x = hr.min.x + xs[i];
         if i > 0 {
-            p.line_segment([pos2(x, hr.min.y), pos2(x, hr.max.y + 2000.0)], Stroke::new(1.0, Color32::from_rgb(222, 222, 222)));
+            p.line_segment([pos2(x, hr.min.y), pos2(x, hr.max.y + 2000.0)], Stroke::new(1.0, border));
         }
-        p.text(pos2(x + 4.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(12.0), Color32::BLACK);
+        p.text(pos2(x + 6.0, hr.center().y), Align2::LEFT_CENTER, *c, FontId::proportional(11.5), muted);
     }
 }
 

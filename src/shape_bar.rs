@@ -9,7 +9,7 @@ use eframe::egui;
 fn shape_button(ui: &mut egui::Ui, kind: ShapeKind, on: bool, enabled: bool) -> egui::Response {
     let resp = ui.add_enabled(enabled, egui::Button::selectable(on, "").min_size(egui::vec2(24.0, 22.0)));
     let r = resp.rect.shrink2(egui::vec2(5.0, 5.0));
-    let c = if enabled { egui::Color32::from_rgb(30, 30, 30) } else { egui::Color32::from_gray(150) };
+    let c = if enabled { ui.visuals().text_color() } else { ui.visuals().weak_text_color() };
     let st = egui::Stroke::new(1.4, c);
     let p = ui.painter();
     let u = |x: f32, y: f32| egui::pos2(r.left() + x * r.width(), r.top() + y * r.height());
@@ -60,8 +60,6 @@ impl App {
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            crate::icons::grip(ui);
-            ui.label("Draw");
             for k in ShapeKind::ALL {
                 let on = matches!(&self.tool, Tool::Shape { kind, .. } if *kind == k);
                 if shape_button(ui, k, on, has_sheet).on_hover_text(k.name()).clicked() {

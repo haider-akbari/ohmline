@@ -1496,3 +1496,166 @@ pub(crate) fn attr_value_ui(ui: &mut egui::Ui, def: Option<&AttrDef>, v: &mut St
     });
     changed
 }
+
+impl App {
+    /// Ctrl+K Command Palette: quick fuzzy search for tools, themes, paper modes, sheets, and devices.
+    pub(crate) fn cmd_palette_dialog(&mut self, ctx: &egui::Context) {
+        if !self.show_cmd_palette {
+            return;
+        }
+        #[derive(Clone)]
+        enum Act {
+            ToolSelect,
+            ToolWire,
+            ToolBatch,
+            ToolText,
+            ToolField,
+            RefTo,
+            RefFrom,
+            WireNum,
+            SignalNum,
+            Verify,
+            FocusDrawing,
+            ExportPdf,
+            Theme(crate::theme::UiTheme),
+            Paper(crate::theme::PaperMode),
+            Sheet(Id),
+            Device(Id, Option<Id>, Option<[f32; 2]>),
+        }
+        let mut entries: Vec<(String, String, Act)> = vec![
+            ("Tool · Select / Move".into(), "Esc".into(), Act::ToolSelect),
+            ("Tool · Insert Connection (Wire)".into(), "C".into(), Act::ToolWire),
+            ("Tool · Batch Connection".into(), "B".into(), Act::ToolBatch),
+            ("Tool · Insert Text".into(), "T".into(), Act::ToolText),
+            ("Tool · Insert Location Field".into(), "Field".into(), Act::ToolField),
+            ("Tool · Signal Reference TO (Outgoing)".into(), "SIG-OUT".into(), Act::RefTo),
+            ("Tool · Signal Reference FROM (Incoming)".into(), "SIG-IN".into(), Act::RefFrom),
+            ("Numbering · Wire Numbering Options".into(), "Wire No.".into(), Act::WireNum),
+            ("Numbering · Signal Numbering Options".into(), "Signal No.".into(), Act::SignalNum),
+            ("Tools · Verify Project".into(), "Verify".into(), Act::Verify),
+            ("View · Focus on the Drawing".into(), "Ctrl+Shift+F".into(), Act::FocusDrawing),
+            ("File · Export PDF…".into(), "PDF".into(), Act::ExportPdf),
+        ];
+        for t in crate::theme::UiTheme::ALL {
+            entries.push((format!("Theme · {}", t.label()), "Theme".into(), Act::Theme(t)));
+        }
+        for pm in crate::theme::PaperMode::ALL {
+            entries.push((format!("Paper · {} Sheet", pm.label()), "Paper".into(), Act::Paper(pm)));
+        }
+        for s in &self.project.sheets {
+            entries.push((format!("Sheet · {} {}", s.name, s.title), format!("Sheet {}", s.name), Act::Sheet(s.id)));
+        }
+        let mut devs: Vec<(String, Id, Option<Id>, Option<[f32; 2]>)> = self
+            .project
+            .devices
+            .values()
+            .map(|d| {
+                let first = self.project.device_gates(d.id).into_iter().find(|g| g.sheet.is_some());
+                (self.project.designation(d), d.id, first.and_then(|g| g.sheet), first.map(|g| [g.x, g.y]))
+            })
+            .collect();
+        devs.sort_by(|a, b| a.0.cmp(&b.0));
+        for (tag, did, sh, pos) in devs {
+            entries.push((format!("Device · {tag}"), "Jump".into(), Act::Device(did, sh, pos)));
+        }
+
+        let mut open = self.show_cmd_palette;
+        let mut chosen: Option<Act> = None;
+        let pal = self.palette();
+        crate::dialog::Dialog::new("Command Palette (Ctrl+K)")
+            .open(&mut open)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.cmd_palette_query)
+                        .hint_text("Type a command, theme, sheet, or device (-K1, Wire, Verify)…")
+                        .desired_width(ui.available_width()),
+                );
+                if !r.has_focus() {
+                    r.request_focus();
+                }
+                ui.add_space(4.0);
+                let q = self.cmd_palette_query.trim().to_lowercase();
+                let filtered: Vec<&(String, String, Act)> = entries
+                    .iter()
+                    .filter(|(lbl, hint, _)| q.is_empty() || lbl.to_lowercase().contains(&q) || hint.to_lowercase().contains(&q))
+                    .take(18)
+                    .collect();
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    if let Some(first) = filtered.first() {
+                        chosen = Some(first.2.clone());
+                    }
+                }
+                egui::ScrollArea::vertical().id_salt("cmd_pal_scroll").max_height(300.0).show(ui, |ui| {
+                    if filtered.is_empty() {
+                        ui.label(egui::RichText::new("No matching commands or objects.").color(pal.muted));
+                    }
+                    for (lbl, hint, act) in filtered {
+                        let row = ui.horizontal(|ui| {
+                            let btn = ui.add(egui::Button::new(lbl).frame(false));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(hint).monospace().small().color(pal.muted));
+                            });
+                            btn.clicked()
+                        });
+                        if row.inner {
+                            chosen = Some(act.clone());
+                        }
+                    }
+                });
+            });
+        self.show_cmd_palette = open;
+        if let Some(act) = chosen {
+            self.show_cmd_palette = false;
+            match act {
+                Act::ToolSelect => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Select;
+                }
+                Act::ToolWire => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Wire(vec![]);
+                }
+                Act::ToolBatch => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] };
+                }
+                Act::ToolText => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Text;
+                }
+                Act::ToolField => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.tool = Tool::Field { start: None };
+                }
+                Act::RefTo => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.start_place_comp("SIG-OUT", 1);
+                }
+                Act::RefFrom => {
+                    self.ribbon_panel = RibbonPanel::Auto;
+                    self.start_place_comp("SIG-IN", 1);
+                }
+                Act::WireNum => self.ribbon_panel = RibbonPanel::WireNum,
+                Act::SignalNum => self.ribbon_panel = RibbonPanel::SignalNum,
+                Act::Verify => self.run_check(),
+                Act::FocusDrawing => self.toggle_focus_drawing(),
+                Act::ExportPdf => self.export_pdf(),
+                Act::Theme(t) => self.set_theme(ctx, t),
+                Act::Paper(pm) => self.set_paper(pm),
+                Act::Sheet(id) => self.goto_sheet(id),
+                Act::Device(did, sh, pos) => {
+                    if let Some(sid) = sh {
+                        self.goto_sheet(sid);
+                        self.center_on = pos;
+                    }
+                    if let Some(g) = self.project.device_gates(did).into_iter().find(|g| g.sheet.is_some()) {
+                        self.sel = Some(Sel::Gate(g.id));
+                    }
+                    self.right_dock_mode = RightDockMode::Inspector;
+                }
+            }
+        }
+    }
+}
+

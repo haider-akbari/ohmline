@@ -83,11 +83,14 @@ impl<'a> Dialog<'a> {
         }
         let id = Id::unique(("ohm_dialog", title.as_str()));
         mark_shown(ctx, id);
+        let vis = ctx.style_of(ctx.theme()).visuals.clone();
+        let dlg_bg = vis.window_fill;
+        let dlg_border = vis.window_stroke.color;
         let frame = Frame::new()
-            .fill(DLG_BG)
-            .stroke(Stroke::new(1.0, DLG_BORDER))
+            .fill(dlg_bg)
+            .stroke(Stroke::new(1.0, dlg_border))
             .corner_radius(CornerRadius::same(8))
-            .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(60) })
+            .shadow(vis.window_shadow)
             .inner_margin(Margin::same(0));
         // opens centred on the program window, as Windows dialogs do; it can be moved after
         let mut w = egui::Window::new(title.as_str())
@@ -112,21 +115,22 @@ impl<'a> Dialog<'a> {
         let mut close = false;
         let width_key = id.with("content_w");
         let r = w.show(ctx, |ui| {
-            // ── title bar: same grey as the body, title left, × right ──
+            // ── title bar: matches theme surface, title left, × right ──
             let font = FontId::proportional(12.5);
-            let title_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), Color32::BLACK).size().x);
+            let txt_col = ui.visuals().text_color();
+            let title_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), txt_col).size().x);
             let last_w: f32 = ui.data(|d| d.get_temp(width_key)).unwrap_or(0.0);
             let bar_w = if resizable { ui.available_width() } else { last_w.max(title_w + CLOSE_W + 40.0) };
             let (bar, _) = ui.allocate_exact_size(vec2(bar_w, TITLE_H), Sense::hover());
             let p = ui.painter();
-            p.text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, &title, font, Color32::from_rgb(26, 26, 26));
+            p.text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, &title, font, txt_col);
             let xr = Rect::from_min_max(pos2(bar.max.x - CLOSE_W, bar.min.y), bar.max);
             let xresp = ui.interact(xr, id.with("close"), Sense::click());
             let x_col = if xresp.hovered() {
                 p.rect_filled(xr, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, Color32::from_rgb(196, 43, 28));
                 Color32::WHITE
             } else {
-                Color32::from_rgb(40, 40, 40)
+                txt_col
             };
             let c = xr.center();
             let s = 5.0;
@@ -218,6 +222,7 @@ pub(crate) fn dialog_spacing(ui: &mut egui::Ui) {
 /// the first one is the default button (blue outline). Returns the index of the clicked button.
 pub(crate) fn buttons(ui: &mut egui::Ui, items: &[(&str, bool)]) -> Option<usize> {
     let mut clicked = None;
+    let accent = ui.visuals().selection.stroke.color;
     ui.add_space(4.0);
     // one row high: a plain right-to-left layout would take all the height left
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 23.0), Layout::right_to_left(Align::Center), |ui| {
@@ -225,7 +230,7 @@ pub(crate) fn buttons(ui: &mut egui::Ui, items: &[(&str, bool)]) -> Option<usize
         for (i, (label, enabled)) in items.iter().enumerate().rev() {
             let mut b = egui::Button::new(*label).min_size(vec2(75.0, 23.0));
             if i == 0 {
-                b = b.stroke(Stroke::new(1.5, ACCENT));
+                b = b.stroke(Stroke::new(1.5, accent));
             }
             if ui.add_enabled(*enabled, b).clicked() {
                 clicked = Some(i);
@@ -235,15 +240,21 @@ pub(crate) fn buttons(ui: &mut egui::Ui, items: &[(&str, bool)]) -> Option<usize
     clicked
 }
 
-/// A Windows tab control: tabs on a line, the selected one white and open towards its page.
+/// A themed tab control: tabs on a line with a crisp 2-tone top accent bar on the active tab.
 pub(crate) fn tabs(ui: &mut egui::Ui, selected: &mut u8, labels: &[&str]) {
     let font = FontId::proportional(12.5);
-    let line = Color32::from_rgb(200, 200, 200);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let vis = ui.visuals();
+    let line = vis.widgets.noninteractive.bg_stroke.color;
+    let bg_idle = vis.window_fill;
+    let bg_hover = vis.widgets.hovered.bg_fill;
+    let bg_sel = vis.extreme_bg_color;
+    let accent = vis.selection.stroke.color;
+    let txt = vis.text_color();
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
     let mut x = row.min.x;
     let mut sel_rect = None;
     for (i, label) in labels.iter().enumerate() {
-        let w = ui.ctx().fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font.clone(), Color32::BLACK).size().x) + 20.0;
+        let w = ui.ctx().fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font.clone(), txt).size().x) + 20.0;
         let r = Rect::from_min_size(pos2(x, row.min.y + 2.0), vec2(w, row.height() - 2.0));
         let resp = ui.interact(r, ui.scope_id().with(("tab", i, *label)), Sense::click());
         let is_sel = *selected == i as u8;
@@ -251,10 +262,10 @@ pub(crate) fn tabs(ui: &mut egui::Ui, selected: &mut u8, labels: &[&str]) {
         if is_sel {
             sel_rect = Some(r.expand2(vec2(0.0, 2.0)).translate(vec2(0.0, -1.0)));
         } else {
-            p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if resp.hovered() { Color32::from_rgb(229, 241, 251) } else { DLG_BG });
+            p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if resp.hovered() { bg_hover } else { bg_idle });
             p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
         }
-        p.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), Color32::BLACK);
+        p.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), txt);
         if resp.clicked() {
             *selected = i as u8;
         }
@@ -263,12 +274,12 @@ pub(crate) fn tabs(ui: &mut egui::Ui, selected: &mut u8, labels: &[&str]) {
     let p = ui.painter();
     p.line_segment([pos2(row.min.x, row.max.y - 0.5), pos2(row.max.x, row.max.y - 0.5)], Stroke::new(1.0, line));
     if let Some(r) = sel_rect {
-        p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Color32::WHITE);
+        p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, bg_sel);
         p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
-        // open towards the page
-        p.line_segment([pos2(r.min.x + 1.0, row.max.y - 0.5), pos2(r.max.x - 1.0, row.max.y - 0.5)], Stroke::new(1.5, Color32::WHITE));
+        p.line_segment([pos2(r.min.x + 1.0, r.min.y + 1.0), pos2(r.max.x - 1.0, r.min.y + 1.0)], Stroke::new(2.0, accent));
+        p.line_segment([pos2(r.min.x + 1.0, row.max.y - 0.5), pos2(r.max.x - 1.0, row.max.y - 0.5)], Stroke::new(1.5, bg_sel));
         let label = labels[*selected as usize];
-        p.text(r.center(), Align2::CENTER_CENTER, label, font, Color32::BLACK);
+        p.text(r.center(), Align2::CENTER_CENTER, label, font, txt);
     }
     ui.add_space(4.0);
 }
