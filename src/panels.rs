@@ -135,6 +135,27 @@ impl App {
                 if icons::ribbon_tile(ui, icons::RibbonIco::RefreshReports, "Refresh Reports", &badge, &tip, &pal, has_reports, n_stale > 0) {
                     self.regenerate_reports(true);
                 }
+
+                icons::ribbon_sep(ui, pal.border);
+
+                // Group 7: Align & Distribute (PowerPoint-style)
+                let sel_n = self.selected_gates().len();
+                let can_align = has_sheet && sel_n >= 2;
+                let can_dist = has_sheet && sel_n >= 3;
+                for (ico, lbl, tip, mode, en) in [
+                    (icons::RibbonIco::AlignLeft, "Left", "Align Left — align selected devices to leftmost edge (select 2+)", AlignMode::Left, can_align),
+                    (icons::RibbonIco::AlignCenterH, "Center", "Align Center — align selected devices vertically on common X center (select 2+)", AlignMode::CenterH, can_align),
+                    (icons::RibbonIco::AlignRight, "Right", "Align Right — align selected devices to rightmost edge (select 2+)", AlignMode::Right, can_align),
+                    (icons::RibbonIco::AlignTop, "Top", "Align Top — align selected devices to topmost edge (select 2+)", AlignMode::Top, can_align),
+                    (icons::RibbonIco::AlignMiddleV, "Middle", "Align Middle — align selected devices horizontally on common Y middle (select 2+)", AlignMode::MiddleV, can_align),
+                    (icons::RibbonIco::AlignBottom, "Bottom", "Align Bottom — align selected devices to bottommost edge (select 2+)", AlignMode::Bottom, can_align),
+                    (icons::RibbonIco::DistributeH, "Dist H", "Distribute Horizontally — space selected devices evenly left-to-right (select 3+)", AlignMode::DistributeH, can_dist),
+                    (icons::RibbonIco::DistributeV, "Dist V", "Distribute Vertically — space selected devices evenly top-to-bottom (select 3+)", AlignMode::DistributeV, can_dist),
+                ] {
+                    if icons::ribbon_tile(ui, ico, lbl, "", tip, &pal, en, false) {
+                        self.align_selected(mode);
+                    }
+                }
             });
         });
     }
@@ -353,6 +374,29 @@ impl App {
                     ui.checkbox(&mut self.crosshair, "Crosshairs");
                 }
                 Tool::Select => {
+                    let sel_gates = self.selected_gates();
+                    if sel_gates.len() >= 2 {
+                        pill(ui, &format!("{} DEVICES", sel_gates.len()));
+                        let can_dist = sel_gates.len() >= 3;
+                        for (lbl, mode, en) in [
+                            ("Left", AlignMode::Left, true),
+                            ("Center", AlignMode::CenterH, true),
+                            ("Right", AlignMode::Right, true),
+                            ("Top", AlignMode::Top, true),
+                            ("Middle", AlignMode::MiddleV, true),
+                            ("Bottom", AlignMode::Bottom, true),
+                            ("Dist H", AlignMode::DistributeH, can_dist),
+                            ("Dist V", AlignMode::DistributeV, can_dist),
+                        ] {
+                            if ui.add_enabled(en, egui::Button::new(lbl)).on_hover_text(mode.label()).clicked() {
+                                self.align_selected(mode);
+                            }
+                        }
+                        ui.separator();
+                        if ui.button("Delete").clicked() {
+                            self.delete_selected();
+                        }
+                    } else {
                     match self.sel {
                         Some(Sel::Gate(g)) => {
                             let tag = self
@@ -457,6 +501,7 @@ impl App {
                             }
                             ui.label(egui::RichText::new("Click symbol to inspect · Double-click for Properties · Ctrl+K Commands").small().color(pal.muted));
                         }
+                    }
                     }
                 }
             }
