@@ -2186,78 +2186,118 @@ impl App {
         let mut goto = None;
         let mut close = None;
         let mut close_others = None;
+        let last_sheet_key = egui::Id::unique("sheet_tab_bar_last_active");
+        let last_sheet: Id = ui.data(|d| d.get_temp(last_sheet_key)).unwrap_or(0);
+        let sheet_changed = last_sheet != self.cur_sheet;
+        if sheet_changed {
+            ui.data_mut(|d| d.insert_temp(last_sheet_key, self.cur_sheet));
+        }
+
+        let bar_h = 26.0;
         egui::Frame::new()
             .fill(pal.bar)
             .stroke(Stroke::new(1.0, pal.seam))
             .inner_margin(egui::Margin::symmetric(6, 2))
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
+                let row_w = ui.available_width().max(40.0);
+                ui.allocate_ui_with_layout(vec2(row_w, bar_h), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.set_max_height(bar_h);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+
+                    // Right-aligned sheet format metadata and stale-reports indicator
+                    if let Some(s) = self.project.sheet(self.cur_sheet) {
+                        let sf = self.project.sheet_frame(s.id);
+                        let sz = sf.size();
+                        ui.label(egui::RichText::new(format!("{} · {:.0}×{:.0} mm", sf.name, sz[0], sz[1])).monospace().small().color(pal.muted));
+                    }
+                    if !self.stale_reports.is_empty() {
+                        let n = self.stale_reports.len();
+                        if ui
+                            .add(egui::Button::new(egui::RichText::new(format!("↻ {n} Report Stale")).small().color(pal.warn)).fill(pal.warn_soft).stroke(Stroke::new(1.0, pal.warn)))
+                            .on_hover_text("Tools ▸ Regenerate Reports")
+                            .clicked()
+                        {
+                            self.regenerate_reports(false);
+                        }
+                    }
+
+                    // Subtle vertical divider between scrollable tabs and right metadata
+                    let (div_r, _) = ui.allocate_exact_size(vec2(5.0, bar_h - 6.0), Sense::hover());
+                    ui.painter().line_segment([pos2(div_r.center().x, div_r.min.y), pos2(div_r.center().x, div_r.max.y)], Stroke::new(1.0, pal.seam));
+
+                    // Left: single-row horizontally scrollable sheet tabs
+                    let tabs_w = ui.available_width().max(40.0);
                     let tabs: Vec<(Id, String, String)> = self
                         .open_sheets
                         .iter()
                         .filter_map(|id| self.project.sheet(*id).map(|s| (*id, s.name.clone(), s.title.clone())))
                         .collect();
-                    for (id, name, title) in tabs {
-                        let active = id == self.cur_sheet;
-                        let bg = if active { pal.panel } else { pal.bar };
-                        let stroke = Stroke::new(1.0, if active { pal.border_hi } else { Color32::TRANSPARENT });
-                        let frame_resp = egui::Frame::new()
-                            .fill(bg)
-                            .stroke(stroke)
-                            .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
-                            .inner_margin(egui::Margin::symmetric(8, 3))
+                    ui.allocate_ui_with_layout(vec2(tabs_w, bar_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.set_max_width(tabs_w);
+                        ui.set_max_height(bar_h);
+                        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::floating();
+                        egui::ScrollArea::horizontal()
+                            .id_salt("sheet_tabs_scroll")
+                            .auto_shrink([false, true])
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                             .show(ui, |ui| {
-                                let label_txt = if title.is_empty() { format!("Sheet {name}") } else { format!("{name} · {title}") };
-                                let r = ui
-                                    .add(
-                                        egui::Label::new(
-                                            egui::RichText::new(label_txt)
-                                                .strong()
-                                                .color(if active { pal.text } else { pal.muted }),
-                                        )
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_text(format!("Sheet {name} – {title} (middle-click or × to close)"));
-                                if r.clicked() {
-                                    goto = Some(id);
-                                }
-                                if r.middle_clicked() {
-                                    close = Some(id);
-                                }
-                                r.context_menu(|ui| {
-                                    if crate::menus::item(ui, "Close", "Ctrl+F4", true) {
-                                        close = Some(id);
-                                    }
-                                    if crate::menus::item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
-                                        close_others = Some(id);
+                                ui.horizontal(|ui| {
+                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                    ui.spacing_mut().item_spacing.x = 3.0;
+                                    for (id, name, title) in tabs {
+                                        let active = id == self.cur_sheet;
+                                        let bg = if active { pal.panel } else { pal.bar };
+                                        let stroke = Stroke::new(1.0, if active { pal.border_hi } else { Color32::TRANSPARENT });
+                                        let frame_resp = egui::Frame::new()
+                                            .fill(bg)
+                                            .stroke(stroke)
+                                            .corner_radius(egui::CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 })
+                                            .inner_margin(egui::Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    let label_txt = if title.is_empty() { format!("Sheet {name}") } else { format!("{name} · {title}") };
+                                                    let r = ui
+                                                        .add(
+                                                            egui::Label::new(
+                                                                egui::RichText::new(label_txt)
+                                                                    .strong()
+                                                                    .color(if active { pal.text } else { pal.muted }),
+                                                            )
+                                                            .extend()
+                                                            .sense(Sense::click()),
+                                                        )
+                                                        .on_hover_text(format!("Sheet {name} – {title} (middle-click or × to close)"));
+                                                    if r.clicked() {
+                                                        goto = Some(id);
+                                                    }
+                                                    if r.middle_clicked() {
+                                                        close = Some(id);
+                                                    }
+                                                    r.context_menu(|ui| {
+                                                        if crate::menus::item(ui, "Close", "Ctrl+F4", true) {
+                                                            close = Some(id);
+                                                        }
+                                                        if crate::menus::item(ui, "Close Other Sheets", "", self.open_sheets.len() > 1) {
+                                                            close_others = Some(id);
+                                                        }
+                                                    });
+                                                    if ui.add(egui::Button::new(egui::RichText::new("×").small().color(pal.muted)).frame(false)).on_hover_text("Close sheet").clicked() {
+                                                        close = Some(id);
+                                                    }
+                                                });
+                                            });
+                                        if active {
+                                            let rr = frame_resp.response.rect;
+                                            ui.painter().line_segment([pos2(rr.min.x + 1.0, rr.min.y + 1.0), pos2(rr.max.x - 1.0, rr.min.y + 1.0)], Stroke::new(2.0, pal.accent));
+                                            if sheet_changed {
+                                                frame_resp.response.scroll_to_me(None);
+                                            }
+                                        }
                                     }
                                 });
-                                if ui.add(egui::Button::new(egui::RichText::new("×").small().color(pal.muted)).frame(false)).on_hover_text("Close sheet").clicked() {
-                                    close = Some(id);
-                                }
                             });
-                        if active {
-                            let rr = frame_resp.response.rect;
-                            ui.painter().line_segment([pos2(rr.min.x + 1.0, rr.min.y + 1.0), pos2(rr.max.x - 1.0, rr.min.y + 1.0)], Stroke::new(2.0, pal.accent));
-                        }
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(s) = self.project.sheet(self.cur_sheet) {
-                            let sf = self.project.sheet_frame(s.id);
-                            let sz = sf.size();
-                            ui.label(egui::RichText::new(format!("{} · {:.0}×{:.0} mm", sf.name, sz[0], sz[1])).monospace().small().color(pal.muted));
-                        }
-                        if !self.stale_reports.is_empty() {
-                            let n = self.stale_reports.len();
-                            if ui
-                                .add(egui::Button::new(egui::RichText::new(format!("↻ {n} Report Stale")).small().color(pal.warn)).fill(pal.warn_soft).stroke(Stroke::new(1.0, pal.warn)))
-                                .on_hover_text("Tools ▸ Regenerate Reports")
-                                .clicked()
-                            {
-                                self.regenerate_reports(false);
-                            }
-                        }
                     });
                 });
             });
@@ -4831,6 +4871,41 @@ mod tests {
         assert!(
             (last - first).abs() < 1.0 && last < 150.0,
             "bottom drawer crept upward across frames: first={first:.1}, last={last:.1}, heights={heights:?}"
+        );
+    }
+
+    #[test]
+    fn sheet_tab_bar_stays_single_row_when_many_sheets_are_open() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::starters_project(&app.lib);
+        let all_ids: Vec<crate::model::Id> = app.project.sheets.iter().map(|s| s.id).collect();
+        assert!(all_ids.len() >= 10, "expected starters sample to have many sheets");
+
+        let mut bar_heights = Vec::new();
+        for &sid in &all_ids {
+            app.goto_sheet(sid);
+            let mut bar_h = 0.0f32;
+            let mut out = ctx.run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(960.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    eframe::egui::CentralPanel::default().show(ui, |ui| {
+                        let y0 = ui.cursor().min.y;
+                        app.sheet_tab_bar(ui);
+                        bar_h = ui.cursor().min.y - y0;
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            bar_heights.push(bar_h);
+        }
+        let max_h = bar_heights.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            max_h > 20.0 && max_h < 42.0,
+            "sheet_tab_bar expanded vertically when switching sheets: max_h={max_h:.1}, heights={bar_heights:?}"
         );
     }
 }
