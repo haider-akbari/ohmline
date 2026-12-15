@@ -295,7 +295,7 @@ impl App {
                     }
                 }
                 if open_editor {
-                    self.editor.open_for(&self.lib, Some(&comp.name));
+                    self.editor.open_for_with_fallback(&self.lib, &self.project.library, Some(&comp.name));
                 }
             }
             1 => {

@@ -276,9 +276,17 @@ impl App {
         }
         self.pin_warning_window(ctx);
         self.terminal_plan_window(ctx);
-        if let EditorAction::Saved(name, v) = self.editor.ui(ctx, &mut self.lib) {
-            self.log(format!("I - Component {name} saved to library as version {v}"));
-            self.save_library();
+        match self.editor.ui(ctx, &mut self.lib, &self.project.library) {
+            EditorAction::None => {}
+            EditorAction::Saved(name, v) => {
+                self.log(format!("I - {name} saved to library as version {v}"));
+                self.save_library();
+            }
+            EditorAction::SavedAndUpdate(name, v) => {
+                self.log(format!("I - {name} saved to library as version {v}"));
+                self.save_library();
+                self.update_from_library();
+            }
         }
     }
 
