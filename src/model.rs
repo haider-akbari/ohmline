@@ -249,6 +249,16 @@ pub struct GateDef {
     /// component pin whose name they show.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub text_pins: BTreeMap<u32, u32>,
+    /// Explicit mapping from master symbol `TextType::RefToSlave` slot index → slave gate number.
+    /// When empty, `TextType::RefToSlave` slots fall back to positional order in `slaves`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ref_slots: BTreeMap<u32, u32>,
+    /// Persisted position `[x, y]` in mm on the graphical Component Builder grid canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_pos: Option<[f32; 2]>,
+    /// Explicit master designation (allows marking a gate as master before attaching slaves).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_master_role: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -449,10 +459,10 @@ impl ComponentDef {
     }
     /// Master gate of a given slave gate (first master that lists it).
     pub fn master_of(&self, slave: u32) -> Option<u32> {
-        self.gates.iter().find(|g| g.slaves.contains(&slave)).map(|g| g.no)
+        self.gates.iter().find(|g| g.slaves.contains(&slave) || g.ref_slots.values().any(|&s| s == slave)).map(|g| g.no)
     }
     pub fn is_master(&self, gate: u32) -> bool {
-        self.gate(gate).map(|g| !g.slaves.is_empty()).unwrap_or(false)
+        self.gate(gate).map(|g| !g.slaves.is_empty() || !g.ref_slots.is_empty() || g.is_master_role).unwrap_or(false)
     }
     /// Pins drawn on no symbol (the reference's ".NOCONN." gate).
     pub fn undrawn_pins(&self) -> Vec<&PinDef> {
@@ -5241,7 +5251,16 @@ pub fn symbolic_component(sym: &SymbolDef) -> ComponentDef {
         price: 0.0,
         attributes: BTreeMap::new(),
         pins: nodes.iter().map(|n| PinDef { no: *n, name: n.to_string() }).collect(),
-        gates: vec![GateDef { no: 1, symbol: sym.name.clone(), map: nodes.iter().map(|n| (*n, *n)).collect(), slaves: vec![], text_pins: Default::default() }],
+        gates: vec![GateDef {
+            no: 1,
+            symbol: sym.name.clone(),
+            map: nodes.iter().map(|n| (*n, *n)).collect(),
+            slaves: vec![],
+            text_pins: Default::default(),
+            ref_slots: Default::default(),
+            editor_pos: None,
+            is_master_role: false,
+        }],
         image_path: String::new(),
         picture: None,
         parts: vec![],

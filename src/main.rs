@@ -3,6 +3,7 @@
 
 mod app;
 mod autosave;
+mod compedit;
 mod devprops;
 mod dialog;
 mod dialogs;

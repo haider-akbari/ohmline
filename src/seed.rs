@@ -1250,7 +1250,7 @@ fn comp(
 }
 
 fn gate(no: u32, symbol: &str, map: &[(u32, u32)], slaves: &[u32]) -> GateDef {
-    GateDef { no, symbol: symbol.into(), map: map.to_vec(), slaves: slaves.to_vec(), text_pins: Default::default() }
+    GateDef { no, symbol: symbol.into(), map: map.to_vec(), slaves: slaves.to_vec(), text_pins: Default::default(), ref_slots: Default::default(), editor_pos: None, is_master_role: !slaves.is_empty() }
 }
 
 pub fn components() -> Vec<ComponentDef> {

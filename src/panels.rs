@@ -21,7 +21,7 @@ impl App {
             Some(LibSel::Comp(n, _)) => Some(n.clone()),
             _ => None,
         };
-        self.editor.open_for(&self.lib, name.as_deref());
+        self.editor.open_for_with_fallback(&self.lib, &self.project.library, name.as_deref());
     }
 
     /// Top horizontal command bar with larger 2-tone duotone icons and labels.
@@ -1214,14 +1214,14 @@ impl App {
             }
         }
         if let Some(n) = edit {
-            self.editor.open_for(&self.lib, Some(&n));
+            self.editor.open_for_with_fallback(&self.lib, &self.project.library, Some(&n));
         }
     }
 
     fn symbol_tree(&mut self, ui: &mut egui::Ui, w: f32) {
         ui.horizontal(|ui| {
             if ui.small_button("+ New symbol…").clicked() {
-                self.editor.open_symbol(&self.lib, None);
+                self.editor.open_symbol_with_fallback(&self.lib, &self.project.library, None);
             }
         });
         let mut groups: std::collections::BTreeMap<String, Vec<(String, String)>> = Default::default();
@@ -1263,7 +1263,7 @@ impl App {
             self.tree_pick = None;
         }
         if let Some(n) = edit_sym {
-            self.editor.open_symbol(&self.lib, Some(&n));
+            self.editor.open_symbol_with_fallback(&self.lib, &self.project.library, Some(&n));
         }
         if let Some(n) = place {
             self.lib_sel = Some(LibSel::Symbol(n.clone()));
