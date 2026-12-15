@@ -199,10 +199,12 @@ impl App {
                     self.project.cables.remove(&id);
                     self.project.touch();
                     st.sel = None;
+                    st.kind_for = None;
+                    st.kind_buf.clear();
                 }
                 Act::Set(id, c) => {
                     // structural edits (end pickers, re-typing) get their own undo step
-                    let old = &self.project.cables[&id];
+                    let Some(old) = self.project.cables.get(&id) else { continue };
                     if old.cores.len() != c.cores.len() || old.cores.iter().zip(&c.cores).any(|(a, b)| a.from != b.from || a.to != b.to) {
                         self.checkpoint();
                     }

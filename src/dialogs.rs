@@ -126,7 +126,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                if tab == 3 {
+                if tab == crate::app::REPORT_TERMINALS {
                     // G33: Interactive Terminal Plan editing (rename terminal, reorder without renaming, renumber strip from chosen start)
                     let mut strips: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
                     for d in self.project.devices.values() {

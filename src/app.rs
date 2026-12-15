@@ -18,6 +18,13 @@ pub(crate) const TITLE_ACTIVE: Color32 = Color32::from_rgb(196, 64, 52);
 const SEL: Rgb = [230, 110, 0];
 const NET_HI: Rgb = [0, 150, 60];
 
+pub(crate) const REPORT_BOM: usize = 0;
+pub(crate) const REPORT_DEVICES: usize = 1;
+pub(crate) const REPORT_WIRES: usize = 2;
+pub(crate) const REPORT_PANEL_WIRING: usize = 3;
+pub(crate) const REPORT_TERMINALS: usize = 4;
+pub(crate) const REPORT_SHEETS: usize = 5;
+
 /// Select the first imported sheet that contains actual schematic content, not merely a
 /// legend/layout page that E³ leaves classified as a schematic.
 fn initial_e3_sheet(project: &Project) -> Id {
@@ -5115,6 +5122,80 @@ mod tests {
         assert_eq!(saved_mg.ref_slots.len(), 5);
         assert_eq!(saved_mg.text_pins.len(), 10);
         assert!(saved_mg.editor_pos.is_some());
+    }
+
+    #[test]
+    fn report_tab_indices_and_utf8_builder_safety() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let tables = app.all_reports();
+        assert_eq!(tables[super::REPORT_BOM].title, "Bill of materials");
+        assert_eq!(tables[super::REPORT_DEVICES].title, "Device list");
+        assert_eq!(tables[super::REPORT_WIRES].title, "Connection list");
+        assert_eq!(tables[super::REPORT_PANEL_WIRING].title, "Wire list for panel builder");
+        assert_eq!(tables[super::REPORT_TERMINALS].title, "Terminal plan");
+        assert_eq!(tables[super::REPORT_SHEETS].title, "Table of contents");
+
+        // C3: UTF-8 multi-byte pin names & >14-byte multi-byte symbol names must not panic
+        use crate::compedit::{add_gate_from_symbol, duplicate_gate};
+        use crate::model::{CompKind, ComponentDef, PinDir, SymKind, SymNode, SymbolDef, VersionStatus};
+        use std::collections::BTreeMap;
+        let sym = SymbolDef {
+            name: "Relay_Ω_Contact_Long".into(),
+            version: 1,
+            class: "Test".into(),
+            description: String::new(),
+            kind: SymKind::Normal,
+            graphics: vec![],
+            nodes: vec![
+                SymNode { no: 1, x: 0.0, y: -4.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 4.0, dir: PinDir::Down },
+                SymNode { no: 3, x: 4.0, y: 0.0, dir: PinDir::Right },
+            ],
+            texts: vec![],
+            bounds: None,
+        };
+        app.lib.save_symbol(sym.clone());
+        let mut comp = ComponentDef {
+            name: "UTF8_TEST_COMP".into(),
+            version: 1,
+            status: VersionStatus::Current,
+            kind: CompKind::Device,
+            part_number: "U-1".into(),
+            supplier: "T".into(),
+            description: String::new(),
+            class_path: vec![],
+            letter_code: "K".into(),
+            price: 0.0,
+            attributes: BTreeMap::new(),
+            pins: vec![],
+            gates: vec![],
+            image_path: String::new(),
+            picture: None,
+            parts: vec![],
+            descriptions: Default::default(),
+        };
+        let g1 = add_gate_from_symbol(&mut comp, &sym, [0.0, 0.0]);
+        comp.pins[0].name = "Ä1".into();
+        comp.pins[1].name = "Ø2".into();
+        comp.pins[2].name = "Ä".into();
+        let g2 = duplicate_gate(&mut comp, g1, Some(&sym)).expect("duplicate gate with UTF-8 pins");
+        let pnames: Vec<&str> = comp.gate(g2).unwrap().map.iter().filter_map(|&(_, p)| comp.pin(p).map(|q| q.name.as_str())).collect();
+        assert_eq!(pnames[0], "Ä2");
+        assert_eq!(pnames[1], "Ø3");
+        // Verify canvas draw with multi-byte symbol name > 14 bytes doesn't panic
+        app.editor.open = true;
+        app.editor.draft = Some(comp);
+        let mut out = ctx.run_ui(
+            eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1200.0, 780.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = app.editor.ui(ui.ctx(), &mut app.lib, &app.project.library);
+            },
+        );
+        out.textures_delta.clear();
     }
 }
 

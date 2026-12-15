@@ -674,11 +674,12 @@ fn expand_bulges(pts: &[[f32; 2]], bulges: &[f32], closed: bool) -> Vec<[f32; 2]
 
 fn arc_points_yup(c: [f32; 2], r: f32, start_deg: f32, end_deg: f32) -> Vec<[f32; 2]> {
     let a0 = start_deg.to_radians();
-    let mut a1 = end_deg.to_radians();
-    while a1 <= a0 {
-        a1 += std::f32::consts::TAU;
+    let a1 = end_deg.to_radians();
+    if !a0.is_finite() || !a1.is_finite() {
+        return vec![];
     }
-    let span = (a1 - a0).min(std::f32::consts::TAU);
+    let rem = (a1 - a0).rem_euclid(std::f32::consts::TAU);
+    let span = if rem <= 1e-6 { std::f32::consts::TAU } else { rem };
     let steps = ((span / (std::f32::consts::PI / 16.0)).ceil() as usize).clamp(4, 48);
     (0..=steps)
         .map(|s| {
@@ -689,12 +690,16 @@ fn arc_points_yup(c: [f32; 2], r: f32, start_deg: f32, end_deg: f32) -> Vec<[f32
 }
 
 fn ellipse_points_yup(c: [f32; 2], major: [f32; 2], ratio: f32, p0: f32, p1: f32) -> (Vec<[f32; 2]>, bool) {
-    let a0 = p0;
-    let mut a1 = p1;
-    while a1 <= a0 {
-        a1 += std::f32::consts::TAU;
+    if !p0.is_finite() || !p1.is_finite() {
+        return (vec![], false);
     }
-    let span = (a1 - a0).min(std::f32::consts::TAU);
+    let a0 = p0;
+    let rem = (p1 - p0).rem_euclid(std::f32::consts::TAU);
+    let span = if rem <= 1e-6 || (p1 - p0).abs() >= std::f32::consts::TAU - 1e-3 {
+        std::f32::consts::TAU
+    } else {
+        rem
+    };
     let full = (span - std::f32::consts::TAU).abs() < 1e-3;
     let steps = ((span / (std::f32::consts::PI / 16.0)).ceil() as usize).clamp(8, 48);
     let minor = [-major[1] * ratio, major[0] * ratio];
@@ -1246,5 +1251,16 @@ mod tests {
         let (no_attr, _) = import_dxf_with_options("a.dxf", &dxf, 1.0, true).unwrap();
         assert_eq!(no_attr.texts.len(), 1);
         assert_eq!(no_attr.texts[0].text, "BIG");
+    }
+
+    #[test]
+    fn malformed_arc_and_ellipse_angles_terminate_without_hanging() {
+        use super::{arc_points_yup, ellipse_points_yup};
+        assert!(!arc_points_yup([0.0, 0.0], 10.0, 1e10, 0.0).is_empty());
+        assert!(arc_points_yup([0.0, 0.0], 10.0, f32::INFINITY, 90.0).is_empty());
+        let (ep, _) = ellipse_points_yup([0.0, 0.0], [10.0, 0.0], 0.5, 1e10, -1e10);
+        assert!(!ep.is_empty());
+        let (nan_ep, full) = ellipse_points_yup([0.0, 0.0], [10.0, 0.0], 0.5, f32::NAN, 1.0);
+        assert!(nan_ep.is_empty() && !full);
     }
 }

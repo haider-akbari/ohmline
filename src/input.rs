@@ -2072,12 +2072,13 @@ impl App {
             let mut labelled = std::collections::HashSet::new();
             for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
                 let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
-                let k = self.derived.pot_of_node.get(&w.a).copied().unwrap_or(0);
+                let Some(&k) = self.derived.pot_of_node.get(&w.a) else { continue };
+                let Some(pot) = self.derived.potentials.get(k) else { continue };
                 let col = PALETTE[k % PALETTE.len()];
                 pen.line([a.x, a.y], [b.x, b.y], 0.45, col);
                 let len = (a.x - b.x).abs() + (a.y - b.y).abs();
                 if len >= 12.0 && labelled.insert(k) {
-                    let sig = &self.derived.potentials[k].signal;
+                    let sig = &pot.signal;
                     let m = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0];
                     let vertical = (a.x - b.x).abs() < 0.01;
                     pen.text(if vertical { [m[0] + 1.6, m[1]] } else { [m[0], m[1] + 1.8] }, 2.0, sig, Align::Center, vertical, col, false);
