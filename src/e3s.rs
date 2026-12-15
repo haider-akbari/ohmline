@@ -61,7 +61,7 @@ impl<'a> Db<'a> {
         for o in (0x1000..0x4000usize).step_by(16) {
             let Some(len) = rd(o + 4) else { break };
             let s = o + 16;
-            let e = s + len as usize;
+            let Some(e) = s.checked_add(len as usize) else { continue };
             if len < 16 || e > d.len() || rd(o) != Some(0) || rd(o + 8) != Some(0) {
                 continue;
             }
@@ -69,11 +69,19 @@ impl<'a> Db<'a> {
             let mut ok = true;
             for _ in 0..8 {
                 let Some(l) = rd(q) else { ok = false; break };
-                if l < 4 || q + 4 + l as usize > e {
+                let Some(end) = (l as usize).checked_add(4).and_then(|x| q.checked_add(x)) else {
+                    ok = false;
+                    break;
+                };
+                if l < 4 || end > e {
                     ok = false;
                     break;
                 }
-                q += (4 + l as usize + 3) & !3;
+                let Some(next_q) = (l as usize).checked_add(7).and_then(|x| q.checked_add(x & !3)) else {
+                    ok = false;
+                    break;
+                };
+                q = next_q;
                 if q >= e {
                     break;
                 }
@@ -87,20 +95,23 @@ impl<'a> Db<'a> {
         let mut db = Db { d, at: HashMap::new(), order: vec![], by_type: HashMap::new() };
         while let Some(len) = rd(o + 4) {
             let s = o + 16;
-            let e = s.saturating_add(len as usize);
+            let Some(e) = s.checked_add(len as usize) else { break };
             if len == 0 || e > d.len() {
                 break;
             }
             let mut q = s;
-            while q + 8 <= e {
+            while q.checked_add(8).map(|x| x <= e).unwrap_or(false) {
                 let l = rd(q).unwrap_or(0) as usize;
-                if l < 4 || q + 4 + l > e {
+                let Some(end) = l.checked_add(4).and_then(|x| q.checked_add(x)) else { break };
+                if l < 4 || end > e {
                     break;
                 }
                 let id = rd(q + 4).unwrap_or(0);
-                db.at.insert(id, (q + 8, q + 4 + l));
-                db.order.push(id);
-                q += (4 + l + 3) & !3;
+                if db.at.insert(id, (q + 8, end)).is_none() {
+                    db.order.push(id);
+                }
+                let Some(next_q) = l.checked_add(7).and_then(|x| q.checked_add(x & !3)) else { break };
+                q = next_q;
             }
             o = e;
         }
@@ -348,8 +359,10 @@ fn prims(db: &Db, st: u32) -> Vec<Prim> {
                 }
             }
             8 if db.is(geo, T_PNG) => {
-                let (ax, ay, bx, by) = (db.f8(g, 16), db.f8(g, 24), db.f8(g, 32), db.f8(g, 40));
-                out.push(Prim::Image { lo: (ax.min(bx), ay.min(by)), hi: (ax.max(bx), ay.max(by)), png: db.pay(geo)[4..].to_vec() });
+                if let Some(png) = db.pay(geo).get(4..) {
+                    let (ax, ay, bx, by) = (db.f8(g, 16), db.f8(g, 24), db.f8(g, 32), db.f8(g, 40));
+                    out.push(Prim::Image { lo: (ax.min(bx), ay.min(by)), hi: (ax.max(bx), ay.max(by)), png: png.to_vec() });
+                }
             }
             _ => {}
         }
@@ -869,8 +882,10 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                         continue;
                     }
                     let Some(slot) = si.slots.iter().position(|s| s.0 == 1070 && s.2 == f[1]) else { continue };
-                    let Some(slave_ds) = listed.get(f[2] as usize - 1).and_then(|it| r.gates.iter().find(|g| db.u(g.1, 12) == *it)).map(|g| g.1) else { continue };
-                    let Some(pin) = pins_of.get(&slave_ds).and_then(|v| v.get(f[3] as usize - 1)).and_then(|&pn| pin_no(pn)) else { continue };
+                    let Some(s_idx) = f[2].checked_sub(1) else { continue };
+                    let Some(p_idx) = f[3].checked_sub(1) else { continue };
+                    let Some(slave_ds) = listed.get(s_idx as usize).and_then(|it| r.gates.iter().find(|g| db.u(g.1, 12) == *it)).map(|g| g.1) else { continue };
+                    let Some(pin) = pins_of.get(&slave_ds).and_then(|v| v.get(p_idx as usize)).and_then(|&pn| pin_no(pn)) else { continue };
                     text_pins.insert(slot as u32, pin);
                 }
                 for &t in texts_of.get(&y).into_iter().flatten() {
@@ -1369,7 +1384,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 p.shapes.insert(id, SheetShape { id, sheet, kind: if kind == 1 { ShapeKind::Line } else { ShapeKind::Rect }, pts: vec![a, b], style });
             }
             12 if db.is(db.u(g, 152), T_PNG) => {
-                if let Some(img) = decode_png(&db.pay(db.u(g, 152))[4..]) {
+                if let Some(img) = db.pay(db.u(g, 152)).get(4..).and_then(decode_png) {
                     let id = p.alloc();
                     let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
                     let name = db.s(g, 100).rsplit(['/', '\\']).next().unwrap_or("image").to_string();
@@ -1706,7 +1721,8 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
     }
     // zones: boundaries half-way between the grid labels
     let bounds = |mut v: Vec<f32>| -> Vec<f32> {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.retain(|x| x.is_finite());
+        v.sort_by(f32::total_cmp);
         v.dedup_by(|a, b| (*a - *b).abs() < 1.0);
         if v.len() < 2 {
             return vec![];
@@ -1715,8 +1731,8 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         (0..=v.len()).map(|i| v[0] - step / 2.0 + step * i as f32).collect()
     };
     let distinct = |v: &[f32]| {
-        let mut v = v.to_vec();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut v: Vec<f32> = v.iter().copied().filter(|x| x.is_finite()).collect();
+        v.sort_by(f32::total_cmp);
         v.dedup_by(|a, b| (*a - *b).abs() < 1.0);
         v.len()
     };
@@ -1754,8 +1770,8 @@ fn build_frame(db: &Db, all: &[u32], pg: Page, texts_of: &HashMap<u32, Vec<u32>>
         (lo > f32::MIN && hi < f32::MAX).then_some((lo, hi))
     };
     let ticks = |v: &[(f32, f32)], lo: f32, hi: f32, n: usize| -> Option<Vec<f32>> {
-        let mut v: Vec<f32> = v.iter().map(|t| t.0).filter(|&x| x > lo + 1.0 && x < hi - 1.0).collect();
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut v: Vec<f32> = v.iter().map(|t| t.0).filter(|&x| x.is_finite() && x > lo + 1.0 && x < hi - 1.0).collect();
+        v.sort_by(f32::total_cmp);
         v.dedup_by(|a, b| (*a - *b).abs() < 0.5);
         (n >= 2 && v.len() + 1 == n).then(|| std::iter::once(lo).chain(v).chain(std::iter::once(hi)).collect())
     };
@@ -2052,6 +2068,47 @@ mod tests {
         assert_eq!(pin_names.len(), 2, "expected 2 direct SlavePin links, got {pin_names:?}");
         assert!(pin_names.contains(&"13".to_string()) && pin_names.contains(&"14".to_string()));
         assert_round_trip(&p);
+    }
+
+    #[test]
+    fn malformed_short_png_zero_text_dep_and_overflow_stream_do_not_panic() {
+        // 2-byte T_PNG in prims/sheet graphics must not panic on [4..], nor overflowing stream length
+        let recs = vec![
+            (50, obj(5, 120, &[(96, 60)], &[])),
+            (60, obj(T_GRAPH, 100, &[(12, 8), (76, 70)], &[(16, 0.0), (24, 0.0), (32, 10.0), (40, 10.0)])),
+            (70, obj(T_PNG, 2, &[], &[])),
+        ];
+        let bytes = file(&recs);
+        let db = Db::parse(&bytes).unwrap();
+        assert!(prims(&db, 50).is_empty());
+
+        // Stream with u32::MAX length must be rejected gracefully without overflow panic
+        let mut bad_stream = vec![0u8; 0x1020];
+        bad_stream[0x1004..0x1008].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Db::parse(&bad_stream).is_err());
+
+        // Zero index in .TEXT_DEPENDENCIES must not underflow
+        let d = file(&[
+            (100, string("1#64")),
+            (101, string("-F51")),
+            (102, string("SYM")),
+            (103, string(".TEXT_DEPENDENCIES")),
+            (104, string("1070,1,0,0")),
+            (200, obj(T_SHEET, 220, &[(12, 100)], &[])),
+            (300, obj(5, 120, &[(12, 102)], &[])),
+            (400, obj(T_PLACED, 144, &[(52, 500), (56, 200), (60, 300)], &[(32, 1000.0), (40, 1500.0)])),
+            (500, obj(T_DEVSYM, 64, &[(12, 620), (16, 610)], &[])),
+            (610, obj(T_DEV, 64, &[(12, 101)], &[])),
+            (620, obj(T_ITEM, 56, &[(40, 700)], &[])),
+            (621, obj(T_ITEM, 56, &[], &[])),
+            (501, obj(T_DEVSYM, 64, &[(12, 621), (16, 610)], &[])),
+            (401, obj(T_PLACED, 144, &[(52, 501), (56, 200), (60, 300)], &[(32, 2000.0), (40, 1500.0)])),
+            (700, obj(37, 28, &[(20, 701)], &[])),
+            (701, obj(T_LIST, 16, &[(8, 621)], &[])),
+            (800, obj(T_ATTR_DEF, 20, &[(12, 103)], &[])),
+            (801, obj(T_ATTR, 24, &[(12, 800), (16, 620), (20, 104)], &[])),
+        ]);
+        let _ = import("z.e3s", &d, Library::default()).unwrap();
     }
 
     /// The whole of a real project: `E3S_FILE=path cargo test --bins e3s -- --ignored`.

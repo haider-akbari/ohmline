@@ -34,7 +34,12 @@ fn split_stream(o: &[u8]) -> Option<(&[u8], &[u8])> {
     if !o.ends_with(end) {
         return None;
     }
-    Some((&o[..at], &o[at + key.len()..o.len() - end.len()]))
+    let body_start = at + key.len();
+    let body_end = o.len() - end.len();
+    if body_start > body_end {
+        return None;
+    }
+    Some((&o[..at], &o[body_start..body_end]))
 }
 
 /// Replace `/Length n` (not `/Length1`) by the new length.
@@ -240,6 +245,9 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 pub fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
+    if key.is_empty() {
+        return data.to_vec();
+    }
     let mut s: [u8; 256] = core::array::from_fn(|i| i as u8);
     let mut j: u8 = 0;
     for i in 0..256 {
@@ -311,5 +319,10 @@ mod tests {
     #[test]
     fn length_is_replaced_but_not_length1() {
         assert_eq!(replace_length("<< /Length 10 /Length1 10 >>", 5), "<< /Length 5 /Length1 10 >>");
+    }
+    #[test]
+    fn overlapping_split_stream_and_empty_rc4_do_not_panic() {
+        assert!(split_stream(b"<< >>\nstream\nendstream").is_none());
+        assert_eq!(rc4(b"", b"hello"), b"hello");
     }
 }

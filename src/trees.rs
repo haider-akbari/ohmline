@@ -994,7 +994,7 @@ impl App {
                 self.devtable_sheets = if self.sheet_sel.len() > 1 { Some(self.sheet_sel.iter().copied().collect()) } else { None };
                 self.show_device_table = true;
             }
-            Some(SheetCmd::TerminalTable) => self.open_report(3),
+            Some(SheetCmd::TerminalTable) => self.open_report(crate::app::REPORT_TERMINALS),
             Some(SheetCmd::ProjectProps) => {
                 self.checkpoint();
                 self.props = Some(Props::Project);

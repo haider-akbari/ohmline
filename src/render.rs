@@ -1816,7 +1816,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
                 let vert = (pa[0] - pb[0]).abs() < (pa[1] - pb[1]).abs();
                 // slash tick across the wire + dashed marker box (W4)
                 pen.line([m[0] - 1.1, m[1] + 1.1], [m[0] + 1.1, m[1] - 1.1], 0.2, NUM_INK);
-                let (bx0, by0, bx1, by1) = ([m[0] - 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] + 1.8], [m[0] - 1.8, m[1] + 1.8]);
+                let (bx0, bx1, by0, by1) = ([m[0] - 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] - 1.8], [m[0] + 1.8, m[1] + 1.8], [m[0] - 1.8, m[1] + 1.8]);
                 pen.dashed(bx0, bx1, 0.14, NUM_INK);
                 pen.dashed(bx1, by0, 0.14, NUM_INK);
                 pen.dashed(by0, by1, 0.14, NUM_INK);

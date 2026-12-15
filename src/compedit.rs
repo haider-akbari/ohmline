@@ -472,7 +472,7 @@ fn increment_pin_name(old: &str, used: &BTreeSet<String>, fallback_no: u32) -> S
         return cand.to_string();
     }
     // Alpha prefix + numeric suffix (e.g. A1 -> A2, IN1 -> IN2)
-    let split = trimmed.rfind(|c: char| !c.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
+    let split = trimmed.char_indices().rev().find(|&(_, c)| !c.is_ascii_digit()).map(|(i, c)| i + c.len_utf8()).unwrap_or(0);
     if split < trimmed.len() {
         if let Ok(num) = trimmed[split..].parse::<u32>() {
             let prefix = &trimmed[..split];
@@ -1507,6 +1507,7 @@ impl crate::editor::CompEditor {
             }
 
             let mut is_m = comp.is_master(gno);
+            let mut deleted = false;
             ui.horizontal(|ui| {
                 if ui.checkbox(&mut is_m, "Master Gate").on_hover_text("Master gates cross-reference slaves and can host RefToSlave / SlavePin graphics").changed() {
                     self.builder.push_undo(comp);
@@ -1526,9 +1527,16 @@ impl crate::editor::CompEditor {
                     self.builder.push_undo(comp);
                     remove_gate(comp, gno);
                     self.builder.sel_gate = comp.gates.first().map(|g| g.no);
-                    return;
+                    self.builder.link_arm = LinkArm::None;
+                    self.builder.auto_bind_offer = None;
+                    self.builder.inline_pin = None;
+                    self.builder.gate_drag = None;
+                    deleted = true;
                 }
             });
+            if deleted {
+                return;
+            }
 
             ui.separator();
             ui.horizontal(|ui| {
@@ -2102,7 +2110,7 @@ impl crate::editor::CompEditor {
                 let hdr_bg = if is_m { Color32::from_rgb(185, 42, 42) } else if comp.master_of(g.no).is_some() { Color32::from_rgb(32, 92, 168) } else { Color32::from_rgb(78, 88, 102) };
                 painter.rect_filled(hdr_rect, 2.5, hdr_bg);
                 let role_tag: String = if is_m { " [M]".into() } else if let Some(m) = comp.master_of(g.no) { format!(" →G{m}") } else { String::new() };
-                let title = if g.symbol.len() > 14 { &g.symbol[..14] } else { &g.symbol };
+                let title: String = g.symbol.chars().take(14).collect();
                 painter.text(hdr_rect.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, format!("G{} · {title}{role_tag}", g.no), FontId::proportional(10.0), Color32::WHITE);
             }
 

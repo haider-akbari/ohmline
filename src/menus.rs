@@ -306,18 +306,18 @@ impl App {
                     self.show_device_table = true;
                 }
                 if item(ui, "Sheet Table", "", true) {
-                    self.open_report(4);
+                    self.open_report(crate::app::REPORT_SHEETS);
                 }
                 planned(ui, "Pin Table", "");
                 if item(ui, "Connection Table", "", true) {
-                    self.open_report(2);
+                    self.open_report(crate::app::REPORT_WIRES);
                 }
                 planned(ui, "Cabling Table", "");
                 if item(ui, "Terminal Table", "", true) {
-                    self.open_report(3);
+                    self.open_report(crate::app::REPORT_TERMINALS);
                 }
                 if item(ui, "Bill of Material", "", true) {
-                    self.open_report(0);
+                    self.open_report(crate::app::REPORT_BOM);
                 }
                 check(ui, "Status Bar", "", &mut self.show_status);
                 let mut l = self.layout;
@@ -596,7 +596,14 @@ impl App {
                         ui.menu_button("Access", |_ui| {});
                     });
                     ui.menu_button("ASCII", |ui| {
-                        for (i, n) in ["Bill of Material", "Device List", "Connection List", "Terminal Plan", "Table of Contents"].iter().enumerate() {
+                        for (i, n) in [
+                            (crate::app::REPORT_BOM, "Bill of Material"),
+                            (crate::app::REPORT_DEVICES, "Device List"),
+                            (crate::app::REPORT_WIRES, "Connection List"),
+                            (crate::app::REPORT_PANEL_WIRING, "Panel Wiring List"),
+                            (crate::app::REPORT_TERMINALS, "Terminal Plan"),
+                            (crate::app::REPORT_SHEETS, "Table of Contents"),
+                        ] {
                             if item(ui, n, "", true) {
                                 self.open_report(i);
                             }
@@ -1029,7 +1036,7 @@ impl App {
                 _ => false,
             };
             if is_term && item(ui, "Cabling Table...", "", true) {
-                self.open_report(3);
+                self.open_report(crate::app::REPORT_TERMINALS);
             }
             if item(ui, "Connection Properties...", "", wire) {
                 self.open_props_for_sel();

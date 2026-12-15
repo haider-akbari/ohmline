@@ -349,7 +349,7 @@ fn a1(logo: &EmbeddedImage, art: &EmbeddedImage) -> FrameDef {
         template: FrameTemplate::Utility,
         border: Some([26.2, 10.0, 815.0, 560.0]),
         zone_x: xs.to_vec(),
-        zone_y: ys.iter().rev().map(|y| 594.0 - y).collect(),
+        zone_y: ys.iter().map(|y| 594.0 - y).collect(),
     }
 }
 
@@ -377,5 +377,13 @@ mod tests {
         let mut p = crate::model::Project::new("t");
         p.add_frame_attributes(&f);
         assert!(p.attributes.contains_key("DACI no."));
+    }
+
+    #[test]
+    fn daci_a1_zone_y_is_ascending_and_maps_rows() {
+        let f = super::frames().into_iter().find(|f| f.name == "DACI A1").unwrap();
+        assert!(f.zone_y.windows(2).all(|w| w[0] < w[1]), "DACI A1 zone_y must be strictly ascending, got {:?}", f.zone_y);
+        assert_eq!(f.row_of(15.0), "A");
+        assert_eq!(f.row_of(575.0), "M");
     }
 }
