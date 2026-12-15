@@ -732,8 +732,19 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
         let devsyms: Vec<u32> = devsyms_of.get(&dv).cloned().unwrap_or_default();
         let item_of: HashMap<u32, u32> = devsyms.iter().map(|&ds| (db.u(ds, 12), ds)).collect();
-        // masters: an item listing its slave items
-        let slaves_of = |ds: u32| -> Vec<u32> { db.list(db.u(db.u(ds, 12), 52)).into_iter().filter_map(|it| item_of.get(&it).copied()).collect() };
+        // masters: an item listing its slave items (E³ stores typ-37 holder at offset 52 or offset 40)
+        let item_slave_items = |item: u32| -> Vec<u32> {
+            let a = db.list(db.u(item, 52));
+            if !a.is_empty() {
+                return a;
+            }
+            let h = db.u(item, 40);
+            if db.typ(h) == 37 {
+                return db.list(h);
+            }
+            vec![]
+        };
+        let slaves_of = |ds: u32| -> Vec<u32> { item_slave_items(db.u(ds, 12)).into_iter().filter_map(|it| item_of.get(&it).copied()).collect() };
         let mut placed_ds: Vec<(Option<u32>, u32)> = devsyms.iter().filter_map(|ds| placed_of_devsym.get(ds).map(|&y| (Some(y), *ds))).collect();
         if placed_ds.is_empty() && term {
             continue;
@@ -838,12 +849,20 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 }
             }
             let slaves: Vec<u32> = r.slaves.get(&gi).into_iter().flatten().map(|&s| s as u32 + 1).collect();
-            // the master's texts naming a slave's pin: "1070,slot,slave,pin" (slave as listed
-            // by the master, pin as the slave lists its pins)
+            let mut ref_slots = BTreeMap::new();
+            // the master's texts naming a slave's pin: "1070,slot,slave,pin" OR direct T_PIN at offset 56 on T_TEXT(1070)
             let mut text_pins = BTreeMap::new();
             if let (Some(y), false) = (y, slaves.is_empty()) {
                 let si = &syms[&db.u(y, 60)];
-                let listed: Vec<u32> = db.list(db.u(db.u(ds, 12), 52));
+                let listed: Vec<u32> = {
+                    let a = db.list(db.u(db.u(ds, 12), 52));
+                    if !a.is_empty() {
+                        a
+                    } else {
+                        let h = db.u(db.u(ds, 12), 40);
+                        if db.typ(h) == 37 { db.list(h) } else { vec![] }
+                    }
+                };
                 for (k, v) in attrs.get(&db.u(ds, 12)).into_iter().flatten() {
                     let f: Vec<u32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
                     if k != ".TEXT_DEPENDENCIES" || f.len() < 4 || f[0] != 1070 {
@@ -854,10 +873,30 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     let Some(pin) = pins_of.get(&slave_ds).and_then(|v| v.get(f[3] as usize - 1)).and_then(|&pn| pin_no(pn)) else { continue };
                     text_pins.insert(slot as u32, pin);
                 }
+                for &t in texts_of.get(&y).into_iter().flatten() {
+                    let tt = ttype(t);
+                    let raw_slot = db.u(t, 52) & 0xffff;
+                    if tt == 18 {
+                        let target = db.u(t, 80);
+                        if db.is(target, T_DEVSYM) {
+                            if let (Some(slot), Some(s_gi)) = (si.slots.iter().position(|s| s.0 == 18 && s.2 == raw_slot), r.gates.iter().position(|g| g.1 == target)) {
+                                ref_slots.insert(slot as u32, s_gi as u32 + 1);
+                            }
+                        }
+                    } else if tt == 0x42e {
+                        let pn = db.u(t, 56);
+                        if db.is(pn, T_PIN) {
+                            if let (Some(slot), Some(pno)) = (si.slots.iter().position(|s| s.0 == 0x42e && s.2 == raw_slot), pin_no(pn)) {
+                                text_pins.entry(slot as u32).or_insert(pno);
+                            }
+                        }
+                    }
+                }
             }
             let mut map = map;
             map.sort();
-            gdefs.push(GateDef { no: gi as u32 + 1, symbol: sname, map, slaves, text_pins });
+            let is_master_role = !slaves.is_empty();
+            gdefs.push(GateDef { no: gi as u32 + 1, symbol: sname, map, slaves, text_pins, ref_slots, editor_pos: None, is_master_role });
         }
         let part = r.part;
         let article = { let a = attr(part, "ArticleNumber"); if a.is_empty() { db.s(part, 12) } else { a } };
@@ -1065,7 +1104,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 price: 0.0,
                 attributes: BTreeMap::new(),
                 pins: (1..=n).map(|i| PinDef { no: i, name: i.to_string() }).collect(),
-                gates: vec![GateDef { no: 1, symbol: sname.clone(), map: (1..=n).map(|i| (i, i)).collect(), slaves: vec![], text_pins: BTreeMap::new() }],
+                gates: vec![GateDef { no: 1, symbol: sname.clone(), map: (1..=n).map(|i| (i, i)).collect(), slaves: vec![], text_pins: BTreeMap::new(), ref_slots: BTreeMap::new(), editor_pos: None, is_master_role: false }],
                 image_path: String::new(),
                 picture: None,
                 parts: vec![],
@@ -1964,6 +2003,57 @@ mod tests {
         assert!(!v && a == Align::Right);
     }
 
+    #[test]
+    fn g36_offset40_master_slaves_and_direct_slave_pins() {
+        let d = file(&[
+            (100, string("1#64")),
+            (110, string("SYN_MASTER")),
+            (111, string("SYN_SLAVE")),
+            (120, string("-F51")),
+            (121, string("P122_TEST")),
+            (122, string("13")),
+            (123, string("14")),
+            (200, obj(T_SHEET, 220, &[(12, 100)], &[])),
+            (300, obj(5, 120, &[(12, 110)], &[])),
+            (301, obj(5, 120, &[(12, 111)], &[])),
+            (400, obj(T_PLACED, 144, &[(52, 500), (56, 200), (60, 300)], &[(32, 1000.0), (40, 1500.0)])),
+            (401, obj(T_PLACED, 144, &[(52, 501), (56, 200), (60, 301)], &[(32, 2000.0), (40, 1500.0)])),
+            (500, obj(T_DEVSYM, 64, &[(12, 620), (16, 610)], &[])),
+            (501, obj(T_DEVSYM, 64, &[(12, 621), (16, 610), (28, 800)], &[])),
+            (600, obj(T_PART, 64, &[(12, 121)], &[])),
+            (610, obj(T_DEV, 64, &[(12, 120), (24, 620)], &[])),
+            // 56-byte Master T_ITEM: offset 52 = 0, typ=37 slave list holder at offset 40
+            (620, obj(T_ITEM, 56, &[(32, 600), (40, 700)], &[])),
+            (621, obj(T_ITEM, 56, &[(32, 600)], &[])),
+            (700, obj(37, 28, &[(20, 701)], &[])),
+            (701, obj(T_LIST, 16, &[(8, 621)], &[])),
+            (702, obj(T_LIST, 16, &[(8, 800)], &[])),
+            (703, obj(T_LIST, 16, &[(8, 801)], &[])),
+            (810, obj(T_ITEMPIN, 32, &[(24, 1)], &[])),
+            (811, obj(T_ITEMPIN, 32, &[(24, 2)], &[])),
+            (800, obj(T_PIN, 48, &[(4, 801), (12, 122), (16, 810), (32, 501)], &[])),
+            (801, obj(T_PIN, 48, &[(4, 0), (12, 123), (16, 811), (32, 501)], &[])),
+            (820, obj(T_NODE, 96, &[(36, 401), (80, 702)], &[(16, 2000.0), (24, 1460.0)])),
+            (821, obj(T_NODE, 96, &[(36, 401), (80, 703)], &[(16, 2000.0), (24, 1540.0)])),
+            // Master T_TEXT(18) with target T_DEVSYM at offset 80
+            (900, obj(T_TEXT, 128, &[(40, 18), (52, 1), (60, 400), (80, 501)], &[(16, 1080.0), (24, 1500.0), (32, 25.0)])),
+            // Master T_TEXT(1070) SlavePin slots pointing directly to T_PINs at offset 56
+            (901, obj(T_TEXT, 128, &[(40, 0x42e), (52, 2), (56, 800), (60, 400)], &[(16, 1060.0), (24, 1480.0), (32, 25.0)])),
+            (902, obj(T_TEXT, 128, &[(40, 0x42e), (52, 3), (56, 801), (60, 400)], &[(16, 1060.0), (24, 1520.0), (32, 25.0)])),
+        ]);
+        let (p, _) = import("p122_synth.e3s", &d, Library::default()).unwrap();
+        let dev = p.devices.values().find(|dv| dv.name == "F51").expect("device F51");
+        let comp = p.device_comp(dev).expect("component for F51");
+        let mg = comp.gate(1).expect("master gate 1");
+        assert!(mg.is_master_role);
+        assert_eq!(mg.slaves, vec![2]);
+        assert!(mg.ref_slots.values().any(|&s| s == 2), "expected RefToSlave ref_slot linking to gate 2: {:?}", mg.ref_slots);
+        let pin_names: Vec<String> = mg.text_pins.values().filter_map(|&pno| comp.pin(pno).map(|q| q.name.clone())).collect();
+        assert_eq!(pin_names.len(), 2, "expected 2 direct SlavePin links, got {pin_names:?}");
+        assert!(pin_names.contains(&"13".to_string()) && pin_names.contains(&"14".to_string()));
+        assert_round_trip(&p);
+    }
+
     /// The whole of a real project: `E3S_FILE=path cargo test --bins e3s -- --ignored`.
     #[test]
     #[ignore]
@@ -1976,6 +2066,14 @@ mod tests {
         assert!(p.gates.values().all(|g| p.gate_def(g).is_some()));
         let d = crate::engine::compute(&p);
         assert!(!d.potentials.is_empty());
+        if let Some(f51) = p.devices.values().find(|d| d.name == "F51" && d.component == "P122B00Z112EA0") {
+            let comp = p.device_comp(f51).expect("P122 component");
+            let mg = comp.gates.iter().find(|g| comp.is_master(g.no)).expect("P122 master gate");
+            assert!(mg.is_master_role);
+            assert!(mg.slaves.len() >= 17, "expected >=17 slaves on P122 master, got {}", mg.slaves.len());
+            assert!(!mg.ref_slots.is_empty(), "expected non-empty ref_slots on P122 master");
+            assert!(mg.text_pins.len() >= 40, "expected >=40 SlavePin links on P122 master, got {}", mg.text_pins.len());
+        }
         assert_round_trip(&p);
     }
 }

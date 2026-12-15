@@ -4833,6 +4833,214 @@ mod tests {
             "bottom drawer crept upward across frames: first={first:.1}, last={last:.1}, heights={heights:?}"
         );
     }
+
+    #[test]
+    fn graphical_component_builder_assemble_link_stamp_and_ui_frames() {
+        use crate::compedit::{
+            add_gate_from_symbol, auto_bind_nearest_slave_pins, duplicate_gate, link_ref_slot,
+            remap_master_text_slots_after_delete, renumber_gate_pins_preset, set_gate_master,
+            stamp_slave_into_master, validate_component, BuilderMode, EditorAction, PinPreset,
+            StampRefSide,
+        };
+        use crate::model::{
+            Align, CompKind, ComponentDef, Graphic, PinDir, SymKind, SymNode, SymbolDef,
+            TextSlot, TextType, VersionStatus,
+        };
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+
+        let mut master_sym = SymbolDef {
+            name: "TEST_5NO_COIL".into(),
+            version: 1,
+            class: "Relays".into(),
+            description: "Relay coil".into(),
+            kind: SymKind::Normal,
+            graphics: vec![Graphic::Rect { a: [-4.0, -3.0], b: [4.0, 3.0], fill: false }],
+            nodes: vec![
+                SymNode { no: 1, x: 0.0, y: -8.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 8.0, dir: PinDir::Down },
+            ],
+            texts: vec![
+                TextSlot { x: -6.0, y: 0.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Right, node: None, vertical: false },
+                TextSlot { x: -2.0, y: -6.0, h: 2.0, ttype: TextType::PinName, text: String::new(), align: Align::Right, node: Some(1), vertical: false },
+                TextSlot { x: -2.0, y: 6.0, h: 2.0, ttype: TextType::PinName, text: String::new(), align: Align::Right, node: Some(2), vertical: false },
+            ],
+            bounds: None,
+        };
+        let no_sym = SymbolDef {
+            name: "TEST_5NO_NO".into(),
+            version: 1,
+            class: "Contacts".into(),
+            description: "NO contact".into(),
+            kind: SymKind::Normal,
+            graphics: vec![Graphic::Line { a: [0.0, -4.0], b: [3.0, 4.0] }],
+            nodes: vec![
+                SymNode { no: 1, x: 0.0, y: -8.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 8.0, dir: PinDir::Down },
+            ],
+            texts: vec![
+                TextSlot { x: 4.0, y: -2.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: 4.0, y: 2.0, h: 2.0, ttype: TextType::RefToMaster, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: -2.0, y: -6.0, h: 2.0, ttype: TextType::PinName, text: String::new(), align: Align::Right, node: Some(1), vertical: false },
+                TextSlot { x: -2.0, y: 6.0, h: 2.0, ttype: TextType::PinName, text: String::new(), align: Align::Right, node: Some(2), vertical: false },
+            ],
+            bounds: None,
+        };
+        app.lib.save_symbol(master_sym.clone());
+        app.lib.save_symbol(no_sym.clone());
+
+        let mut comp = ComponentDef {
+            name: "TEST_5NO_RELAY".into(),
+            version: 1,
+            status: VersionStatus::Current,
+            kind: CompKind::Device,
+            part_number: "TEST-5NO".into(),
+            supplier: "Test".into(),
+            description: "5-NO test relay".into(),
+            class_path: vec!["Relays".into()],
+            letter_code: "K".into(),
+            price: 0.0,
+            attributes: BTreeMap::new(),
+            pins: vec![],
+            gates: vec![],
+            image_path: String::new(),
+            picture: None,
+            parts: vec![],
+            descriptions: Default::default(),
+        };
+
+        let mg = add_gate_from_symbol(&mut comp, &master_sym, [0.0, 0.0]);
+        set_gate_master(&mut comp, mg, true);
+        renumber_gate_pins_preset(&mut comp, mg, PinPreset::Coil);
+
+        let n1 = add_gate_from_symbol(&mut comp, &no_sym, [60.0, 0.0]);
+        renumber_gate_pins_preset(&mut comp, n1, PinPreset::ContactNo);
+        let mut slaves = vec![n1];
+        let mut prev = n1;
+        for _ in 0..4 {
+            let nxt = duplicate_gate(&mut comp, prev, Some(&no_sym)).expect("duplicate NO gate");
+            slaves.push(nxt);
+            prev = nxt;
+        }
+        assert_eq!(comp.gates.len(), 6);
+        assert_eq!(comp.pins.len(), 12);
+        let uniq_pins: BTreeSet<&str> = comp.pins.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(uniq_pins.len(), 12, "auto-incremented pin names must be unique: {:?}", comp.pins);
+
+        let mut ref_slots_created = Vec::new();
+        for (i, &sno) in slaves.iter().enumerate() {
+            let (rslot, sp_slots) = stamp_slave_into_master(
+                &mut master_sym,
+                &mut comp,
+                mg,
+                sno,
+                &no_sym,
+                [20.0 + i as f32 * 14.0, 0.0],
+                0.55,
+                StampRefSide::Right,
+            )
+            .expect("stamp slave onto master");
+            assert_eq!(sp_slots.len(), 2);
+            ref_slots_created.push(rslot);
+        }
+        app.lib.save_symbol(master_sym.clone());
+
+        let m_gate = comp.gate(mg).unwrap();
+        assert_eq!(m_gate.slaves.len(), 5);
+        assert_eq!(m_gate.ref_slots.len(), 5);
+        assert_eq!(m_gate.text_pins.len(), 10);
+        let issues = validate_component(&comp, |sn| app.lib.symbol(sn));
+        assert!(
+            !issues.iter().any(|i| i.error),
+            "expected zero validation errors, got: {:?}",
+            issues.iter().map(|i| &i.text).collect::<Vec<_>>()
+        );
+
+        // Verify auto_bind_nearest_slave_pins binds cleanly and flip=true reverses the two pin bindings
+        let first_ref = ref_slots_created[0];
+        let first_slave = slaves[0];
+        assert_eq!(auto_bind_nearest_slave_pins(&mut comp, &master_sym, mg, first_ref, first_slave, false), 2);
+        let slave_pins: BTreeSet<u32> = comp.gate(first_slave).unwrap().map.iter().map(|&(_, p)| p).collect();
+        let before_pairs: Vec<(u32, u32)> = comp
+            .gate(mg)
+            .unwrap()
+            .text_pins
+            .iter()
+            .filter(|(_, p)| slave_pins.contains(p))
+            .map(|(&s, &p)| (s, p))
+            .collect();
+        assert_eq!(before_pairs.len(), 2);
+        assert_eq!(auto_bind_nearest_slave_pins(&mut comp, &master_sym, mg, first_ref, first_slave, true), 2);
+        let after_pairs: Vec<(u32, u32)> = comp
+            .gate(mg)
+            .unwrap()
+            .text_pins
+            .iter()
+            .filter(|(_, p)| slave_pins.contains(p))
+            .map(|(&s, &p)| (s, p))
+            .collect();
+        assert_eq!(after_pairs[0], (before_pairs[0].0, before_pairs[1].1));
+        assert_eq!(after_pairs[1], (before_pairs[1].0, before_pairs[0].1));
+        link_ref_slot(&mut comp, mg, first_ref, first_slave);
+
+        // Verify remap_master_text_slots_after_delete shifts indices > deleted slot down by 1
+        let mut remapped = comp.clone();
+        let del_slot = ref_slots_created[0];
+        let later_slot = ref_slots_created[4];
+        let later_target = comp.gate(mg).unwrap().ref_slots[&later_slot];
+        let max_sp_before = *comp.gate(mg).unwrap().text_pins.keys().max().unwrap();
+        let max_sp_pin = comp.gate(mg).unwrap().text_pins[&max_sp_before];
+        remap_master_text_slots_after_delete(&mut remapped, "TEST_5NO_COIL", del_slot);
+        let rm = remapped.gate(mg).unwrap();
+        assert_eq!(rm.ref_slots.len(), 4);
+        assert_eq!(rm.ref_slots.get(&(later_slot - 1)), Some(&later_target));
+        assert_eq!(rm.text_pins.get(&(max_sp_before - 1)), Some(&max_sp_pin));
+
+        // Drive headless UI frames across Assemble, LinkMaster, Simulate Refs, and SymbolEditor Stamp/Props
+        app.editor.open = true;
+        app.editor.selected = Some(comp.name.clone());
+        app.editor.class_text = "Relays".into();
+        app.editor.builder.reset_for_component(&comp);
+        app.editor.draft = Some(comp);
+        app.editor.sym_draft = Some(master_sym);
+        app.editor.sym_selected = Some("TEST_5NO_COIL".into());
+
+        let modes = [
+            (0u8, BuilderMode::Assemble, false, 0u8),
+            (0u8, BuilderMode::LinkMaster, true, 0u8),
+            (1u8, BuilderMode::SymbolEditor, false, 0u8),
+            (1u8, BuilderMode::SymbolEditor, false, 1u8),
+        ];
+        for (tab, mode, sim, sym_tab) in modes {
+            app.editor.tab = tab;
+            app.editor.builder.mode = mode;
+            app.editor.builder.simulate_refs = sim;
+            app.editor.sym_right_tab = sym_tab;
+            let mut out = ctx.run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(Default::default(), eframe::egui::vec2(1280.0, 820.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = app.editor.ui(ui.ctx(), &mut app.lib, &app.project.library);
+                },
+            );
+            out.textures_delta.clear();
+        }
+
+        // Save builder component and confirm full persistence in shared library
+        let act = app.editor.save_builder_component(&mut app.lib, &app.project.library, false);
+        assert!(matches!(act, Some(EditorAction::Saved(ref name, _)) if name == "TEST_5NO_RELAY"));
+        let saved = app.lib.current_component("TEST_5NO_RELAY").expect("saved component");
+        let saved_mg = saved.gate(mg).expect("saved master gate");
+        assert!(saved_mg.is_master_role);
+        assert_eq!(saved_mg.slaves.len(), 5);
+        assert_eq!(saved_mg.ref_slots.len(), 5);
+        assert_eq!(saved_mg.text_pins.len(), 10);
+        assert!(saved_mg.editor_pos.is_some());
+    }
 }
 
 /// Send a PDF to the default printer: Windows shell "Print" verb, `lp` on macOS / Linux.

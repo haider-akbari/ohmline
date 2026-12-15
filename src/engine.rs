@@ -625,10 +625,16 @@ pub fn master_ref(p: &Project, g: &GateInst) -> String {
     let Some((comp, _, _)) = p.gate_def(g) else { return String::new() };
     let Some(m) = comp.master_of(g.gate_no) else { return String::new() };
     let Some(mg) = p.gates.values().find(|x| x.device == g.device && x.gate_no == m) else { return String::new() };
-    // like E³: the place on the master that lists this slave (its n-th slave reference
-    // text), else the master itself
+    // like E³: the place on the master that lists this slave (its explicit ref_slot or n-th
+    // slave reference text), else the master itself
     if let (Some(sid), Some((_, gd, sym))) = (mg.sheet, p.gate_def(mg)) {
-        if let Some(k) = gd.slaves.iter().position(|&s| s == g.gate_no) {
+        if !gd.ref_slots.is_empty() {
+            if let Some((&slot_i, _)) = gd.ref_slots.iter().find(|(_, &s)| s == g.gate_no) {
+                if let Some(t) = sym.texts.get(slot_i as usize).filter(|t| t.ttype == TextType::RefToSlave) {
+                    return place_ref(p, sid, text_centre(mg, slot_i as usize, t), g.sheet);
+                }
+            }
+        } else if let Some(k) = gd.slaves.iter().position(|&s| s == g.gate_no) {
             if let Some((i, t)) = sym.texts.iter().enumerate().filter(|(_, t)| t.ttype == TextType::RefToSlave).nth(k) {
                 return place_ref(p, sid, text_centre(mg, i, t), g.sheet);
             }
@@ -637,19 +643,23 @@ pub fn master_ref(p: &Project, g: &GateInst) -> String {
     gate_ref(p, mg, g.sheet)
 }
 
+/// Cross-reference of a single slave gate seen from `master` (text type 18).
+pub fn slave_ref_for_gate(p: &Project, master: &GateInst, slave_gate_no: u32) -> String {
+    p.gates
+        .values()
+        .find(|x| x.device == master.device && x.gate_no == slave_gate_no)
+        .map(|sg| {
+            ref_text_place(p, sg, TextType::RefToMaster)
+                .map(|(sid, at)| place_ref(p, sid, at, master.sheet))
+                .unwrap_or_else(|| gate_ref(p, sg, master.sheet))
+        })
+        .unwrap_or_default()
+}
+
 /// References to slaves, positional (n-th text ↔ n-th slave), text type 18.
 pub fn slave_refs(p: &Project, g: &GateInst) -> Vec<String> {
     let Some((_, gd, _)) = p.gate_def(g) else { return vec![] };
-    gd.slaves
-        .iter()
-        .map(|s| {
-            p.gates
-                .values()
-                .find(|x| x.device == g.device && x.gate_no == *s)
-                .map(|sg| ref_text_place(p, sg, TextType::RefToMaster).and_then(|(sid, at)| Some(place_ref(p, sid, at, g.sheet))).unwrap_or_else(|| gate_ref(p, sg, g.sheet)))
-                .unwrap_or_default()
-        })
-        .collect()
+    gd.slaves.iter().map(|s| slave_ref_for_gate(p, g, *s)).collect()
 }
 
 /// Where a placed gate shows its first visible text of a type (moves included): E³ points a
@@ -2499,7 +2509,7 @@ mod tests {
             price: 42.0,
             attributes: Default::default(),
             pins: vec![PinDef { no: 1, name: "A1".into() }, PinDef { no: 2, name: "A2".into() }],
-            gates: vec![GateDef { no: 1, symbol: "VALVE_COIL".into(), map: vec![(1, 1), (2, 2)], slaves: vec![], text_pins: Default::default() }],
+            gates: vec![GateDef { no: 1, symbol: "VALVE_COIL".into(), map: vec![(1, 1), (2, 2)], slaves: vec![], text_pins: Default::default(), ref_slots: Default::default(), editor_pos: None, is_master_role: false }],
             image_path: "vlv.png".into(),
             picture: Some(pic.clone()),
             parts: vec![],
@@ -3400,5 +3410,177 @@ mod shown_attr_tests {
         let t2 = texts(&p);
         assert_eq!(t2.iter().find(|x| x.text == "ACME").unwrap().pos[0], x1);
         assert!(t2.iter().find(|x| x.text == "grey").unwrap().pos[0] != x1);
+    }
+
+    #[test]
+    fn master_slave_explicit_ref_slots_and_slave_pins_resolve_bidirectionally() {
+        use super::{compute, master_ref, slave_ref_for_gate};
+        use crate::model::{Align, CompKind, ComponentDef, GateDef, Graphic, PinDef, PinDir, SymKind, SymNode, SymbolDef, TextSlot, TextType, VersionStatus};
+        use std::collections::BTreeMap;
+
+        let base_lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&base_lib);
+        let s1 = p.sheets.iter().find(|s| s.name == "1").unwrap().id;
+        let s2 = p.sheets.iter().find(|s| s.name == "2").unwrap().id;
+
+        // Custom master symbol: DeviceTag (0), RefToSlave (1) @ x=0, RefToSlave (2) @ x=90, plus 4 SlavePin slots (3..=6)
+        let master_sym = SymbolDef {
+            name: "TEST_MASTER".into(),
+            version: 1,
+            class: "Test".into(),
+            description: String::new(),
+            kind: SymKind::Normal,
+            graphics: vec![Graphic::Rect { a: [-10.0, -10.0], b: [100.0, 20.0], fill: false }],
+            nodes: vec![
+                SymNode { no: 1, x: 0.0, y: -12.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 12.0, dir: PinDir::Down },
+            ],
+            texts: vec![
+                TextSlot { x: -8.0, y: -12.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: 0.0, y: 12.0, h: 2.0, ttype: TextType::RefToSlave, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: 90.0, y: 12.0, h: 2.0, ttype: TextType::RefToSlave, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: 0.0, y: 2.0, h: 2.0, ttype: TextType::SlavePin, text: String::new(), align: Align::Center, node: None, vertical: false },
+                TextSlot { x: 0.0, y: 8.0, h: 2.0, ttype: TextType::SlavePin, text: String::new(), align: Align::Center, node: None, vertical: false },
+                TextSlot { x: 90.0, y: 2.0, h: 2.0, ttype: TextType::SlavePin, text: String::new(), align: Align::Center, node: None, vertical: false },
+                TextSlot { x: 90.0, y: 8.0, h: 2.0, ttype: TextType::SlavePin, text: String::new(), align: Align::Center, node: None, vertical: false },
+            ],
+            bounds: None,
+        };
+        let slave_sym = SymbolDef {
+            name: "TEST_NO".into(),
+            version: 1,
+            class: "Test".into(),
+            description: String::new(),
+            kind: SymKind::Normal,
+            graphics: vec![Graphic::Line { a: [0.0, -6.0], b: [3.0, 0.0] }],
+            nodes: vec![
+                SymNode { no: 1, x: 0.0, y: -6.0, dir: PinDir::Up },
+                SymNode { no: 2, x: 0.0, y: 6.0, dir: PinDir::Down },
+            ],
+            texts: vec![
+                TextSlot { x: 3.0, y: -2.0, h: 2.5, ttype: TextType::DeviceTag, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: 3.0, y: 2.0, h: 2.0, ttype: TextType::RefToMaster, text: String::new(), align: Align::Left, node: None, vertical: false },
+                TextSlot { x: -2.0, y: -6.0, h: 2.0, ttype: TextType::PinName, text: String::new(), align: Align::Right, node: Some(1), vertical: false },
+                TextSlot { x: -2.0, y: 6.0, h: 2.0, ttype: TextType::PinName, text: String::new(), align: Align::Right, node: Some(2), vertical: false },
+            ],
+            bounds: None,
+        };
+        p.library.save_symbol(master_sym);
+        p.library.save_symbol(slave_sym);
+
+        // Non-positional explicit ref_slots: slot 1 -> gate 3, slot 2 -> gate 2
+        let mut ref_slots = BTreeMap::new();
+        ref_slots.insert(1, 3);
+        ref_slots.insert(2, 2);
+        let mut text_pins = BTreeMap::new();
+        text_pins.insert(3, 3); // "23"
+        text_pins.insert(4, 4); // "24"
+        text_pins.insert(5, 1); // "13"
+        text_pins.insert(6, 2); // "14"
+
+        let comp = ComponentDef {
+            name: "REL_BI".into(),
+            version: 1,
+            status: VersionStatus::Current,
+            kind: CompKind::Device,
+            part_number: "REL-BI-1".into(),
+            supplier: "Test".into(),
+            description: String::new(),
+            class_path: vec!["Relay".into()],
+            letter_code: "K".into(),
+            price: 0.0,
+            attributes: BTreeMap::new(),
+            pins: vec![
+                PinDef { no: 1, name: "13".into() },
+                PinDef { no: 2, name: "14".into() },
+                PinDef { no: 3, name: "23".into() },
+                PinDef { no: 4, name: "24".into() },
+            ],
+            gates: vec![
+                GateDef {
+                    no: 1,
+                    symbol: "TEST_MASTER".into(),
+                    map: vec![],
+                    slaves: vec![2, 3],
+                    text_pins,
+                    ref_slots,
+                    editor_pos: Some([10.0, 20.0]),
+                    is_master_role: true,
+                },
+                GateDef {
+                    no: 2,
+                    symbol: "TEST_NO".into(),
+                    map: vec![(1, 1), (2, 2)],
+                    slaves: vec![],
+                    text_pins: BTreeMap::new(),
+                    ref_slots: BTreeMap::new(),
+                    editor_pos: Some([120.0, 20.0]),
+                    is_master_role: false,
+                },
+                GateDef {
+                    no: 3,
+                    symbol: "TEST_NO".into(),
+                    map: vec![(1, 3), (2, 4)],
+                    slaves: vec![],
+                    text_pins: BTreeMap::new(),
+                    ref_slots: BTreeMap::new(),
+                    editor_pos: Some([120.0, 60.0]),
+                    is_master_role: false,
+                },
+            ],
+            image_path: String::new(),
+            picture: None,
+            parts: vec![],
+            descriptions: Default::default(),
+        };
+        p.library.save_component_version(comp.clone());
+
+        let dev_id = p.create_device("REL_BI", 1).unwrap();
+        for g in p.gates.values_mut().filter(|g| g.device == dev_id) {
+            match g.gate_no {
+                1 => { g.sheet = Some(s1); g.x = 60.0; g.y = 80.0; }
+                2 => { g.sheet = Some(s2); g.x = 60.0; g.y = 60.0; }
+                3 => { g.sheet = Some(s2); g.x = 180.0; g.y = 140.0; }
+                _ => {}
+            }
+        }
+
+        let d = compute(&p);
+        let mg = p.gates.values().find(|g| g.device == dev_id && g.gate_no == 1).unwrap();
+        let sg2 = p.gates.values().find(|g| g.device == dev_id && g.gate_no == 2).unwrap();
+        let sg3 = p.gates.values().find(|g| g.device == dev_id && g.gate_no == 3).unwrap();
+
+        let texts = crate::render::gate_texts(&p, &d, mg);
+        let text_at = |slot: u32| texts.iter().find(|t| t.slot == slot).map(|t| t.text.clone()).unwrap_or_default();
+        let sref2 = slave_ref_for_gate(&p, mg, 2);
+        let sref3 = slave_ref_for_gate(&p, mg, 3);
+        assert_ne!(sref2, sref3, "slaves placed in distinct zones must produce distinct refs");
+        assert_eq!(text_at(1), sref3, "explicit ref_slots[1]=3 must resolve to Gate 3");
+        assert_eq!(text_at(2), sref2, "explicit ref_slots[2]=2 must resolve to Gate 2");
+        assert_eq!(text_at(3), "23");
+        assert_eq!(text_at(4), "24");
+        assert_eq!(text_at(5), "13");
+        assert_eq!(text_at(6), "14");
+
+        let mref2 = master_ref(&p, sg2);
+        let mref3 = master_ref(&p, sg3);
+        assert!(mref2.starts_with("/1.") && mref3.starts_with("/1."), "expected sheet 1 master refs, got {mref2} and {mref3}");
+        assert_ne!(mref2, mref3, "distinct ref_slot coordinates on master must give distinct master_ref targets");
+
+        // Clearing ref_slots must fall back cleanly to positional order (slot 1 -> gate 2, slot 2 -> gate 3)
+        let ci = p.library.components.iter().position(|c| c.name == "REL_BI" && c.version == 1).unwrap();
+        p.library.components[ci].gates[0].ref_slots.clear();
+        let d_fb = compute(&p);
+        let texts_fb = crate::render::gate_texts(&p, &d_fb, p.gates.values().find(|g| g.device == dev_id && g.gate_no == 1).unwrap());
+        let fb_at = |slot: u32| texts_fb.iter().find(|t| t.slot == slot).map(|t| t.text.clone()).unwrap_or_default();
+        assert_eq!(fb_at(1), sref2);
+        assert_eq!(fb_at(2), sref3);
+
+        // JSON serialization round-trip preserves ref_slots, editor_pos, and is_master_role
+        let js = serde_json::to_string(&comp).unwrap();
+        let back: ComponentDef = serde_json::from_str(&js).unwrap();
+        assert_eq!(back.gates[0].ref_slots, comp.gates[0].ref_slots);
+        assert_eq!(back.gates[0].editor_pos, Some([10.0, 20.0]));
+        assert!(back.gates[0].is_master_role);
     }
 }

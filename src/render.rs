@@ -2011,9 +2011,13 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             }
             TextType::RefToMaster => engine::master_ref(p, g),
             TextType::RefToSlave => {
-                let r = slaves.get(slave_i).cloned().unwrap_or_default();
-                slave_i += 1;
-                r
+                if !gd.ref_slots.is_empty() {
+                    gd.ref_slots.get(&(i as u32)).map(|&s| engine::slave_ref_for_gate(p, g, s)).unwrap_or_default()
+                } else {
+                    let r = slaves.get(slave_i).cloned().unwrap_or_default();
+                    slave_i += 1;
+                    r
+                }
             }
             TextType::SheetRef => engine::signal_ref_targets(p, g),
             TextType::ContactMirror => String::new(),
