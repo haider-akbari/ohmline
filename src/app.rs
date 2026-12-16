@@ -2724,19 +2724,18 @@ impl Pen for EguiPen {
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
         self.text_face(p, h, s, align, vertical, c, if mono { TextFont::Mono } else { TextFont::Sans }, false, false);
     }
-    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, st: &TextStyle) {
         if !crate::fonts::ready() {
+            if vertical {
+                // headless: the plain rotated text (egui's layout jobs do not rotate)
+                return self.text(p, h, s, align, true, c, st.font == TextFont::Mono);
+            }
             return self.text_styled_fallback(p, h, s, align, c, st);
         }
-        self.text_face(p, h, s, align, false, c, st.font, st.bold, st.italic);
+        self.text_face(p, h, s, align, vertical, c, st.font, st.bold, st.italic);
         if st.underline && !s.is_empty() {
             let w = crate::render::styled_text_width(s, h, st);
-            let x0 = match align {
-                Align::Left => p[0],
-                Align::Center => p[0] - w / 2.0,
-                Align::Right => p[0] - w,
-            };
-            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
+            crate::render::underline(self, p, h, w, align, vertical, c);
         }
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {

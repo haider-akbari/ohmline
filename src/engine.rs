@@ -3172,6 +3172,20 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_whose_only_unicode_letters_need_the_fallback_does_not_embed_f4() {
+        let mut p = Project::new("Fallback only");
+        let s1 = p.add_sheet("1", "Fallback", DocType::Schematic);
+        let tid = p.alloc();
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &compute(&p))).to_string();
+        assert!(pdf.contains("/F15"), "the CJK letter is drawn with the fallback");
+        assert!(!pdf.contains("/F4 "), "no unused OhmlineSans CID font");
+        p.texts.get_mut(&tid).unwrap().text = "水 ŁЖ".into();
+        let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &compute(&p))).to_string();
+        assert!(pdf.contains("/F4 "), "letters OhmlineSans has still use F4");
+    }
+
+    #[test]
     fn builtin_symbols_have_pins_on_the_grid_and_unique_names() {
         let syms = crate::seed::symbols();
         assert!(syms.len() >= 80, "library has {} symbols", syms.len());

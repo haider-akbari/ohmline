@@ -624,7 +624,9 @@ impl App {
             });
         }
 
-        let preview_h = if self.show_preview { 126.0 } else { 0.0 };
+        // M8: the preview card's height as drawn last time (its label row follows the font size)
+        let preview_key = ui.make_persistent_id("left_dock_preview_h");
+        let preview_h = if self.show_preview { ui.data(|m| m.get_temp::<f32>(preview_key)).unwrap_or(126.0) } else { 0.0 };
         let avail = (ui.available_height() - preview_h - 4.0).max(80.0);
         egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).show(ui, |ui| {
             ui.set_min_height(avail);
@@ -647,7 +649,7 @@ impl App {
         // Docked Live Preview card at the bottom of the Left Dock (frees bottom drawer height)
         if self.show_preview {
             ui.add_space(4.0);
-            egui::Frame::new()
+            let card = egui::Frame::new()
                 .fill(pal.sub)
                 .stroke(Stroke::new(1.0, pal.border))
                 .corner_radius(4.0)
@@ -669,6 +671,8 @@ impl App {
                         self.draw_preview(&p, rect.shrink(4.0));
                     });
                 });
+            let h = card.response.rect.height() + 4.0;
+            ui.data_mut(|m| m.insert_temp(preview_key, h));
         }
     }
 
@@ -1023,7 +1027,8 @@ impl App {
                 }
             });
         });
-        let avail = (max_h - 86.0).max(80.0);
+        // M8: what the filter rows and tabs above left over, not a fixed 86 px guess
+        let avail = ui.available_height().min(max_h).max(80.0);
         egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).show(ui, |ui| {
             ui.set_min_height(avail);
             ui.set_width(ui.available_width());
