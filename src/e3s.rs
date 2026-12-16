@@ -489,7 +489,7 @@ fn text_e3(db: &Db, t: u32) -> ((f64, f64), Align, bool) {
         // the first line at the top of the box
         return ((ax, bx.3 - h / 2.0), al, false);
     }
-    place(x, y, h, db.byte(t, 42), db.byte(t, 44), rot, &text)
+    place(x, y, h, db.byte(t, 42), 1, rot, &text)
 }
 
 const T_XFORM: u16 = 171;
@@ -1250,7 +1250,9 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
         let rot = db.f4(t, 92);
         let h = db.f8(t, 32);
-        let (ha, va) = (db.byte(t, 42), db.byte(t, 44));
+        // byte 44 is the letter-width class (normal / narrow), not a vertical alignment: E³
+        // anchors these texts on the baseline of their bottom line whatever it holds
+        let (ha, va) = (db.byte(t, 42), 1u8);
         let hh = (h / 10.0) as f32;
         let id = p.alloc();
         let boxed = db.byte(t, 89) == 1;

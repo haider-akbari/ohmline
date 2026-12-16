@@ -228,7 +228,7 @@ pub fn relative_to(p: &Project, label: &str, hla: &str, loc: &str) -> String {
     };
     if !hla.is_empty() {
         if let Some(n) = cut(out, &format!("{}{}", s.sep_hla, hla)) {
-            out = &out[n..];
+            out = out[n..].trim_start();
         }
     }
     if !loc.is_empty() {
