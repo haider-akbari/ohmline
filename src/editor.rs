@@ -567,6 +567,8 @@ impl CompEditor {
                         if let (Some(mno), Some(sno), Some(mut comp)) = (master_gate_no, self.builder.stamp_slave_gate, self.draft.take()) {
                             let sname_opt = comp.gate(sno).map(|g| g.symbol.clone());
                             if let Some(slave_sym) = sname_opt.and_then(|sn| find_symbol(lib, proj_lib, None, &sn)).cloned() {
+                                // L8: a refused stamp leaves undo and redo as they were
+                                let kept = (self.sym_redo.clone(), self.sym_redo_comp.clone(), self.builder.redo_stack.clone());
                                 self.push_sym_undo_with(&sym, Some(comp.clone()));
                                 self.builder.push_undo(&comp);
                                 match stamp_slave_into_master(&mut sym, &mut comp, mno, sno, &slave_sym, pt, self.builder.stamp_scale, self.builder.stamp_ref_side) {
@@ -580,7 +582,13 @@ impl CompEditor {
                                             self.builder.stamp_arm = false;
                                         }
                                     }
-                                    Err(e) => self.sym_status = e,
+                                    Err(e) => {
+                                        self.sym_status = e;
+                                        self.sym_undo.pop();
+                                        self.sym_undo_comp.pop();
+                                        self.builder.undo_stack.pop();
+                                        (self.sym_redo, self.sym_redo_comp, self.builder.redo_stack) = kept;
+                                    }
                                 }
                             }
                             self.draft = Some(comp);

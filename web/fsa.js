@@ -376,9 +376,29 @@ export function ohm_download(name, mime, bytes, show) {
 
   if (show) {
     const viewUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
-    window.open(viewUrl, "_blank");
+    // L13: a pop-up blocker returns null; the caller says so (the file was downloaded anyway)
+    const w = window.open(viewUrl, "_blank");
     setTimeout(() => URL.revokeObjectURL(viewUrl), 600000);
+    if (!w) return false;
   }
+  return true;
+}
+
+/// Full screen of the page on or off, from its actual state (Esc may have left it) (L13).
+/// The result is whether the page asked to be full screen.
+export function ohm_fullscreen_toggle() {
+  const d = document;
+  try {
+    if (d.fullscreenElement) {
+      if (d.exitFullscreen) d.exitFullscreen().catch(() => {});
+      return false;
+    }
+    if (d.documentElement.requestFullscreen) {
+      d.documentElement.requestFullscreen().catch(() => {});
+      return true;
+    }
+  } catch (_) {}
+  return false;
 }
 
 /// Print a PDF (G47): load it into a hidden frame and open the browser's print dialog.

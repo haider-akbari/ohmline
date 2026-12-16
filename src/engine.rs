@@ -1866,6 +1866,40 @@ mod tests {
         assert!(p.conflicts(s2) > 0);
     }
 
+    #[test]
+    fn placing_on_a_wire_with_a_bend_point_between_the_pins_leaves_no_short() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        // a bend point (junction of nothing) on the wire where the terminal's middle will be
+        p.get_or_create_node(s2, [60.0, 144.0]);
+        let t = p.add_terminal("TB-2.5-GY", 1, "X3", "", "").unwrap();
+        let gid = p.device_gates(t)[0].id;
+        {
+            let g = p.gates.get_mut(&gid).unwrap();
+            (g.sheet, g.x, g.y) = (Some(s2), 60.0, 140.0);
+        }
+        p.insert_into_wires(gid);
+        let d = compute(&p);
+        let (i1, i2) = (d.pin_index[&(gid, 1)], d.pin_index[&(gid, 2)]);
+        assert!(d.pin_connected[i1] && d.pin_connected[i2]);
+        let wn = |i: usize| d.wirenets.iter().position(|w| w.pins.contains(&i));
+        assert_ne!(wn(i1), wn(i2), "the terminal is shorted by the wire through it");
+    }
+
+    #[test]
+    fn a_node_on_two_wires_splits_both() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        p.add_wire_path(s2, &[[300.0, 200.0], [340.0, 200.0]]);
+        p.add_wire_path(s2, &[[320.0, 180.0], [320.0, 220.0]]);
+        let n = p.wires.len();
+        let k = p.get_or_create_node(s2, [320.0, 200.0]);
+        assert_eq!(p.wires.len(), n + 2);
+        assert_eq!(p.wires.values().filter(|w| w.a == k || w.b == k).count(), 4);
+    }
+
     // ── gap-log regression tests (docs/ohmline-gap-log.md) ──
 
     #[test]

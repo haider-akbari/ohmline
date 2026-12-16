@@ -237,8 +237,7 @@ impl App {
                     self.adjust_zoom();
                 }
                 if item(ui, "Full Screen", "F11", true) {
-                    self.fullscreen = !self.fullscreen;
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                    self.toggle_fullscreen(ui.ctx());
                 }
                 ui.separator();
                 planned(ui, "Levels...", "L");

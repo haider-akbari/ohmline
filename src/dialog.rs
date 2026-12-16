@@ -261,34 +261,38 @@ pub(crate) fn tabs(ui: &mut egui::Ui, selected: &mut u8, labels: &[&str]) {
     let accent = vis.selection.stroke.color;
     let txt = vis.text_color();
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
+    // L9: the clicks first, then the drawing, so a click never draws one frame of the new
+    // tab's label in the old tab's place
     let mut x = row.min.x;
-    let mut sel_rect = None;
+    let mut tabs = vec![];
     for (i, label) in labels.iter().enumerate() {
         let w = ui.ctx().fonts_mut(|f| f.layout_no_wrap((*label).to_string(), font.clone(), txt).size().x) + 20.0;
         let r = Rect::from_min_size(pos2(x, row.min.y + 2.0), vec2(w, row.height() - 2.0));
         let resp = ui.interact(r, ui.scope_id().with(("tab", i, *label)), Sense::click());
-        let is_sel = *selected == i as u8;
-        let p = ui.painter();
-        if is_sel {
-            sel_rect = Some(r.expand2(vec2(0.0, 2.0)).translate(vec2(0.0, -1.0)));
-        } else {
-            p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if resp.hovered() { bg_hover } else { bg_idle });
-            p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
-        }
-        p.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), txt);
         if resp.clicked() {
             *selected = i as u8;
         }
+        tabs.push((r, resp.hovered()));
         x += w - 1.0;
+    }
+    let mut sel_rect = None;
+    for (i, (label, (r, hovered))) in labels.iter().zip(tabs).enumerate() {
+        let p = ui.painter();
+        if *selected == i as u8 {
+            sel_rect = Some((r.expand2(vec2(0.0, 2.0)).translate(vec2(0.0, -1.0)), *label));
+            continue;
+        }
+        p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, if hovered { bg_hover } else { bg_idle });
+        p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+        p.text(r.center(), Align2::CENTER_CENTER, *label, font.clone(), txt);
     }
     let p = ui.painter();
     p.line_segment([pos2(row.min.x, row.max.y - 0.5), pos2(row.max.x, row.max.y - 0.5)], Stroke::new(1.0, line));
-    if let Some(r) = sel_rect {
+    if let Some((r, label)) = sel_rect {
         p.rect_filled(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, bg_sel);
         p.rect_stroke(r, CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Stroke::new(1.0, line), egui::StrokeKind::Inside);
         p.line_segment([pos2(r.min.x + 1.0, r.min.y + 1.0), pos2(r.max.x - 1.0, r.min.y + 1.0)], Stroke::new(2.0, accent));
         p.line_segment([pos2(r.min.x + 1.0, row.max.y - 0.5), pos2(r.max.x - 1.0, row.max.y - 0.5)], Stroke::new(1.5, bg_sel));
-        let label = labels[*selected as usize];
         p.text(r.center(), Align2::CENTER_CENTER, label, font, txt);
     }
     ui.add_space(4.0);

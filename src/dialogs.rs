@@ -250,7 +250,7 @@ impl App {
                 match self.project.set_terminal_number(dev_id, &new_no) {
                     Ok(()) => self.log(format!("I - Terminal number changed to {}", new_no.trim())),
                     Err(e) => {
-                        self.undo.pop();
+                        self.cancel_checkpoint();
                         self.log(format!("W - {e}"));
                     }
                 }
@@ -258,7 +258,7 @@ impl App {
             if let Some((dev_id, to_idx)) = term_reorder {
                 self.checkpoint();
                 if !self.project.reorder_terminal_in_strip(dev_id, to_idx) {
-                    self.undo.pop();
+                    self.cancel_checkpoint();
                 } else {
                     self.log("I - Terminal reordered in strip");
                 }

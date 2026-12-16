@@ -38,7 +38,8 @@ extern "C" {
     async fn ohm_pick_frames() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn ohm_write_folder(files: String) -> Result<JsValue, JsValue>;
-    fn ohm_download(name: &str, mime: &str, bytes: &[u8], show: bool);
+    fn ohm_download(name: &str, mime: &str, bytes: &[u8], show: bool) -> bool;
+    fn ohm_fullscreen_toggle() -> bool;
     fn ohm_print_pdf(bytes: &[u8]);
     fn ohm_set_state(title: &str, dirty: bool);
     fn ohm_today_ms() -> f64;
@@ -276,8 +277,15 @@ pub fn write_folder(files: Vec<(String, String)>) {
     });
 }
 
-pub fn download(name: &str, mime: &str, bytes: &[u8], show: bool) {
-    ohm_download(name, mime, bytes, show);
+/// Download the file (and with `show` also open it in a new tab). False when the browser
+/// blocked the new tab (L13); the download itself still happened.
+pub fn download(name: &str, mime: &str, bytes: &[u8], show: bool) -> bool {
+    ohm_download(name, mime, bytes, show)
+}
+
+/// Enter or leave the browser's full screen (L13); whether the page went full screen.
+pub fn toggle_fullscreen() -> bool {
+    ohm_fullscreen_toggle()
 }
 
 pub fn set_state(title: &str, dirty: bool) {
