@@ -1590,7 +1590,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -3571,6 +3571,7 @@ mod tests {
                 hidden: Default::default(),
                 scale: 1.0,
                 variant: false,
+                text_turns: Default::default(),
             },
         );
         let later_gate = project.alloc();
@@ -3589,6 +3590,7 @@ mod tests {
                 hidden: Default::default(),
                 scale: 1.0,
                 variant: false,
+                text_turns: Default::default(),
             },
         );
 

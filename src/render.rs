@@ -2063,7 +2063,11 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
         } else {
             t.align
         };
-        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align, vertical: t.vertical });
+        let (align, vertical) = match g.text_turns.get(&(i as u32)) {
+            Some(&al) => (al, !t.vertical),
+            None => (align, t.vertical),
+        };
+        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align, vertical });
     }
     // U4: ticked attributes, one line each under the designation, on the master symbol (or
     // the first one placed when the device has no master); they move like other texts
@@ -2305,6 +2309,19 @@ pub struct PdfPen {
     pub face: Option<&'static str>,
 }
 
+/// Calibri faces F16..F19 (M24): Carlito, metric-compatible with Calibri and the face the
+/// screen uses for it, embedded in both PDF kinds and only when a text uses it.
+const CALIBRI_FONTS: [(&str, &str, &[u8]); 4] = [
+    ("F16", "Carlito-Regular", include_bytes!("fonts/Carlito-Regular.ttf")),
+    ("F17", "Carlito-Bold", include_bytes!("fonts/Carlito-Bold.ttf")),
+    ("F18", "Carlito-Italic", include_bytes!("fonts/Carlito-Italic.ttf")),
+    ("F19", "Carlito-BoldItalic", include_bytes!("fonts/Carlito-BoldItalic.ttf")),
+];
+
+fn calibri_font(face: &str) -> Option<(&'static str, &'static [u8])> {
+    CALIBRI_FONTS.iter().find(|(f, _, _)| *f == face).map(|(f, _, ttf)| (*f, *ttf))
+}
+
 /// Standard PDF fonts F5..F14 after the base fonts: (resource, BaseFont).
 const PDF_STYLE_FONTS: [(&str, &str); 10] = [
     ("F5", "Helvetica-Bold"),
@@ -2346,8 +2363,8 @@ fn unifont_font() -> &'static [u8] {
     })
 }
 
-/// The PDF font resource of a text face: Arial and Calibri as Helvetica, Times New Roman as
-/// Times, Courier New as Courier.
+/// The PDF font resource of a text face: Arial as Helvetica, Times New Roman as Times,
+/// Courier New as Courier (embedded Ohmline faces in PDF/A), Calibri as embedded Carlito.
 pub fn pdf_face(f: TextFont, bold: bool, italic: bool) -> &'static str {
     let i = match (bold, italic) {
         (false, false) => 0,
@@ -2356,7 +2373,8 @@ pub fn pdf_face(f: TextFont, bold: bool, italic: bool) -> &'static str {
         (true, true) => 3,
     };
     match f {
-        TextFont::Sans | TextFont::Calibri => ["F1", "F5", "F6", "F7"][i],
+        TextFont::Sans => ["F1", "F5", "F6", "F7"][i],
+        TextFont::Calibri => ["F16", "F17", "F18", "F19"][i],
         TextFont::Serif => ["F8", "F9", "F10", "F11"][i],
         TextFont::Mono => ["F2", "F12", "F13", "F14"][i],
     }
@@ -2642,13 +2660,13 @@ impl PdfPen {
 
     /// `Tj` operators for `s`, switching between the selected face and the embedded Unicode fallback.
     fn pdf_show(&mut self, s: &str, font: &str, size: f32) -> String {
-        if self.pdf_a {
-            let face = pdf_a_face(font);
+        let embedded = calibri_font(font).or_else(|| self.pdf_a.then(|| (pdf_a_face(font), pdf_a_font(font))));
+        if let Some((face, ttf)) = embedded {
             let mut active_face = face;
             let mut hex = String::new();
             let mut out = String::new();
             for ch in s.chars() {
-                let target = if ttf_glyph_index(pdf_a_font(face), ch) == 0 { "F15" } else { face };
+                let target = if ttf_glyph_index(ttf, ch) == 0 { "F15" } else { face };
                 if target != active_face {
                     if !hex.is_empty() {
                         out += &format!("<{hex}> Tj ");
@@ -3018,11 +3036,13 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
     // M24: F4 only when one of its letters is drawn with it (the others go to F15)
     let has_unicode = unicode_list.iter().any(|&ch| ttf_glyph_index(include_bytes!("fonts/OhmlineSans-Regular.ttf"), ch) != 0);
     let has_unicode_fallback = font_chars.get("F15").is_some_and(|chars| !chars.is_empty());
-    let base_font_objs = if opts.pdf_a {
-        2 + 6 * PDF_A_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
-    } else {
-        (if has_unicode { 11 } else { 5 }) + PDF_STYLE_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
-    };
+    let calibri_used: Vec<_> = CALIBRI_FONTS.iter().filter(|(f, _, _)| font_chars.get(f).is_some_and(|c| !c.is_empty())).collect();
+    let base_font_objs = 6 * calibri_used.len()
+        + if opts.pdf_a {
+            2 + 6 * PDF_A_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
+        } else {
+            (if has_unicode { 11 } else { 5 }) + PDF_STYLE_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
+        };
     // Base objects are the catalog/pages, PDF/A faces (or F1-F3 plus optional F4 and standard faces),
     // and optional F15 Unicode fallback; then per-page objects, annotations/images, outlines and PDF/A metadata.
     let first_page_obj = base_font_objs + 1;
@@ -3124,6 +3144,13 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         }
         resources
     };
+    let mut font_res = font_res;
+    for (face, name, ttf) in &calibri_used {
+        let first = objs.len() + 1;
+        push_cid_font(&mut objs, first, name, &font_chars[face], ttf, false);
+        font_res += &format!(" /{face} {first} 0 R");
+    }
+    debug_assert_eq!(objs.len(), base_font_objs, "font objects as counted");
     for (i, ops) in pages.iter().enumerate() {
         let (w, h) = (page_sizes[i][0] * K, page_sizes[i][1] * K);
         let annot_ref = if annots[i].is_empty() {
