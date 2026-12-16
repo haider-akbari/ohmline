@@ -101,6 +101,30 @@ Reported by the user on 2026-11-30 as still unlike E³. The installed E³ copy w
 
 Not covered this round: Cut / Paste of sheets or devices in the trees, Tree Control Properties (tree layout, G17), and moving a single symbol of a device between devices.
 
+## Full bug and dead-code audit (C, H, M, L items)
+
+A static audit of `main` at `079740e` (2026-12-15; not kept in the repository) listed 7 critical (C1–C7), 27 high (H1–H27), 25 medium groups (M1–M25), 13 low (L1–L13) items and the compiler's dead-code warnings. All are closed on `main` as of 2026-12-16 (`d1c60e2`). Each fix carries a test named after what it checks, unless the row says otherwise; IDs are in the commit messages.
+
+| IDs | What was wrong (short) | Fixed in | Evidence |
+|---|---|---|---|
+| C1–C7 | Report tab indices out of step (terminal plan / panel wiring / contents), UTF-8 slicing and gate-delete panics in the Component Builder, cable-delete crash, endless DXF arc loops, E³ record overruns, overlay index panic | #41 | Run (tests) + Trace |
+| H1, H8, H10, H11 | Reversed A1 zone rows, wire-marker bowtie, E³ NaN coordinates, pdfpost delimiter slicing | #41 | Run + Trace |
+| H2–H7, H9 | Purge, PDF options, device delete, tolerances, net-loop detection, E³ texts | #42 | Run + Trace |
+| H12–H27 | Dark-theme visibility, buffered fields, Esc/shortcut layering, web shortcuts and library | #42 | Run + Trace; web by wasm check |
+| M1–M7, M9–M23, M25 | Missing checkpoints, selection, dialogs, editors, panels, terminal numbers, web fallback, revisions, signal refs, reports, DXF/E³ edge cases | #42 | Run + Trace |
+| L2–L7, L10–L12 (parts) | Attribute checks, lists, small guards | #43 | Run + Trace |
+| Dead code | Unused functions, fields, branches; 0 warnings in app, tests, examples and wasm | #43 | `cargo build`, `cargo check --target wasm32-unknown-unknown` |
+| L1 | Placing on a wire with a bend point between the pins left a short; a node on two wires split only one | #44 | `placing_on_a_wire_with_a_bend_point_between_the_pins_leaves_no_short`, `a_node_on_two_wires_splits_both` |
+| L8 | A refused edit cleared redo and left an empty undo step | #44 | `a_refused_edit_leaves_undo_and_redo_as_they_were` |
+| L9, L13 | Dialog tabs lagged a frame; web F11 fullscreen, blocked PDF tab and panel CSV export gave no or wrong feedback | #44 | Trace; wasm check (not tried in a browser) |
+| L10, L12 (rest) | Menus showed default shortcuts; pdfpost rewrote non-UTF-8 dicts and dropped a trailing `<`; logo slot line width | #44 | `menus_show_the_users_key_not_the_default`, `a_lone_last_angle_bracket_is_kept_as_it_is` |
+| M2, M9 (rest) | Frame editor cloned the frame every repaint; builder inspector edits took no undo step | #44 | `a_frame_edit_over_many_repaints_is_one_undo_step`, `typing_a_name_in_the_component_inspector_is_one_undo_step` |
+| M8 | Fixed height offsets in the left dock and library list | #44 | Trace (not tried in the app) |
+| M24 | `/F4` embedded unused; vertical free texts lost font/bold/italic/underline; Calibri printed as Helvetica (now embedded Carlito, only when used) | #44, #45 | `a_pdf_whose_only_unicode_letters_need_the_fallback_does_not_embed_f4`, `a_vertical_free_text_keeps_bold_and_its_underline_runs_along_it`, `calibri_texts_are_embedded_as_carlito_in_both_pdf_kinds_and_only_when_used`; PDF (`pdffonts`, `pdftotext`) |
+| M25 (rest) | A shared E³ symbol kept the first placement's text orientation for every placement | #45 | `a_placement_can_turn_a_symbol_text_for_itself`; E³ check unchanged (missing 14, extra 1209) |
+
+None of #42–#45 ran in CI: GitHub Actions did not start the jobs (account billing). The checks above were run locally; the web deployment from `main` waits on CI.
+
 **Verification:** See [closure audit and repeat steps](10_GAP_CLOSURE_AUDIT.md#how-to-repeat-the-checks). For UI-only rows, use the same build, template, module, settings and gesture on both desktops before closing a gap.
 
 [fixture]: ../examples/schematic_audit/closure.rs
