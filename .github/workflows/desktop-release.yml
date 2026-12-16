@@ -1,0 +1,62 @@
+name: Desktop release (Windows)
+
+# Builds ohmline.exe only when asked: Actions > "Desktop release (Windows)" > Run workflow.
+# Publishes it as a GitHub Release tagged with the version (Releases on the repository page).
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 0.2.0 (empty: Cargo.toml version + build number)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: v
+        run: |
+          IN="${{ inputs.version }}"
+          IN="${IN#v}"
+          BASE=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ -z "$IN" ]; then V="$BASE-build.${{ github.run_number }}"; else V="$IN"; fi
+          if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Version '$V' is not like 1.2.3 or 1.2.3-rc.1"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
+            echo "::error::Release v$V exists already; give another version"; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        env:
+          OHMLINE_VERSION: ${{ steps.v.outputs.version }}
+        run: cargo build --release --bins
+      - name: Package
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          mkdir -p out
+          cp target/release/ohmline.exe "out/ohmline-$V-windows-x64.exe"
+          (cd out && sha256sum "ohmline-$V-windows-x64.exe" > "ohmline-$V-windows-x64.exe.sha256")
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          PRE=""
+          case "$V" in *-*) PRE="--prerelease" ;; esac
+          gh release create "v$V" out/* --target "${{ github.sha }}" --title "Ohmline $V (Windows)" $PRE \
+            --notes "Windows desktop build of ${{ github.sha }} from ${{ github.ref_name }}. Download ohmline-$V-windows-x64.exe and run it; the .sha256 file checks the download."
