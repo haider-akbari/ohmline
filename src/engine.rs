@@ -1204,7 +1204,7 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     for g in &new_comp.gates {
         if !have.contains(&g.no) {
             let gid = p_sim.alloc();
-            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false });
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
         }
     }
     if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
@@ -2293,6 +2293,28 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_can_turn_a_symbol_text_for_itself() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let dev = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let gid = p.gates.values().find(|g| g.device == dev).unwrap().id;
+        let tag = |p: &Project| {
+            let d = compute(p);
+            crate::render::gate_texts(p, &d, &p.gates[&gid]).into_iter().find(|t| t.ttype == TextType::DeviceTag).unwrap()
+        };
+        let before = tag(&p);
+        p.gates.get_mut(&gid).unwrap().text_turns.insert(before.slot, Align::Center);
+        let turned = tag(&p);
+        assert_eq!(turned.vertical, !before.vertical);
+        assert_eq!(turned.align, Align::Center);
+        assert_eq!(turned.pos, before.pos);
+        // and it is saved with the project
+        let json = serde_json::to_string(&p.gates[&gid]).unwrap();
+        let back: GateInst = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.text_turns.get(&before.slot), Some(&Align::Center));
+    }
+
+    #[test]
     fn g2_designation_moves_on_its_own_and_follows_the_symbol() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
@@ -3183,6 +3205,29 @@ mod tests {
         p.texts.get_mut(&tid).unwrap().text = "水 ŁЖ".into();
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &compute(&p))).to_string();
         assert!(pdf.contains("/F4 "), "letters OhmlineSans has still use F4");
+    }
+
+    #[test]
+    fn calibri_texts_are_embedded_as_carlito_in_both_pdf_kinds_and_only_when_used() {
+        let mut p = Project::new("Calibri");
+        let s1 = p.add_sheet("1", "Calibri", DocType::Schematic);
+        let tid = p.alloc();
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "Plain".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        let d = compute(&p);
+        let plain = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
+        assert!(!plain.contains("Carlito"), "no Calibri text, no Carlito");
+        p.texts.get_mut(&tid).unwrap().style = TextStyle { font: TextFont::Calibri, bold: true, ..Default::default() };
+        let d = compute(&p);
+        for pdf_a in [false, true] {
+            let opts = crate::render::PdfOptions { pdf_a, compress: false, ..Default::default() };
+            let pdf = String::from_utf8_lossy(&crate::render::export_pdf_sheets_with_options(&p, &d, &[s1], opts)).to_string();
+            assert!(pdf.contains("/BaseFont /Carlito-Bold"), "pdf_a {pdf_a}: bold Calibri embedded as Carlito");
+            assert!(pdf.contains("/F17 "), "pdf_a {pdf_a}: the text uses it");
+            assert!(!pdf.contains("Carlito-Regular"), "pdf_a {pdf_a}: only the face used");
+            if let Ok(dir) = std::env::var("OHM_PDF_DIR") {
+                std::fs::write(format!("{dir}/calibri_{pdf_a}.pdf"), pdf.as_bytes()).ok();
+            }
+        }
     }
 
     #[test]

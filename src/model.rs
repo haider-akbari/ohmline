@@ -2635,6 +2635,11 @@ pub struct GateInst {
     /// symbol turned a quarter further than `rot`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub variant: bool,
+    /// Texts of this placement turned a quarter from the symbol's (vertical ⇄ horizontal),
+    /// as E³ shows them on a placement of a shared symbol turned differently (M25): text slot
+    /// index → the alignment the turned text is anchored with.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_turns: BTreeMap<u32, Align>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3930,7 +3935,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() },
             );
         }
         self.touch();
