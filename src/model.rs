@@ -3740,6 +3740,20 @@ impl Project {
         out
     }
 
+    /// Write the number `no` on every pin of a terminal (also those still showing the
+    /// component's own pin names), without the clash check of `set_terminal_number`.
+    pub fn write_terminal_number(&mut self, dev: Id, no: &str) {
+        let pins: Vec<u32> = self.devices.get(&dev).and_then(|d| self.device_comp(d)).map(|c| c.pins.iter().map(|p| p.no).collect()).unwrap_or_default();
+        if let Some(d) = self.devices.get_mut(&dev) {
+            for p in pins {
+                d.pin_names.insert(p, no.to_string());
+            }
+            for v in d.pin_names.values_mut() {
+                *v = no.to_string();
+            }
+        }
+    }
+
     pub fn pin_name(&self, dev: &Device, pin_no: u32) -> String {
         if let Some(n) = dev.pin_names.get(&pin_no) {
             return n.clone();
@@ -5173,19 +5187,7 @@ impl Project {
                 }
             }
         }
-        if let Some(t) = self.devices.get_mut(&dev_id) {
-            if t.pin_names.is_empty() {
-                if let Some(c) = self.library.component(&t.component, t.comp_version) {
-                    for p in &c.pins {
-                        t.pin_names.insert(p.no, new_no.to_string());
-                    }
-                }
-            } else {
-                for v in t.pin_names.values_mut() {
-                    *v = new_no.to_string();
-                }
-            }
-        }
+        self.write_terminal_number(dev_id, new_no);
         self.touch();
         Ok(())
     }

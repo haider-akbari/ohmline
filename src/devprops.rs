@@ -130,8 +130,13 @@ impl App {
                     ui.end_row();
                     if comp.kind == CompKind::Terminal {
                         ui.label("Terminal number:");
-                        let mut t = d.pin_names.values().next().cloned().unwrap_or_default();
+                        let mut t = d.pin_names.values().next().cloned().unwrap_or_else(|| comp.pins.first().map(|p| p.name.clone()).unwrap_or_default());
                         if ui.add(egui::TextEdit::singleline(&mut t).desired_width(260.0)).changed() {
+                            // every pin of the terminal carries the number, also when none was
+                            // set on the device yet (the component's own names were shown)
+                            for p in &comp.pins {
+                                d.pin_names.insert(p.no, t.clone());
+                            }
                             for v in d.pin_names.values_mut() {
                                 *v = t.clone();
                             }

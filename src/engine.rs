@@ -2522,6 +2522,29 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_terminal_numbers_every_pin_even_those_without_a_name_yet() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let t = p.strip_terminals_by_designation("-X1")[0];
+        // a two-pin terminal (e.g. a double-level one)
+        let (cn, cv) = (p.devices[&t].component.clone(), p.devices[&t].comp_version);
+        let c = p.library.components.iter_mut().find(|c| c.name == cn && c.version == cv).unwrap();
+        let mut second = c.pins[0].clone();
+        second.no = c.pins.iter().map(|q| q.no).max().unwrap() + 1;
+        c.pins.push(second);
+        let pins: Vec<u32> = p.device_comp(&p.devices[&t]).unwrap().pins.iter().map(|q| q.no).collect();
+        assert!(pins.len() >= 2);
+        let d = p.devices.get_mut(&t).unwrap();
+        d.pin_names.clear();
+        d.pin_names.insert(pins[0], "1".into());
+        assert!(p.set_terminal_number(t, "7").is_ok());
+        let d = &p.devices[&t];
+        for n in &pins {
+            assert_eq!(p.pin_name(d, *n), "7");
+        }
+    }
+
+    #[test]
     fn g33_g43_terminal_strip_reorder_rename_renumber_and_plan_config() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);

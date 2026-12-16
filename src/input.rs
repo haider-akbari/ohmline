@@ -223,14 +223,14 @@ impl App {
     pub(crate) fn abort(&mut self) {
         self.place_queue.clear();
         self.status_note = None;
+        // the snapshots keep their own revision: a project that was saved stays saved, and the
+        // derived data (made for a later revision) is rebuilt
         if let Some(wd) = self.wdrag.take() {
             self.project = wd.before;
-            self.project.touch();
         }
         if let Some(d) = self.drag.take() {
             if d.follow {
                 self.project = d.before;
-                self.project.touch();
             }
         }
         if let Tool::Wire(pts) = &self.tool {
@@ -880,7 +880,6 @@ impl App {
                 }
             } else if !commit {
                 self.project = d.before;
-                self.project.touch();
             }
         }
     }
@@ -1157,6 +1156,19 @@ impl App {
                                     }
                                 }
                                 _ => {}
+                            }
+                            // the primary object left the selection: one of the others of any
+                            // kind takes its place, so the rest stays selected
+                            if self.sel.is_none() {
+                                self.sel = self
+                                    .extra_sel
+                                    .pop()
+                                    .map(Sel::Gate)
+                                    .or_else(|| self.extra_wires.pop().map(Sel::Wire))
+                                    .or_else(|| self.extra_texts.pop().map(Sel::Text))
+                                    .or_else(|| self.extra_fields.pop().map(Sel::Field))
+                                    .or_else(|| self.extra_shapes.pop().map(Sel::Shape))
+                                    .or_else(|| self.extra_images.pop().map(Sel::Image));
                             }
                         } else {
                             self.clear_selection();

@@ -80,7 +80,8 @@ impl App {
                 if item(ui, "Open...", &crate::keymap::label(crate::keymap::Cmd::Open), true) {
                     self.file_cmd(crate::app::FileAct::Open, &ui.ctx().clone());
                 }
-                if item(ui, "Close", &crate::keymap::label(crate::keymap::Cmd::CloseSheet), true) {
+                // closes the project; Ctrl+F4 (Close Sheet) is a different command
+                if item(ui, "Close", "", true) {
                     self.file_cmd(crate::app::FileAct::Close, &ui.ctx().clone());
                 }
                 if item(ui, "Save", &crate::keymap::label(crate::keymap::Cmd::Save), true) {
@@ -180,9 +181,8 @@ impl App {
                 if item(ui, "Unconnect Keep Signals", "", gate) {
                     self.unconnect_selected();
                 }
-                if item(ui, "Unconnect Delete Signals", "", gate) {
-                    self.unconnect_selected();
-                }
+                // not built yet: it did the same as "Keep Signals"
+                planned(ui, "Unconnect Delete Signals", "");
                 planned(ui, "Unconnect Conductors/Hoses/Tubes", "");
                 ui.add_enabled_ui(false, |ui| {
                     ui.menu_button("Node", |_ui| {});
