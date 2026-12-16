@@ -8,7 +8,8 @@
 pub fn compress_streams(objs: &mut [Vec<u8>]) {
     for o in objs.iter_mut() {
         let Some((dict, data)) = split_stream(o) else { continue };
-        let d = String::from_utf8_lossy(dict).to_string();
+        // L12: a dictionary that is no text is left alone (a lossy copy would change it)
+        let Ok(d) = std::str::from_utf8(dict).map(|d| d.to_string()) else { continue };
         if d.contains("/Filter") || d.contains("/Type /Metadata") || data.len() < 64 {
             continue;
         }
@@ -227,7 +228,7 @@ fn encrypt_strings(d: &[u8], key: &[u8]) -> Vec<u8> {
                 out.push(b'>');
                 i = end + 1;
             }
-            b'<' => {
+            b'<' if i + 1 < d.len() => {
                 out.extend_from_slice(b"<<");
                 i += 2;
             }
@@ -310,6 +311,12 @@ pub fn md5(input: &[u8]) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lone_last_angle_bracket_is_kept_as_it_is() {
+        let out = super::encrypt_strings(b"<< /A 1 >> <", &[1, 2, 3, 4, 5]);
+        assert_eq!(out, b"<< /A 1 >> <".to_vec());
+    }
     #[test]
     fn md5_and_rc4_known_vectors() {
         assert_eq!(hex(&md5(b"")), "D41D8CD98F00B204E9800998ECF8427E");

@@ -11,6 +11,7 @@ use eframe::egui;
 /// One menu entry; returns true when clicked (and closes the menu).
 pub(crate) fn item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
     let mut b = egui::Button::new(label);
+    let shortcut = if shortcut.is_empty() { String::new() } else { crate::keymap::menu_label(shortcut) };
     if !shortcut.is_empty() {
         b = b.shortcut_text(shortcut);
     }

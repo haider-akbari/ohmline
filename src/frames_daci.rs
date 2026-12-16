@@ -123,7 +123,8 @@ fn cover(b: &mut B, art: &EmbeddedImage) {
     panel(b, 326.0, 402.0, 352.9, "SITE & NETWORK", &[("SITE NAME", "{attr:Site name}"), ("SITE ADDRESS", "{attr:Site address}"), ("GRID REF.", "{attr:Grid ref.}"), ("DNO", "{attr:DNO}"), ("IDNO", "{attr:IDNO}"), ("DNO / IDNO REF.", "{attr:DNO / IDNO ref.}")]);
     // client logo box (dashed in the suite)
     let (a, c) = (b.p(248.0, 202.0), b.p(318.0, 182.0));
-    b.g.push(FrameGraphic::Rect { a, b: c, width: 0.25, style: LineStyle::Dashed, color: Some(LINE), fill: None, scope: b.scope });
+    // L12: its line scales with the frame like every other line (`B::rect`)
+    b.g.push(FrameGraphic::Rect { a, b: c, width: 0.25 * b.k.sqrt(), style: LineStyle::Dashed, color: Some(LINE), fill: None, scope: b.scope });
     b.te(272.9, 190.4, 2.68, "CLIENT LOGO", Left, GREY);
     // revision history
     b.teb(163.9, 165.9, 3.35, "REVISION HISTORY", Left, DARK);
