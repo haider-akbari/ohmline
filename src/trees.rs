@@ -18,7 +18,6 @@ const YELLOW: Color32 = Color32::from_rgb(230, 190, 30);
 enum Icon {
     Project,
     Folder,
-    Sheet,
     Device,
     Strip,
     SymPlaced,
@@ -177,13 +176,6 @@ fn row(ui: &mut egui::Ui, indent: f32, expander: Option<bool>, icon: Icon, text:
             p.rect_filled(f, 1.5, Color32::from_rgba_unmultiplied(235, 179, 67, 56));
             p.rect_stroke(f, 1.5, st(Color32::from_rgb(196, 142, 24)), StrokeKind::Inside);
             p.line_segment([pos2(ix + 1.0, cy - 5.5), pos2(ix + 6.0, cy - 5.5)], Stroke::new(1.4, Color32::from_rgb(196, 142, 24)));
-        }
-        Icon::Sheet => {
-            let pg = Rect::from_min_size(pos2(ix, cy - 6.0), vec2(10.0, 12.0));
-            p.rect_filled(pg, 1.0, vis.extreme_bg_color);
-            p.rect_stroke(pg, 1.0, st(muted_col), StrokeKind::Inside);
-            p.line_segment([pos2(pg.min.x + 2.0, cy - 2.0), pos2(pg.max.x - 2.0, cy - 2.0)], Stroke::new(1.2, accent));
-            p.line_segment([pos2(pg.min.x + 2.0, cy + 1.5), pos2(pg.max.x - 3.0, cy + 1.5)], Stroke::new(1.0, muted_col));
         }
         Icon::Device => {
             let b = Rect::from_min_size(pos2(ix, cy - 5.0), vec2(11.0, 10.0));

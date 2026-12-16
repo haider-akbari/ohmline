@@ -11,10 +11,6 @@ use eframe::egui::{self, pos2, vec2, Color32, FontFamily, FontId, Pos2, Rect, Se
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-pub(crate) const CANVAS_BG: Color32 = Color32::from_rgb(230, 230, 230);
-pub(crate) const PANEL_BG: Color32 = Color32::from_rgb(240, 240, 240);
-pub(crate) const TITLE_GREY: Color32 = Color32::from_rgb(80, 80, 80);
-pub(crate) const TITLE_ACTIVE: Color32 = Color32::from_rgb(196, 64, 52);
 const SEL: Rgb = [230, 110, 0];
 const NET_HI: Rgb = [0, 150, 60];
 
@@ -2168,14 +2164,6 @@ impl App {
         }
     }
 
-    pub(crate) fn add_sheet(&mut self) {
-        self.checkpoint();
-        let n = self.project.sheets.iter().filter_map(|s| s.name.parse::<u32>().ok()).max().map(|m| m + 1).unwrap_or(1);
-        let id = self.project.add_sheet(&n.to_string(), "Circuit diagram", DocType::Schematic);
-        self.goto_sheet(id);
-        self.log(format!("I - Sheet {n} inserted"));
-    }
-
     pub(crate) fn delete_sheet(&mut self) {
         if self.project.sheets.len() <= 1 || self.project.sheet(self.cur_sheet).is_none() {
             return;
@@ -2932,63 +2920,6 @@ pub(crate) fn natural(s: &str) -> (String, u64, String) {
     let (pre, rest) = s.split_at(digits_at);
     let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
     (pre.to_string(), rest[..end].parse().unwrap_or(0), rest[end..].to_string())
-}
-
-fn setup_style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::light());
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = vec2(6.0, 3.0);
-        s.spacing.button_padding = vec2(6.0, 1.0);
-        s.spacing.interact_size.y = 18.0;
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(12.5));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(12.5));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(10.5));
-        s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
-        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(15.0));
-        s.visuals.panel_fill = PANEL_BG;
-        s.visuals.window_fill = crate::dialog::DLG_BG;
-        // controls finished like the reference's Windows 11 common controls: white fields and
-        // buttons with a thin grey border and small rounding, light-blue hover, blue focus,
-        // no "growing" on hover, flat menus and popups with a soft shadow
-        let w = &mut s.visuals.widgets;
-        let r = egui::CornerRadius::same(3);
-        w.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(214, 214, 214));
-        w.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(20, 20, 20));
-        w.noninteractive.corner_radius = r;
-        w.inactive.weak_bg_fill = Color32::from_rgb(253, 253, 253);
-        w.inactive.bg_fill = Color32::WHITE;
-        w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(196, 196, 196));
-        w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(20, 20, 20));
-        w.inactive.corner_radius = r;
-        w.inactive.expansion = 0.0;
-        w.hovered.weak_bg_fill = Color32::from_rgb(229, 241, 251);
-        w.hovered.bg_fill = Color32::from_rgb(229, 241, 251);
-        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0, 120, 215));
-        w.hovered.fg_stroke = Stroke::new(1.0, Color32::BLACK);
-        w.hovered.corner_radius = r;
-        w.hovered.expansion = 0.0;
-        w.active.weak_bg_fill = Color32::from_rgb(204, 228, 247);
-        w.active.bg_fill = Color32::from_rgb(204, 228, 247);
-        w.active.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0, 84, 153));
-        w.active.fg_stroke = Stroke::new(1.0, Color32::BLACK);
-        w.active.corner_radius = r;
-        w.active.expansion = 0.0;
-        w.open.weak_bg_fill = Color32::from_rgb(229, 241, 251);
-        w.open.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0, 120, 215));
-        w.open.corner_radius = r;
-        w.open.expansion = 0.0;
-        s.visuals.extreme_bg_color = Color32::WHITE;
-        s.visuals.text_edit_bg_color = Some(Color32::WHITE);
-        s.visuals.selection.bg_fill = Color32::from_rgb(204, 228, 247);
-        s.visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(0, 95, 184));
-        s.visuals.window_corner_radius = egui::CornerRadius::same(8);
-        s.visuals.window_stroke = Stroke::new(1.0, crate::dialog::DLG_BORDER);
-        s.visuals.menu_corner_radius = egui::CornerRadius::same(4);
-        s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(45) };
-        s.visuals.window_shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(60) };
-        s.visuals.striped = true;
-        s.visuals.faint_bg_color = Color32::from_rgb(246, 246, 246);
-    });
 }
 
 /// Reports regenerated on demand.
@@ -4559,7 +4490,7 @@ mod tests {
         for w in &ids {
             let d = engine::compute(&app.project);
             for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {
-                engine::set_conductor_number(&mut app.project, &d, k, "W7");
+                engine::set_conductor_number(&mut app.project, &d, k, "W7").unwrap();
             }
         }
         app.project.touch();
@@ -4585,7 +4516,7 @@ mod tests {
         for w in &ids {
             let d = engine::compute(&app.project);
             for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {
-                engine::set_conductor_number(&mut app.project, &d, k, "W12");
+                engine::set_conductor_number(&mut app.project, &d, k, "W12").unwrap();
             }
         }
         app.project.touch();

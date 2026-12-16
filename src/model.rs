@@ -2937,10 +2937,6 @@ impl Project {
         }
     }
 
-    /// The attribute definition of a name: the project's own, else the built-in one.
-    pub fn attr_def(&self, name: &str) -> Option<AttrDef> {
-        self.attr_defs.iter().find(|d| d.name == name).cloned().or_else(|| builtin_attr_defs().into_iter().find(|d| d.name == name))
-    }
     /// All definitions that apply (the project's replace built-ins of the same name).
     pub fn all_attr_defs(&self) -> Vec<AttrDef> {
         let mut v = self.attr_defs.clone();
