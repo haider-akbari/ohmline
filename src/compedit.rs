@@ -189,6 +189,18 @@ impl CompBuilderState {
         self.redo_stack.clear();
     }
 
+    /// After undo / redo: half-done link, bind offer, pin rename and drag refer to a state
+    /// that is gone; the selected gate must still exist.
+    pub fn forget_transient(&mut self, comp: &ComponentDef) {
+        self.link_arm = LinkArm::None;
+        self.auto_bind_offer = None;
+        self.inline_pin = None;
+        self.gate_drag = None;
+        if self.sel_gate.map(|g| comp.gate(g).is_none()).unwrap_or(false) {
+            self.sel_gate = comp.gates.first().map(|g| g.no);
+        }
+    }
+
     pub fn undo(&mut self, comp: &mut ComponentDef) -> bool {
         if let Some(prev) = self.undo_stack.pop() {
             self.redo_stack.push(comp.clone());
@@ -944,6 +956,7 @@ impl crate::editor::CompEditor {
         let mut act_save_only = false;
         let mut act_save_update = false;
 
+        let mut back_saved: Option<(String, u32)> = None;
         ui.horizontal_wrapped(|ui| {
             let cur_label = self.draft.as_ref().map(|d| format!("{} (v{})", d.name, d.version)).unwrap_or_else(|| "Select component…".into());
             egui::ComboBox::from_id_salt("cb_pick_comp").width(210.0).selected_text(cur_label).show_ui(ui, |ui| {
@@ -1003,7 +1016,7 @@ impl crate::editor::CompEditor {
             if let Some(back_gate) = self.builder.return_to_comp {
                 if self.builder.mode == BuilderMode::SymbolEditor {
                     if ui.button("← Back to Component").on_hover_text("Apply symbol edits in memory and return to the Component Builder canvas").clicked() {
-                        self.apply_sym_draft_to_lib(lib);
+                        back_saved = self.apply_sym_draft_to_lib(lib);
                         self.builder.mode = if self.draft.as_ref().map(|d| d.is_master(back_gate)).unwrap_or(false) {
                             BuilderMode::LinkMaster
                         } else {
@@ -1070,6 +1083,12 @@ impl crate::editor::CompEditor {
                 action = act;
             }
         }
+        // the symbol edits taken back to the component are in the library: store it
+        if let Some((n, v)) = back_saved {
+            if action_is_none(&action) {
+                action = EditorAction::Saved(n, v);
+            }
+        }
 
         // Branch cleanly into Symbol Editor mode (preserving back-to-component & stamping!)
         if self.builder.mode == BuilderMode::SymbolEditor {
@@ -1118,11 +1137,15 @@ impl crate::editor::CompEditor {
             if ui.add_enabled(!self.builder.undo_stack.is_empty(), egui::Button::new("Undo")).clicked() {
                 if self.builder.undo(&mut d) {
                     self.builder.status = "Undid component change".into();
+                    self.builder.forget_transient(&d);
+                    self.class_text = d.class_path.join(" / ");
                 }
             }
             if ui.add_enabled(!self.builder.redo_stack.is_empty(), egui::Button::new("Redo")).clicked() {
                 if self.builder.redo(&mut d) {
                     self.builder.status = "Redid component change".into();
+                    self.builder.forget_transient(&d);
+                    self.class_text = d.class_path.join(" / ");
                 }
             }
             ui.separator();
@@ -1206,6 +1229,8 @@ impl crate::editor::CompEditor {
             self.tab = 1;
             if stamp_tab {
                 self.builder.stamp_slave_gate = d.gates.iter().find(|g| !d.is_master(g.no) && !g.map.is_empty()).map(|g| g.no);
+                // open on the Stamp Slaves tab, not on the tab used last
+                self.sym_right_tab = 0;
             }
         }
 
@@ -2478,6 +2503,10 @@ impl crate::editor::CompEditor {
                     ctx_gate = Some(gb.gate_no);
                     self.builder.sel_gate = Some(gb.gate_no);
                 }
+                if ctx_gate.is_none() {
+                    // a hotspot or the empty canvas: no menu for the gate clicked before
+                    ui.data_mut(|m| m.remove::<u32>(egui::Id::unique("cb_ctx_gate")));
+                }
             }
         }
 
@@ -2609,7 +2638,7 @@ impl crate::editor::CompEditor {
         }
 
         // Delete key removes selected gate when no text input owns keyboard focus
-        if ui.ctx().input(|i| i.key_pressed(Key::Delete)) && !ui.ctx().egui_wants_keyboard_input() {
+        if ui.ctx().input(|i| i.key_pressed(Key::Delete)) && !ui.ctx().egui_wants_keyboard_input() && ui.ctx().top_layer_id().map(|l| l == ui.layer_id()).unwrap_or(true) {
             if let Some(gno) = self.builder.sel_gate {
                 self.builder.push_undo(comp);
                 remove_gate(comp, gno);
@@ -2632,8 +2661,10 @@ impl crate::editor::CompEditor {
             return None;
         }
         // Save active sym_draft if it belongs to this component, and copy any project-local symbols into lib
-        self.apply_sym_draft_to_lib(lib);
         let needed_syms: Vec<String> = c.gates.iter().map(|g| g.symbol.clone()).collect();
+        if self.sym_draft.as_ref().map(|s| needed_syms.contains(&s.name)).unwrap_or(false) {
+            self.apply_sym_draft_to_lib(lib);
+        }
         for sn in needed_syms {
             if lib.symbol(&sn).is_none() {
                 if let Some(ps) = proj_lib.symbol(&sn) {
@@ -2641,7 +2672,16 @@ impl crate::editor::CompEditor {
                 }
             }
         }
-        let v = lib.save_component_version(c.clone());
+        // a component known only to the project (imported, version 3) is saved above the
+        // project's version, so Update from Library takes it into the placed devices
+        let floor = proj_lib.components.iter().filter(|x| x.name == c.name).map(|x| x.version).max().unwrap_or(0);
+        let mut v = lib.save_component_version(c.clone());
+        if v <= floor {
+            v = floor + 1;
+            if let Some(last) = lib.components.iter_mut().rev().find(|x| x.name == c.name) {
+                last.version = v;
+            }
+        }
         c.version = v;
         self.selected = Some(c.name.clone());
         self.builder.status = format!("Saved {} as version {v}", c.name);
@@ -2655,17 +2695,54 @@ impl crate::editor::CompEditor {
         })
     }
 
-    pub(crate) fn apply_sym_draft_to_lib(&mut self, lib: &mut Library) {
-        if let Some(s) = self.sym_draft.as_mut() {
-            if !s.name.trim().is_empty() && lib.symbol(&s.name) != Some(&*s) {
-                let v = lib.save_symbol(s.clone());
-                s.version = v;
-                self.sym_selected = Some(s.name.clone());
-            }
+    /// Store the symbol being edited in the library when it differs; returns its name and
+    /// new version when it was stored.
+    pub(crate) fn apply_sym_draft_to_lib(&mut self, lib: &mut Library) -> Option<(String, u32)> {
+        let s = self.sym_draft.as_mut()?;
+        if !s.name.trim().is_empty() && lib.symbol(&s.name) != Some(&*s) {
+            let v = lib.save_symbol(s.clone());
+            s.version = v;
+            self.sym_selected = Some(s.name.clone());
+            return Some((s.name.clone(), v));
         }
+        None
     }
 }
 
 fn action_is_none(a: &EditorAction) -> bool {
     matches!(a, EditorAction::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_component_known_only_to_the_project_is_saved_above_its_project_version() {
+        let lib0 = crate::seed::library();
+        let mut proj_lib = Library::default();
+        let mut c = lib0.components.iter().find(|c| !c.gates.is_empty()).unwrap().clone();
+        c.name = "PROJECT_ONLY".into();
+        c.version = 3;
+        proj_lib.components.push(c.clone());
+        let mut lib = Library::default();
+        let mut ed = crate::editor::CompEditor::default();
+        ed.draft = Some(c);
+        let Some(EditorAction::SavedAndUpdate(n, v)) = ed.save_builder_component(&mut lib, &proj_lib, true) else { panic!("not saved") };
+        assert_eq!((n.as_str(), v), ("PROJECT_ONLY", 4));
+        assert_eq!(lib.components.iter().find(|x| x.name == "PROJECT_ONLY").map(|x| x.version), Some(4));
+    }
+
+    #[test]
+    fn saving_a_component_leaves_an_unrelated_symbol_draft_alone() {
+        let lib0 = crate::seed::library();
+        let c = lib0.components.iter().find(|c| !c.gates.is_empty()).unwrap().clone();
+        let mut lib = lib0.clone();
+        let mut ed = crate::editor::CompEditor::default();
+        ed.draft = Some(c);
+        ed.new_empty_symbol();
+        let syms = lib.symbols.len();
+        ed.save_builder_component(&mut lib, &Library::default(), false).unwrap();
+        assert_eq!(lib.symbols.len(), syms, "the unrelated NEW_SYM draft is not stored");
+    }
 }

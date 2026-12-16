@@ -141,7 +141,7 @@ pub fn start(ctx: &egui::Context) {
     run("Reading the recovery copy", ohm_autosave_get(), |v| push(Incoming::Autosave(v.and_then(|v| v.as_string()))));
     if !ohm_supported() {
         push(Incoming::Error(
-            "This browser has no File System Access API: use Chrome or Edge to link the local component database".into(),
+            "This browser has no File System Access API: files are opened by upload and saved as downloads; use Chrome or Edge to save in place and keep the component database linked".into(),
         ));
         return;
     }

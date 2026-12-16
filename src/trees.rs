@@ -36,6 +36,7 @@ enum SheetCmd {
     Close(Id),
     CloseOthers(Id),
     Pdf,
+    Print,
     Delete,
     Props(Id),
     MultiProps,
@@ -619,7 +620,7 @@ impl App {
                         }
                         crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Pdf);
+                            cmd = Some(SheetCmd::Print);
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Lock Structure", "");
@@ -709,7 +710,7 @@ impl App {
                         }
                         crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Pdf);
+                            cmd = Some(SheetCmd::Print);
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Cut", "Shift+Delete");
@@ -809,7 +810,7 @@ impl App {
                         }
                         crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Pdf);
+                            cmd = Some(SheetCmd::Print);
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Cut", "Shift+Delete");
@@ -944,6 +945,7 @@ impl App {
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
             Some(SheetCmd::Pdf) => self.export_pdf(),
+            Some(SheetCmd::Print) => self.print_dialog(),
             Some(SheetCmd::Delete) => {
                 let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
                     self.sheet_sel.iter().copied().collect()
@@ -1039,7 +1041,10 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         if let Some(d) = self.reveal_dev.and_then(|id| self.project.devices.get(&id)) {
             let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
-            for k in [format!("h{hkey}"), format!("h{hkey}l{}", d.loc), format!("dev{}", d.id)] {
+            // the flat layout's letter-code folder (-K, -X …) as well
+            let l: String = d.name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            let flat = if l.is_empty() { "?".to_string() } else { l.to_uppercase() };
+            for k in [format!("h{hkey}"), format!("h{hkey}l{}", d.loc), format!("dev{}", d.id), format!("flat{flat}")] {
                 let id = ui.make_persistent_id(("ptree", k.as_str()));
                 ui.data_mut(|m| m.insert_temp(id, true));
             }
@@ -1995,10 +2000,8 @@ impl App {
                 for (i, (_, _, _, d)) in ids.iter().enumerate() {
                     if let Some(dev) = self.project.devices.get_mut(d) {
                         dev.strip_order = Some(i as u32);
-                        for v in dev.pin_names.values_mut() {
-                            *v = (i + 1).to_string();
-                        }
                     }
+                    self.project.write_terminal_number(*d, &(i + 1).to_string());
                 }
                 self.project.touch();
                 self.log(format!("I - Terminals of -{s} renumbered 1..{} in drawing order", ids.len()));

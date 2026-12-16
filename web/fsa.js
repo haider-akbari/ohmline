@@ -1,4 +1,5 @@
-// Ohmline web build: local file access through the File System Access API (Chrome / Edge).
+// Ohmline web build: local file access through the File System Access API (Chrome / Edge),
+// with upload / download in other browsers.
 //
 // The component database (library.ohmlib) stays on the user's PC. The file handle the user
 // picks once is remembered in IndexedDB, so the next visit re-links the same file on load
@@ -19,6 +20,8 @@ let libHandle = null;
 let projHandle = null;
 // W1: a picked file becomes the save target only after Ohmline has read it successfully
 let pendingLib = null;
+// the pending library is the remembered one (restored or reconnected): rejecting it unlinks it
+let pendingLibStored = false;
 let pendingProj = null;
 let dirty = false;
 
@@ -29,13 +32,26 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
+// One connection for the whole visit (autosave writes every 30 s): opened on first use,
+// opened again only if the browser closed it.
+let dbPromise = null;
+
 function idb() {
-  return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
+  if (!dbPromise) {
+    dbPromise = new Promise((res, rej) => {
+      const r = indexedDB.open(DB, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+      r.onsuccess = () => {
+        const db = r.result;
+        db.onclose = () => { dbPromise = null; };
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        res(db);
+      };
+      r.onerror = () => { dbPromise = null; rej(r.error); };
+      r.onblocked = () => { dbPromise = null; rej(new Error("The browser storage is in use by another tab")); };
+    });
+  }
+  return dbPromise;
 }
 
 async function idbDo(mode, fn) {
@@ -45,6 +61,8 @@ async function idbDo(mode, fn) {
     const req = fn(tx.objectStore(STORE));
     tx.oncomplete = () => res(req ? req.result : undefined);
     tx.onerror = () => rej(tx.error);
+    // a full storage quota aborts the transaction without an error event on it
+    tx.onabort = () => rej(tx.error || new Error("The browser storage refused the write"));
   });
 }
 
@@ -80,6 +98,43 @@ async function writeText(h, data) {
   await w.close();
 }
 
+// M16: browsers without the File System Access API (Firefox, Safari) open files through an
+// <input type=file> and save them as downloads; nothing is linked or saved in place there.
+const HAS_FSA = typeof window.showOpenFilePicker === "function";
+
+function inputPick(types) {
+  return new Promise((res, rej) => {
+    const i = document.createElement("input");
+    i.type = "file";
+    i.accept = types.flatMap((t) => Object.values(t.accept).flat()).join(",");
+    i.style.display = "none";
+    document.body.appendChild(i);
+    const abort = () => rej(new DOMException("The user cancelled", "AbortError"));
+    i.addEventListener("change", () => {
+      const f = i.files && i.files[0];
+      i.remove();
+      f ? res(f) : abort();
+    });
+    i.addEventListener("cancel", () => {
+      i.remove();
+      abort();
+    });
+    i.click();
+  });
+}
+
+/// {h: handle or null, f: File}
+async function pickFile(id, types) {
+  if (!HAS_FSA) return { h: null, f: await inputPick(types) };
+  const [h] = await window.showOpenFilePicker({ id, types });
+  return { h, f: await h.getFile() };
+}
+
+function downloadText(name, text) {
+  ohm_download(name, "application/json", new TextEncoder().encode(text), false);
+  return name;
+}
+
 export function ohm_supported() {
   return typeof window.showOpenFilePicker === "function";
 }
@@ -88,16 +143,29 @@ export function ohm_supported() {
 
 /// On load: {state: "none"} | {state: "prompt", name} | {state: "ok", name, text}
 export async function ohm_lib_restore() {
+  let h = null;
   try {
-    libHandle = (await idbGet(LIB_KEY)) || null;
+    h = (await idbGet(LIB_KEY)) || null;
   } catch (_) {
+    h = null;
+  }
+  if (!h) return { state: "none" };
+  // it becomes the linked library once Ohmline has read it (ohm_lib_accept)
+  libHandle = h;
+  try {
+    if (await ensurePermission(h, false)) {
+      const text = await (await h.getFile()).text();
+      pendingLib = h;
+      pendingLibStored = true;
+      return { state: "ok", name: h.name, text };
+    }
+  } catch (e) {
+    // the file was deleted or moved since the last visit: forget it and ask for another
     libHandle = null;
+    try { await idbDel(LIB_KEY); } catch (_) {}
+    return { state: "none" };
   }
-  if (!libHandle) return { state: "none" };
-  if (await ensurePermission(libHandle, false)) {
-    return { state: "ok", name: libHandle.name, text: await (await libHandle.getFile()).text() };
-  }
-  return { state: "prompt", name: libHandle.name };
+  return { state: "prompt", name: h.name };
 }
 
 /// Re-allow access to the remembered library (needs a click). {name, text} or null.
@@ -105,24 +173,41 @@ export async function ohm_lib_reconnect() {
   return guard(async () => {
     if (!libHandle) throw new Error("No library file is linked");
     if (!(await ensurePermission(libHandle, true))) return null;
-    return { name: libHandle.name, text: await (await libHandle.getFile()).text() };
+    let text;
+    try {
+      text = await (await libHandle.getFile()).text();
+    } catch (e) {
+      if (e && e.name === "NotFoundError") {
+        libHandle = null;
+        await idbDel(LIB_KEY);
+        throw new Error("The linked library file no longer exists; pick or create another one");
+      }
+      throw e;
+    }
+    pendingLib = libHandle;
+    pendingLibStored = true;
+    return { name: libHandle.name, text };
   });
 }
 
 /// Pick a library file on the PC and remember it. {name, text} or null.
 export async function ohm_lib_pick() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "ohmlib", types: OHMLIB });
-    await ensurePermission(h, true);
-    const text = await (await h.getFile()).text();
+    const { h, f } = await pickFile("ohmlib", OHMLIB);
+    if (h && !(await ensurePermission(h, true))) {
+      throw new Error("Write access to " + h.name + " was not allowed: the library could not be saved there");
+    }
+    const text = await f.text();
     pendingLib = h;
-    return { name: h.name, text };
+    pendingLibStored = false;
+    return { name: f.name, text };
   });
 }
 
 /// Write the library to the linked file; with none linked (or `asNew`) ask where. Name or null.
 export async function ohm_lib_save(text, asNew) {
   return guard(async () => {
+    if (!HAS_FSA) return downloadText("library.ohmlib", text);
     let h = asNew ? null : libHandle;
     if (!h) {
       h = await window.showSaveFilePicker({ id: "ohmlib", suggestedName: "library.ohmlib", types: OHMLIB });
@@ -139,10 +224,17 @@ export async function ohm_lib_save(text, asNew) {
 /// W1: the library picked last was read (`ok`) or rejected. Only an accepted one is linked.
 export async function ohm_lib_accept(ok) {
   const h = pendingLib;
+  const stored = pendingLibStored;
   pendingLib = null;
+  pendingLibStored = false;
   if (ok && h) {
     libHandle = h;
     await idbPut(LIB_KEY, h);
+  } else if (!ok && h && stored) {
+    // the remembered library is no Ohmline library (any more): unlink it, so the next visit
+    // asks for a library instead of reading the broken file again
+    if (libHandle === h) libHandle = null;
+    await idbDel(LIB_KEY);
   }
 }
 
@@ -157,16 +249,17 @@ export async function ohm_lib_forget() {
 /// {name, text} or null.
 export async function ohm_proj_open() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "ohm", types: OHM });
-    const text = await (await h.getFile()).text();
+    const { h, f } = await pickFile("ohm", OHM);
+    const text = await f.text();
     pendingProj = h;
-    return { name: h.name, text };
+    return { name: f.name, text };
   });
 }
 
 /// Save into the opened project file, or ask for one (`asNew`, or none yet). Name or null.
 export async function ohm_proj_save(text, asNew, suggested) {
   return guard(async () => {
+    if (!HAS_FSA) return downloadText(suggested || "project.ohm", text);
     let h = asNew ? null : projHandle;
     if (!h) {
       h = await window.showSaveFilePicker({ id: "ohm", suggestedName: suggested, types: OHM });
@@ -219,8 +312,7 @@ export async function ohm_autosave_clear() {
 /// {name, bytes: Uint8Array} or null.
 export async function ohm_pick_png() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "png", types: PNG });
-    const f = await h.getFile();
+    const { f } = await pickFile("png", PNG);
     return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) };
   });
 }
@@ -228,8 +320,7 @@ export async function ohm_pick_png() {
 /// {name, text} or null: a frames file (or a whole library) for Import Frames.
 export async function ohm_pick_frames() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "frames", types: FRAMES });
-    const f = await h.getFile();
+    const { f } = await pickFile("frames", FRAMES);
     return { name: f.name, text: await f.text() };
   });
 }
@@ -237,8 +328,7 @@ export async function ohm_pick_frames() {
 /// {name, bytes} or null: an E3.series project to import.
 export async function ohm_pick_e3s() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "e3s", types: E3S });
-    const f = await h.getFile();
+    const { f } = await pickFile("e3s", E3S);
     return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) };
   });
 }
@@ -246,8 +336,7 @@ export async function ohm_pick_e3s() {
 /// {name, text} or null.
 export async function ohm_pick_dxf() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "dxf", types: DXF });
-    const f = await h.getFile();
+    const { f } = await pickFile("dxf", DXF);
     return { name: f.name, text: await f.text() };
   });
 }
@@ -256,6 +345,12 @@ export async function ohm_pick_dxf() {
 /// Number of files written, or null.
 export async function ohm_write_folder(files) {
   return guard(async () => {
+    if (typeof window.showDirectoryPicker !== "function") {
+      // no folder access: hand each file over as a download
+      const list = JSON.parse(files);
+      for (const [name, text] of list) ohm_download(name, "text/plain", new TextEncoder().encode(text), false);
+      return { name: "Downloads", count: list.length };
+    }
     const dir = await window.showDirectoryPicker({ id: "export", mode: "readwrite" });
     let n = 0;
     for (const [name, text] of JSON.parse(files)) {

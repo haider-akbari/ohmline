@@ -21,11 +21,18 @@ pub(crate) struct Dialog<'a> {
     /// W6: the body scrolls (default: fixed-size dialogs do; resizable workspaces with their
     /// own panels and tables fill the window instead)
     scroll: Option<bool>,
+    /// Told apart from another dialog with the same title (the window id is the title's)
+    salt: Option<String>,
 }
 
 impl<'a> Dialog<'a> {
     pub(crate) fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false, scroll: None }
+        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false, scroll: None, salt: None }
+    }
+    /// A window of its own for a title another dialog uses too.
+    pub(crate) fn id_salt(mut self, salt: impl Into<String>) -> Self {
+        self.salt = Some(salt.into());
+        self
     }
     pub(crate) fn open(mut self, open: &'a mut bool) -> Self {
         self.open = Some(open);
@@ -74,14 +81,17 @@ impl<'a> Dialog<'a> {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
         footer: Option<impl FnOnce(&mut egui::Ui) -> F>,
     ) -> Option<(R, Option<F>)> {
-        let Dialog { title, open, default_size, default_width, resizable, scroll } = self;
+        let Dialog { title, open, default_size, default_width, resizable, scroll, salt } = self;
         let scroll = scroll.unwrap_or(!resizable);
         if let Some(o) = &open {
             if !**o {
                 return None;
             }
         }
-        let id = Id::unique(("ohm_dialog", title.as_str()));
+        let id = match &salt {
+            Some(s) => Id::unique(("ohm_dialog", title.as_str(), s.as_str())),
+            None => Id::unique(("ohm_dialog", title.as_str())),
+        };
         mark_shown(ctx, id);
         let vis = ctx.style_of(ctx.theme()).visuals.clone();
         let dlg_bg = vis.window_fill;
@@ -113,6 +123,9 @@ impl<'a> Dialog<'a> {
             w = w.default_width(dw);
         }
         let mut close = false;
+        // Esc while typing leaves the text field, it does not close the dialog (the field gives
+        // up its focus during this pass, so look before the body runs)
+        let typing = ctx.egui_wants_keyboard_input();
         let width_key = id.with("content_w");
         let r = w.show(ctx, |ui| {
             // ── title bar: matches theme surface, title left, × right ──
@@ -173,7 +186,7 @@ impl<'a> Dialog<'a> {
             ui.data_mut(|d| d.insert_temp(width_key, used));
             (inner, foot)
         });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.top_layer_id().map(|l| l.id == id).unwrap_or(false) {
+        if !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.top_layer_id().map(|l| l.id == id).unwrap_or(false) {
             close = true;
         }
         if close {
@@ -282,4 +295,20 @@ pub(crate) fn tabs(ui: &mut egui::Ui, selected: &mut u8, labels: &[&str]) {
         p.text(r.center(), Align2::CENTER_CENTER, label, font, txt);
     }
     ui.add_space(4.0);
+}
+
+/// A one-line text field whose text, while it has focus, is kept exactly as typed in the UI's
+/// memory, so a value that the model normalises (trimmed, parsed, replaced by a default when
+/// empty) does not snap back under the cursor. Returns the response and the typed text when it
+/// changed this frame.
+pub fn buffered_singleline(ui: &mut egui::Ui, id: egui::Id, shown: &str, width: f32, hint: &str, enabled: bool) -> (egui::Response, Option<String>) {
+    let mut t: String = ui.data(|m| m.get_temp(id)).unwrap_or_else(|| shown.to_string());
+    let r = ui.add_enabled(enabled, egui::TextEdit::singleline(&mut t).hint_text(hint).desired_width(width).id(id));
+    if r.has_focus() {
+        ui.data_mut(|m| m.insert_temp(id, t.clone()));
+    } else {
+        ui.data_mut(|m| m.remove::<String>(id));
+    }
+    let changed = r.changed();
+    (r, changed.then_some(t))
 }

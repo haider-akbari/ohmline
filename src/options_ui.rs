@@ -46,6 +46,7 @@ impl App {
         let mut toggles: Vec<(String, bool)> = vec![];
         let mut renames: Vec<(String, String)> = vec![];
         let mut descs: Vec<(String, String)> = vec![];
+        let mut desc_cp = false;
         let mut delete = None;
         let mut add = false;
         let mut assign: Option<String> = None;
@@ -67,18 +68,30 @@ impl App {
                     ui.strong(h);
                 }
                 ui.end_row();
-                for o in &self.project.options {
+                for (k, o) in self.project.options.iter().enumerate() {
                     let mut on = o.active;
                     if ui.checkbox(&mut on, "").changed() {
                         toggles.push((o.name.clone(), on));
                     }
-                    let mut n = o.name.clone();
-                    let r = ui.add(egui::TextEdit::singleline(&mut n).desired_width(140.0));
-                    if r.lost_focus() && n.trim() != o.name && !n.trim().is_empty() && !names.iter().any(|x| x == n.trim()) {
-                        renames.push((o.name.clone(), n.trim().to_string()));
+                    // the name being typed lives in the UI's memory until the field is left,
+                    // then the option is renamed (if the name is new and not empty)
+                    let nid = ui.make_persistent_id(("opt_name", k));
+                    let mut n: String = ui.data(|m| m.get_temp(nid)).unwrap_or_else(|| o.name.clone());
+                    let r = ui.add(egui::TextEdit::singleline(&mut n).desired_width(140.0).id(nid));
+                    if r.has_focus() {
+                        ui.data_mut(|m| m.insert_temp(nid, n.clone()));
+                    } else {
+                        ui.data_mut(|m| m.remove::<String>(nid));
+                        if r.lost_focus() && n.trim() != o.name && !n.trim().is_empty() && !names.iter().any(|x| x == n.trim()) {
+                            renames.push((o.name.clone(), n.trim().to_string()));
+                        }
                     }
                     let mut dsc = o.description.clone();
-                    if ui.add(egui::TextEdit::singleline(&mut dsc).desired_width(180.0)).changed() {
+                    let r = ui.add(egui::TextEdit::singleline(&mut dsc).desired_width(180.0));
+                    if r.gained_focus() {
+                        desc_cp = true;
+                    }
+                    if r.changed() {
                         descs.push((o.name.clone(), dsc));
                     }
                     let live = self.project.devices.values().filter(|d| d.option == o.name).count();
@@ -128,6 +141,9 @@ impl App {
         for (o, n) in renames {
             self.checkpoint();
             self.project.rename_option(&o, &n);
+        }
+        if desc_cp {
+            self.checkpoint();
         }
         for (o, d) in descs {
             if let Some(x) = self.project.options.iter_mut().find(|x| x.name == o) {

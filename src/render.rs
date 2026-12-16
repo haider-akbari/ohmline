@@ -31,7 +31,9 @@ pub trait Pen {
             self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
         }
         if st.underline && !s.is_empty() {
-            let w = styled_text_width(s, h, st);
+            // M24: as long as `text` above placed the letters (its estimate), not the screen's
+            let cw = if st.font == TextFont::Mono { 0.6 } else { 0.52 };
+            let w = s.chars().map(|ch| if ch as u32 >= 0x2E80 { 1.0 } else { cw }).sum::<f32>() * h * 1.25 * text_width();
             let x0 = match align {
                 Align::Left => p[0],
                 Align::Center => p[0] - w / 2.0,
@@ -902,7 +904,9 @@ fn draw_report(p: &Project, d: &Derived, sheet: &Sheet, kind: ReportKind, pen: &
 
 /// Table of contents: page | description | index modification (one column per release).
 fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, rows: &[crate::listpages::ContentsRow], pen: &mut dyn Pen) {
-    let (x0, x_desc, x_idx, x1) = (25.9, 46.0, 166.0, 326.0);
+    // M24: on paper narrower than A3 the table ends inside the frame
+    let right = p.sheet_frame(sheet.id).frame_hi()[0] - 4.0;
+    let (x0, x_desc, x_idx, x1) = (25.9, 46.0, 166.0f32.min(right - 60.0), 326.0f32.min(right));
     let (y0, y1, y2) = (24.0, 33.0, 41.4);
     let rh = crate::listpages::TOC_ROW_H;
     let per = crate::listpages::toc_rows_per_page(p);
@@ -1537,7 +1541,9 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
 
 /// Other lists: a plain table.
 fn draw_table(p: &Project, sheet: &Sheet, title: &str, header: &[String], rows: &[Vec<String>], pen: &mut dyn Pen) {
-    let (lo, hi) = (p.frame.area_lo(), p.frame.frame_hi());
+    // M24: the sheet's own frame (a list page can have another paper size)
+    let fr = p.sheet_frame(sheet.id);
+    let (lo, hi) = (fr.area_lo(), fr.frame_hi());
     let x0 = lo[0] + 5.0;
     let x1 = hi[0] - 5.0;
     let top = lo[1] + 14.0;
@@ -1942,6 +1948,15 @@ impl GateText {
     /// The text's box on the sheet (estimated from its length, as for free texts).
     pub fn bbox(&self) -> ([f32; 2], [f32; 2]) {
         let w = self.text.chars().count() as f32 * self.h * 0.6;
+        if self.vertical {
+            // M24: reads bottom→top, so the text runs up from its point (sheet y grows down)
+            let y1 = match self.align {
+                Align::Left => self.pos[1],
+                Align::Center => self.pos[1] + w / 2.0,
+                Align::Right => self.pos[1] + w,
+            };
+            return ([self.pos[0] - self.h * 0.6, y1 - w], [self.pos[0] + self.h * 0.6, y1]);
+        }
         let x0 = match self.align {
             Align::Left => self.pos[0],
             Align::Center => self.pos[0] - w / 2.0,
@@ -2752,7 +2767,13 @@ impl Pen for PdfPen {
         self.ops += &format!("{:.2} {:.2} {:.2} {:.2} re {op}\n", ax.min(bx), ay.min(by), (bx - ax).abs(), (by - ay).abs());
     }
     fn circle(&mut self, c: [f32; 2], r: f32, w: f32, col: Rgb, fill: Option<Rgb>) {
-        self.stroke_cfg(w, col);
+        // M24: no width is no outline, as on screen and in `rect`
+        if w <= 0.0 && fill.is_none() {
+            return;
+        }
+        if w > 0.0 {
+            self.stroke_cfg(w, col);
+        }
         let (cx, cy) = self.pt(c);
         let r = r * K;
         let k = 0.5523 * r;
@@ -2766,16 +2787,18 @@ impl Pen for PdfPen {
         );
         if let Some(f) = fill {
             self.fill_cfg(f);
-            self.ops += "B\n";
+            self.ops += if w > 0.0 { "B\n" } else { "f\n" };
         } else {
             self.ops += "S\n";
         }
     }
     fn poly(&mut self, pts: &[[f32; 2]], closed: bool, w: f32, c: Rgb, fill: Option<Rgb>) {
-        if pts.len() < 2 {
+        if pts.len() < 2 || (w <= 0.0 && fill.is_none()) {
             return;
         }
-        self.stroke_cfg(w, c);
+        if w > 0.0 {
+            self.stroke_cfg(w, c);
+        }
         let (x0, y0) = self.pt(pts[0]);
         self.ops += &format!("{x0:.2} {y0:.2} m ");
         for p in &pts[1..] {
@@ -2784,7 +2807,7 @@ impl Pen for PdfPen {
         }
         if let Some(f) = fill {
             self.fill_cfg(f);
-            self.ops += "h B\n";
+            self.ops += if w > 0.0 { "h B\n" } else { "h f\n" };
         } else if closed {
             self.ops += "h S\n";
         } else {
@@ -2810,7 +2833,8 @@ impl Pen for PdfPen {
         let font = self.face.unwrap_or(if mono { "F2" } else { "F1" });
         // a cross-reference ("/2.D2") becomes a link to that place (G34)
         if c == REF_INK && s.contains('/') {
-            let r = if vertical { [x - size * 0.15, y + shift, x + size * 0.85, y + shift + width] } else { [x + shift, y - size * 0.6, x + shift + width, y + size * 0.6] };
+            // a vertical text's glyphs stand left of its baseline (x + 0.35 size)
+            let r = if vertical { [x - size * 0.45, y + shift, x + size * 0.55, y + shift + width] } else { [x + shift, y - size * 0.6, x + shift + width, y + size * 0.6] };
             self.links.push((r, s.to_string()));
         }
         self.fill_cfg(c);
@@ -2837,7 +2861,9 @@ impl Pen for PdfPen {
         self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
         self.face = None;
         if st.underline && !s.is_empty() {
-            let w = styled_text_width(s, h, st);
+            // M24: as long as `text` above placed the letters (its estimate), not the screen's
+            let cw = if st.font == TextFont::Mono { 0.6 } else { 0.52 };
+            let w = s.chars().map(|ch| if ch as u32 >= 0x2E80 { 1.0 } else { cw }).sum::<f32>() * h * 1.25 * text_width();
             let x0 = match align {
                 Align::Left => p[0],
                 Align::Center => p[0] - w / 2.0,

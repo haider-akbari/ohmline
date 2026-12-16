@@ -39,7 +39,8 @@ fn parse_pairs(text: &str) -> Result<Vec<Pair<'_>>, String> {
 
 /// AutoCAD Color Index (ACI 1..255) to RGB. Index 7 (white/black) maps to black `[0, 0, 0]` on white paper.
 pub fn aci_to_rgb(aci: i32) -> Option<[u8; 3]> {
-    match aci.abs() {
+    // M25: `unsigned_abs`, as `abs` overflows on i32::MIN
+    match aci.unsigned_abs() {
         0 | 256 => None, // ByBlock / ByLayer -> inherit or default frame ink
         1 => Some([210, 0, 0]),
         2 => Some([180, 150, 0]), // readable dark yellow on white paper
@@ -93,10 +94,10 @@ fn insunits_scale(code: i32) -> f32 {
 }
 
 /// Clean AutoCAD MTEXT / TEXT escape codes (`\P`, `%%c`, `%%d`, `%%p`, `{\f...;text}`).
+/// One pass from left to right (M25): `\\P` is a backslash and a P, `\pxql;` a paragraph
+/// setting, not a line break.
 pub fn clean_dxf_text(raw: &str) -> String {
-    let mut s = raw
-        .replace("\\P", "\n")
-        .replace("\\p", "\n")
+    let s = raw
         .replace("%%c", "⌀")
         .replace("%%C", "⌀")
         .replace("%%d", "°")
@@ -105,34 +106,68 @@ pub fn clean_dxf_text(raw: &str) -> String {
         .replace("%%P", "±")
         .replace("%%u", "")
         .replace("%%U", "");
-    // Strip MTEXT inline formatting blocks like `\fArial|b0|i0;`, `\H2.5x;`, `\A1;`, `\W0.8;`
     let mut out = String::with_capacity(s.len());
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '{' || chars[i] == '}' {
+        let c = chars[i];
+        if c == '{' || c == '}' {
             i += 1;
             continue;
         }
-        if chars[i] == '\\' && i + 1 < chars.len() {
-            let next = chars[i + 1];
-            if next == '\\' || next == '{' || next == '}' {
+        if c != '\\' || i + 1 >= chars.len() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let next = chars[i + 1];
+        match next {
+            '\\' | '{' | '}' => {
                 out.push(next);
                 i += 2;
-                continue;
             }
-            if "fFhHwWcCtTqQaAoOlLkKpP".contains(next) {
-                // Skip until ';' if present within 48 chars
-                if let Some(semi) = chars[i + 2..].iter().take(48).position(|&ch| ch == ';') {
-                    i += 2 + semi + 1;
-                    continue;
+            'P' => {
+                out.push('\n');
+                i += 2;
+            }
+            '~' => {
+                out.push(' ');
+                i += 2;
+            }
+            // toggles without an argument: under-, overline, strike-through
+            'L' | 'l' | 'O' | 'o' | 'K' | 'k' => i += 2,
+            'U' if chars.get(i + 2) == Some(&'+') => {
+                let hex: String = chars[i + 3..].iter().take(4).collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).filter(|_| hex.len() == 4) {
+                    Some(u) => {
+                        out.push(u);
+                        i += 7;
+                    }
+                    None => {
+                        out.push(c);
+                        i += 1;
+                    }
                 }
             }
+            // stacked fraction `\S1^2;`: written as 1/2
+            'S' => match chars[i + 2..].iter().position(|&ch| ch == ';') {
+                Some(semi) => {
+                    out.extend(chars[i + 2..i + 2 + semi].iter().map(|&ch| if ch == '^' || ch == '#' { '/' } else { ch }));
+                    i += 2 + semi + 1;
+                }
+                None => i += 2,
+            },
+            // settings up to ';': font, height, width, colour, tracking, slant, alignment, paragraph
+            'f' | 'F' | 'h' | 'H' | 'w' | 'W' | 'c' | 'C' | 't' | 'T' | 'q' | 'Q' | 'a' | 'A' | 'p' => match chars[i + 2..].iter().position(|&ch| ch == ';') {
+                Some(semi) => i += 2 + semi + 1,
+                None => i += 2,
+            },
+            _ => {
+                out.push(c);
+                i += 1;
+            }
         }
-        out.push(chars[i]);
-        i += 1;
     }
-    s.clear();
     out.trim().to_string()
 }
 
@@ -223,7 +258,8 @@ struct LayerInfo {
 }
 
 fn parse_f32(s: &str) -> f32 {
-    s.parse::<f32>().unwrap_or(0.0)
+    // L12: "nan" and "inf" parse, but are no coordinates
+    s.parse::<f32>().ok().filter(|v| v.is_finite()).unwrap_or(0.0)
 }
 
 fn parse_i32(s: &str) -> i32 {
@@ -250,6 +286,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
         let mut color: Option<[u8; 3]> = None;
         let mut style = LineStyle::Solid;
         let mut lw_mm = 0.2f32;
+        let mut hidden = false;
         for p in props {
             match p.code {
                 8 => layer = p.val.to_string(),
@@ -257,8 +294,8 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                 62 => {
                     let aci = parse_i32(p.val);
                     if aci < 0 {
-                        // Negative ACI means layer/entity hidden
-                        layer = "__OFF__".into();
+                        // Negative ACI means layer/entity hidden (M25: whatever comes after it)
+                        hidden = true;
                     } else {
                         color = aci_to_rgb(aci);
                     }
@@ -277,7 +314,8 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                 _ => {}
             }
         }
-        if layer == "__OFF__" {
+        // a hidden POLYLINE still owns its VERTEX records: they are skipped below with it
+        if hidden && kind != "POLYLINE" {
             continue;
         }
 
@@ -330,6 +368,11 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         _ => {}
                     }
                 }
+                // L12: a last x without its y is kept like one followed by another x
+                if let Some(px) = cur_x {
+                    pts.push([px, 0.0]);
+                    bulges.push(0.0);
+                }
                 if pts.len() >= 2 {
                     out.push(RawEntity::Poly { layer, color, style, width: lw_mm, pts, bulges, closed, fill: None });
                 }
@@ -351,6 +394,12 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         while i < pairs.len() && pairs[i].code != 0 {
                             i += 1;
                         }
+                        if sub != "VERTEX" && sub != "SEQEND" {
+                            // M25: a polyline without SEQEND ends at the next other entity,
+                            // which is read on its own
+                            i = vstart - 1;
+                            break;
+                        }
                         if sub == "VERTEX" {
                             let (mut vx, mut vy, mut b) = (0.0, 0.0, 0.0);
                             for vp in &pairs[vstart..i] {
@@ -370,7 +419,7 @@ fn parse_entity_list(pairs: &[Pair<'_>]) -> Vec<RawEntity> {
                         i += 1;
                     }
                 }
-                if pts.len() >= 2 {
+                if pts.len() >= 2 && !hidden {
                     out.push(RawEntity::Poly { layer, color, style, width: lw_mm, pts, bulges, closed, fill: None });
                 }
             }
@@ -1196,6 +1245,27 @@ mod tests {
     use super::{import_dxf_with_diagnostics, import_dxf_with_options, summarize_omitted, Xform};
 
     const DXF_LINE: &str = "0\nLINE\n8\n0\n10\n0\n20\n0\n11\n10\n21\n0\n";
+
+    #[test]
+    fn mtext_codes_are_read_in_one_pass() {
+        use super::clean_dxf_text;
+        assert_eq!(clean_dxf_text("A\\PB"), "A\nB");
+        assert_eq!(clean_dxf_text("C:\\\\Pfad"), "C:\\Pfad");
+        assert_eq!(clean_dxf_text("\\pxql;Mitte"), "Mitte");
+        assert_eq!(clean_dxf_text("{\\fArial|b0;X}%%c5"), "X⌀5");
+        assert_eq!(super::aci_to_rgb(i32::MIN), Some([60, 60, 60]));
+    }
+
+    #[test]
+    fn a_hidden_entity_stays_hidden_and_a_polyline_without_seqend_ends() {
+        // hidden: colour -1 before the layer
+        let hidden = "0\nLINE\n62\n-1\n8\nA\n10\n0\n20\n0\n11\n10\n21\n0\n";
+        let poly = "0\nPOLYLINE\n8\n0\n70\n0\n0\nVERTEX\n10\n0\n20\n0\n0\nVERTEX\n10\n5\n20\n0\n";
+        let text = format!("0\nSECTION\n2\nENTITIES\n{hidden}{poly}{DXF_LINE}0\nENDSEC\n0\nEOF\n");
+        let g = super::import_dxf("t", &text, 1.0).unwrap();
+        // the polyline and the line after it, not the hidden one
+        assert_eq!(g.graphics.len(), 2, "{:?}", g.graphics);
+    }
 
     #[test]
     fn nested_insert_transforms_compose_as_affine_matrices() {

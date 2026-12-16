@@ -74,8 +74,7 @@ impl App {
             let st0 = st;
             let tip = if sel.is_empty() { "for the next shapes" } else { "for the selected shape(s)" };
             ui.label("Width");
-            let dv = ui.add(egui::DragValue::new(&mut st.width).range(0.05..=10.0).speed(0.01).max_decimals(2).suffix(" mm")).on_hover_text(format!("Line width {tip}"));
-            let continuing = dv.dragged() && !dv.drag_started();
+            ui.add(egui::DragValue::new(&mut st.width).range(0.05..=10.0).speed(0.01).max_decimals(2).suffix(" mm")).on_hover_text(format!("Line width {tip}"));
             egui::ComboBox::from_id_salt("sh_w").width(14.0).selected_text("").show_ui(ui, |ui| {
                 for v in [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0] {
                     ui.selectable_value(&mut st.width, v, format!("{v} mm"));
@@ -108,9 +107,8 @@ impl App {
                 self.shape_style = st;
                 return;
             }
-            if !continuing {
-                self.checkpoint();
-            }
+            // one undo step for a drag or a colour being picked, not one per frame
+            self.checkpoint_edit("shape_style");
             for id in sel {
                 if let Some(s) = self.project.shapes.get_mut(&id) {
                     // only what was changed here goes to every selected shape

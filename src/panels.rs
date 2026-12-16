@@ -191,6 +191,7 @@ impl App {
                         }
                     });
                     if m != self.project.settings.numbering {
+                        self.checkpoint();
                         self.project.settings.numbering = m;
                         self.project.touch();
                     }
@@ -202,11 +203,13 @@ impl App {
                         }
                     });
                     if wl != self.project.settings.wire_label {
+                        self.checkpoint();
                         self.project.settings.wire_label = wl;
                         self.project.touch();
                     }
                     let mut ti = self.project.settings.terminals_interrupt;
                     if ui.checkbox(&mut ti, "Terminals interrupt").changed() {
+                        self.checkpoint();
                         self.project.settings.terminals_interrupt = ti;
                         self.project.touch();
                     }
@@ -272,11 +275,13 @@ impl App {
                     });
                     let mut cont = self.project.settings.wire_continuous;
                     if ui.checkbox(&mut cont, "Continuous").changed() {
+                        self.checkpoint();
                         self.project.settings.wire_continuous = cont;
                         self.project.touch();
                     }
                     let mut udw = self.project.settings.use_default_wire;
                     if ui.checkbox(&mut udw, "Wire marker").changed() {
+                        self.checkpoint();
                         self.project.settings.use_default_wire = udw;
                         self.project.touch();
                     }
@@ -352,6 +357,7 @@ impl App {
                         }
                     });
                     if g != self.project.settings.grid_mm {
+                        self.checkpoint();
                         self.project.settings.grid_mm = g;
                         self.project.touch();
                     }
@@ -503,6 +509,7 @@ impl App {
                                 }
                             });
                             if g != self.project.settings.grid_mm {
+                                self.checkpoint();
                                 self.project.settings.grid_mm = g;
                                 self.project.touch();
                             }
@@ -933,7 +940,7 @@ impl App {
                     });
 
                     if changed {
-                        self.checkpoint();
+                        self.checkpoint_edit(&format!("inspector:{did}"));
                         if let Some(d) = self.project.devices.get_mut(&did) {
                             d.name = name;
                             d.hla = hla;
@@ -1400,7 +1407,7 @@ impl App {
                 let [sw, sh] = self.project.sheet_frame(s).size();
                 let z = (rect.width() / sw).min(rect.height() / sh);
                 let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
-                p.rect_filled(Rect::from_min_size(origin, vec2(sw * z, sh * z)), 0.0, Color32::WHITE);
+                p.rect_filled(Rect::from_min_size(origin, vec2(sw * z, sh * z)), 0.0, crate::app::c32([255, 255, 255]));
                 let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
                 render::draw_sheet(&self.project, &self.derived, s, &mut pen);
                 return true;
@@ -1426,9 +1433,11 @@ impl App {
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let origin = area.center() - vec2(c[0] * z, c[1] * z);
         let pal = self.palette();
-        let sym_ink = if pal.is_dark { [228, 232, 238] } else { render::INK };
+        // the symbol on a piece of paper: the pen maps ink and paper for the paper mode, so the
+        // symbol reads in every UI theme / paper combination
+        p.rect_filled(area.shrink(2.0), 3.0, crate::app::c32([255, 255, 255]));
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, sym_ink);
+        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
         let sep = &self.project.settings;
         let mut lines: Vec<String> = vec![];
         if !dev.hla.is_empty() {
@@ -1492,9 +1501,9 @@ impl App {
             let z = (rect.width() / w).min(rect.height() / h).min(10.0);
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
             let origin = rect.center() - vec2(c[0] * z, c[1] * z);
-            let sym_ink = if pal.is_dark { [228, 232, 238] } else { render::INK };
+            p.rect_filled(rect.shrink2(vec2(2.0, 14.0)), 3.0, crate::app::c32([255, 255, 255]));
             let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, sym_ink);
+            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
             for n in &sym.nodes {
                 pen.circle([n.x, n.y], 0.5, 0.1, [0, 100, 220], Some([0, 100, 220]));
             }
@@ -1513,7 +1522,7 @@ impl App {
         let z = (rect.width() / sw).min(rect.height() / sh);
         let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
         let paper = Rect::from_min_size(origin, vec2(sw * z, sh * z));
-        p.rect_filled(paper, 0.0, Color32::WHITE);
+        p.rect_filled(paper, 0.0, crate::app::c32([255, 255, 255]));
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
         render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
     }
@@ -1611,9 +1620,8 @@ impl App {
         })
         .response
         .on_hover_text(format!("Font {tip}"));
-        let dv = ui.add(egui::DragValue::new(&mut h).range(0.5..=100.0).speed(0.1).max_decimals(1).suffix(" mm")).on_hover_text(format!("Text height {tip}"));
+        ui.add(egui::DragValue::new(&mut h).range(0.5..=100.0).speed(0.1).max_decimals(1).suffix(" mm")).on_hover_text(format!("Text height {tip}"));
         // a drag on the size is one undo step
-        let continuing = dv.dragged() && !dv.drag_started();
         egui::ComboBox::from_id_salt("tf_size").width(14.0).selected_text("").show_ui(ui, |ui| {
             for v in [1.8, 2.0, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0] {
                 ui.selectable_value(&mut h, v, format!("{v} mm"));
@@ -1662,9 +1670,8 @@ impl App {
             self.text_h = h;
             return;
         }
-        if !continuing {
-            self.checkpoint();
-        }
+        // one undo step for a drag or a colour being picked, not one per frame
+        self.checkpoint_edit("text_style");
         for id in sel {
             if let Some(t) = self.project.texts.get_mut(&id) {
                 // only what was changed here goes to every selected text

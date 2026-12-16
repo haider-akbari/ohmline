@@ -99,6 +99,17 @@ pub fn bom(p: &Project) -> Table {
             names.join(", "),
         ]);
     }
+    // M23: strips with a part of its own (no price known)
+    let mut strips: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
+    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
+        let e = strips.entry(st.part_number.clone()).or_insert_with(|| (vec![], p.tr(&st.description), st.supplier.clone()));
+        e.0.push(p.strip_designation(st));
+    }
+    let n = rows.len();
+    for (i, (part, (mut names, desc, supplier))) in strips.into_iter().enumerate() {
+        names.sort_by_key(|n| natural_key(n));
+        rows.push(vec![(n + i + 1).to_string(), names.len().to_string(), part, desc, supplier, String::new(), String::new(), names.join(", ")]);
+    }
     rows.push(vec!["".into(), "".into(), "".into(), "Total".into(), "".into(), "".into(), format!("{:.2}", total), "".into()]);
     Table {
         title: "Bill of materials",
@@ -207,10 +218,13 @@ pub fn panel_wiring(p: &Project, d: &Derived) -> Table {
         if is_ref(da) || is_ref(db) || da.loc != db.loc {
             continue;
         }
-        let hla = if da.hla.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_hla, da.hla) };
+        // M23: a wire between two =HLAs in one panel is listed under the panel (+location)
+        // alone, with both ends in full; not under whichever end came first
+        let common_hla = if da.hla == db.hla { da.hla.as_str() } else { "" };
+        let hla = if common_hla.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_hla, common_hla) };
         let loc = if da.loc.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_loc, da.loc) };
         let area = format!("{hla}{loc}");
-        let rel = |i: usize| crate::listpages::relative_to(p, &pin_label(p, d, i), &da.hla, &da.loc);
+        let rel = |i: usize| crate::listpages::relative_to(p, &pin_label(p, d, i), common_hla, &da.loc);
         // the end that sorts first is "from"
         let (a, b) = if natural_key(&rel(b)) < natural_key(&rel(a)) { (b, a) } else { (a, b) };
         let mat = crate::engine::conductor_material(p, c);
@@ -500,8 +514,8 @@ fn lay_out_report_pages(p: &mut Project, kind: ReportKind, titles: &[String], hl
     });
     // drop surplus pages
     for s in have.iter().skip(need) {
-        p.fields.retain(|_, f| f.sheet != s.id);
-        p.texts.retain(|_, t| t.sheet != s.id);
+        // M23: nothing of a dropped page stays behind
+        p.clear_sheet_content(s.id);
     }
     have.truncate(need);
     for page in 0..need {

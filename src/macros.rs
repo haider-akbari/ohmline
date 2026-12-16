@@ -216,7 +216,7 @@ impl App {
                 let mut names: Vec<String> = devs.iter().filter_map(|d| self.project.devices.get(d)).map(|d| self.project.designation(d)).collect();
                 names.sort_by_key(|n| crate::reports::natural_key(n));
                 let note = if rev < m.revision { format!(" (revision {rev}, library has {})", m.revision) } else { String::new() };
-                self.log(format!("I - Macro {} insertion {}{note}: {}", m.name, &inst[..inst.len().min(8)], names.join(", ")));
+                self.log(format!("I - Macro {} insertion {}{note}: {}", m.name, inst.chars().take(8).collect::<String>(), names.join(", ")));
             }
         }
         if let Some(n) = delete {

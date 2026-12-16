@@ -29,7 +29,10 @@ impl App {
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
         match self.props {
-            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => self.props_base = Some((pr, self.project.clone())),
+            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => {
+                self.props_base = Some((pr, self.project.clone()));
+                self.props_undo_len = self.undo.len();
+            }
             None => self.props_base = None,
             _ => {}
         }
@@ -66,13 +69,13 @@ impl App {
                     Some(2) => {
                         self.sheet_area_follow(pr);
                         self.props_base = Some((pr, self.project.clone()));
+                        self.props_undo_len = self.undo.len();
                     }
                     _ => {}
                 }
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                cancel = true;
-            }
+            // Esc: the dialog closes itself (only when it is the top-most window, so Esc in a
+            // child dialog leaves it open), and a closed dialog is a Cancel (below)
         }
         // W5: the × of the title bar discards the edits, as Cancel and Esc do
         if !open && self.props.is_some() {
@@ -86,13 +89,10 @@ impl App {
                 if base.rev != self.project.rev {
                     // the snapshot keeps its own revision: an unchanged project stays "saved",
                     // and the derived data (computed for a later revision) is rebuilt
-                    let base_rev = base.rev;
                     self.project = base;
                     self.ensure_sheet();
-                    // nothing changed after all: drop the undo snapshot taken when the dialog opened
-                    if self.undo.last().map(|u| u.rev == base_rev).unwrap_or(false) {
-                        self.undo.pop();
-                    }
+                    // nothing changed after all: drop the undo steps the dialog's fields took
+                    self.undo.truncate(self.props_undo_len);
                 }
             }
             self.props = None;
@@ -1078,14 +1078,18 @@ impl App {
                                 }
                             }
                         });
-                        let mut list = d.choices.join(", ");
-                        if ui.add_enabled(d.kind == AttrKind::Choice, egui::TextEdit::singleline(&mut list).desired_width(150.0)).changed() {
+                        // the text being typed stays as typed (a trailing comma, a lone "-" or
+                        // "1.") while the field has focus; the value follows it as it parses
+                        let buffered = |ui: &mut egui::Ui, key: (&str, usize), shown: String, enabled: bool, hint: &str, w: f32| -> Option<String> {
+                            let id = ui.make_persistent_id(("attrdef_buf", key.0, key.1));
+                            crate::dialog::buffered_singleline(ui, id, &shown, w, hint, enabled).1
+                        };
+                        if let Some(list) = buffered(ui, ("choices", i), d.choices.join(", "), d.kind == AttrKind::Choice, "", 150.0) {
                             d.choices = list.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
                         }
                         let num = matches!(d.kind, AttrKind::Number | AttrKind::Integer);
                         for (k, lim) in [("min", &mut d.min), ("max", &mut d.max)] {
-                            let mut t = lim.map(|x| x.to_string()).unwrap_or_default();
-                            if ui.add_enabled(num, egui::TextEdit::singleline(&mut t).hint_text(k).desired_width(50.0)).changed() {
+                            if let Some(t) = buffered(ui, (k, i), lim.map(|x| x.to_string()).unwrap_or_default(), num, k, 50.0) {
                                 *lim = t.trim().replace(',', ".").parse().ok();
                             }
                         }
@@ -1120,9 +1124,18 @@ impl App {
             defs.push(AttrDef { name: format!("Attribute {}", defs.len() + 1), owners: vec![AttrOwner::Device, AttrOwner::Component], ..Default::default() });
         }
         if defs != self.project.attr_defs {
-            self.checkpoint();
+            // one undo step per edit, not per keystroke: a new step once no field has focus
+            let typing = ctx.memory(|m| m.focused().is_some());
+            let cp_id = egui::Id::unique("attrdefs_edit_cp");
+            let open_step = ctx.data(|m| m.get_temp::<bool>(cp_id)).unwrap_or(false);
+            if !(typing && open_step) {
+                self.checkpoint();
+            }
+            ctx.data_mut(|m| m.insert_temp(cp_id, typing));
             self.project.attr_defs = defs;
             self.project.touch();
+        } else if ctx.memory(|m| m.focused().is_none()) {
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique("attrdefs_edit_cp"), false));
         }
         self.show_attr_defs = open;
     }
@@ -1412,10 +1425,8 @@ impl App {
                 self.checkpoint();
                 let (name, hla, loc) = (st.name.trim().to_string(), st.hla.trim().to_string(), st.loc.trim().to_string());
                 let taken = (name.as_str(), hla.as_str(), loc.as_str()) != (old.name.as_str(), old.hla.as_str(), old.loc.as_str()) && self.project.strip_at(&name, &hla, &loc).is_some();
-                if taken {
+                if taken || !self.project.rename_strip(st.id, &name, &hla, &loc) {
                     self.log(format!("W - A strip {name} is already there: its terminals were not moved"));
-                } else {
-                    self.project.rename_strip(st.id, &name, &hla, &loc);
                 }
                 if let Some(s) = self.project.strips.get_mut(&st.id) {
                     s.part_number = st.part_number.trim().to_string();

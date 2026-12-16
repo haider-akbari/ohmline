@@ -401,9 +401,12 @@ fn tokens(s: &str) -> String {
                 });
                 rest = &tail[j + 1..];
                 // a trailing "/1" index belongs to the token
+                // (M25: a '/' without digits after it is text of its own)
                 if rest.starts_with('/') {
                     let n = rest[1..].chars().take_while(|c| c.is_ascii_digit()).count();
-                    rest = &rest[1 + n..];
+                    if n > 0 {
+                        rest = &rest[1 + n..];
+                    }
                 }
             }
             _ => {
@@ -489,7 +492,7 @@ fn text_e3(db: &Db, t: u32) -> ((f64, f64), Align, bool) {
         // the first line at the top of the box
         return ((ax, bx.3 - h / 2.0), al, false);
     }
-    place(x, y, h, db.byte(t, 42), db.byte(t, 44), rot, &text)
+    place(x, y, h, db.byte(t, 42), 1, rot, &text)
 }
 
 const T_XFORM: u16 = 171;
@@ -1250,7 +1253,9 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
         let rot = db.f4(t, 92);
         let h = db.f8(t, 32);
-        let (ha, va) = (db.byte(t, 42), db.byte(t, 44));
+        // byte 44 is the letter-width class (normal / narrow), not a vertical alignment: E³
+        // anchors these texts on the baseline of their bottom line whatever it holds
+        let (ha, va) = (db.byte(t, 42), 1u8);
         let hh = (h / 10.0) as f32;
         let id = p.alloc();
         let boxed = db.byte(t, 89) == 1;
@@ -1485,14 +1490,15 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
         }
     }
     // fixed texts of the symbol (not the ones a placed text stands in for)
-    let own: Vec<(f64, f64)> = texts_of.get(&y).into_iter().flatten().map(|&t| (db.f8(t, 16), db.f8(t, 24))).collect();
+    // (M25: compared in the symbol's own axes, so a turned placement finds them too)
+    let own: Vec<(f64, f64)> = texts_of.get(&y).into_iter().flatten().map(|&t| loc(db.f8(t, 16), db.f8(t, 24))).collect();
     for t in db.chain(db.u(st, 100), T_STEXT, 60) {
         if db.u(t, 48) & 0xffff != 1 {
             continue;
         }
         let s = tokens(&db.s(t, 52));
         let (x, ty) = (db.f8(t, 16), db.f8(t, 24));
-        if s.trim().is_empty() || own.iter().any(|&(a, b)| (ox + x - a).abs() < 6.0 && (oy + ty - b).abs() < 6.0) {
+        if s.trim().is_empty() || own.iter().any(|&(a, b)| (x - a).abs() < 6.0 && (ty - b).abs() < 6.0) {
             continue;
         }
         let h = db.f8(t, 32);

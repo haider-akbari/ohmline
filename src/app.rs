@@ -409,6 +409,9 @@ pub struct App {
     pub(crate) tree_pick: Option<TreePick>,
     /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
     pub(crate) props_base: Option<(Props, Project)>,
+    /// Length of the undo stack when the Properties dialog took `props_base`: Cancel drops
+    /// the steps its fields took since.
+    pub(crate) props_undo_len: usize,
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
@@ -436,6 +439,9 @@ pub struct App {
     pub(crate) tr_draft: (String, String, String),
     /// The translation entry currently being edited; only its first live keystroke checkpoints.
     pub(crate) translation_edit: Option<(String, String)>,
+    /// The field being edited (typed in, dragged): its edits make one undo step together
+    /// (`checkpoint_edit`); cleared when no field has focus and no button is held.
+    pub(crate) edit_step: Option<String>,
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
     pub(crate) lib_prompt: Option<LibPrompt>,
@@ -681,6 +687,7 @@ impl App {
             folder_edit: None,
             tree_pick: None,
             props_base: None,
+            props_undo_len: 0,
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
@@ -698,6 +705,7 @@ impl App {
             make_asm: None,
             tr_draft: ("de".into(), String::new(), String::new()),
             translation_edit: None,
+            edit_step: None,
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
             lib_unsaved: false,
@@ -742,11 +750,21 @@ impl App {
     }
 
     pub(crate) fn checkpoint(&mut self) {
+        self.edit_step = None;
         self.undo.push(self.project.clone());
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    /// One undo step for a run of edits of the same field (`key`): every keystroke or drag
+    /// frame calls this, only the first one takes the step.
+    pub(crate) fn checkpoint_edit(&mut self, key: &str) {
+        if self.edit_step.as_deref() != Some(key) {
+            self.checkpoint();
+            self.edit_step = Some(key.to_string());
+        }
     }
 
     fn bump_rev(&mut self) {
@@ -874,7 +892,11 @@ impl App {
         {
             match serde_json::to_string_pretty(&self.project) {
                 Ok(s) => crate::web::project_save(s, as_new, format!("{}.ohm", self.project.name), self.project.rev),
-                Err(e) => self.log(format!("E - Save failed: {e}")),
+                Err(e) => {
+                    // nothing was saved, so a command waiting for the save must not run later
+                    self.after_save = None;
+                    self.log(format!("E - Save failed: {e}"));
+                }
             }
             return;
         }
@@ -934,7 +956,7 @@ impl App {
         let mut open = true;
         let mut answer = None;
         let name = self.project.name.clone();
-        crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
+        crate::dialog::Dialog::new("Ohmline").id_salt("file_guard").open(&mut open).show(ctx, |ui| {
             ui.add_space(6.0);
             ui.label(format!("Do you want to save the changes to project '{name}'?"));
             ui.add_space(10.0);
@@ -943,12 +965,12 @@ impl App {
         match (answer, open) {
             (Some(0), _) => {
                 self.pending_file = None;
-                self.save(false);
                 // web: the save finishes later; the command runs once it has (`poll_web`)
                 #[cfg(target_arch = "wasm32")]
                 {
                     self.after_save = Some(act);
                 }
+                self.save(false);
                 // a cancelled or failed save keeps the work and the question's command undone
                 #[cfg(not(target_arch = "wasm32"))]
                 if !self.dirty() {
@@ -1075,7 +1097,7 @@ impl App {
         self.path = None;
         #[cfg(target_arch = "wasm32")]
         crate::web::project_forget();
-        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or(self.project.sheets[0].id);
+        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or_else(|| self.project.sheets.first().map(|s| s.id).unwrap_or(0));
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
         self.clear_selection();
@@ -1399,7 +1421,7 @@ impl App {
         if let Some(path) = self.pdf_written.clone() {
             let mut open = true;
             let mut answer = None;
-            crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Ohmline").id_salt("pdf_window").open(&mut open).show(ctx, |ui| {
                 ui.add_space(6.0);
                 ui.label("Show the exported PDF file?");
                 ui.add_space(10.0);
@@ -1656,7 +1678,7 @@ impl App {
             }
         }
         for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
-            let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+            let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
             if seg_distance(mm, [a.x, a.y], [b.x, b.y]) < tol {
                 return Some(Sel::Wire(w.id));
             }
@@ -1723,7 +1745,7 @@ impl App {
         self.derived.pins.iter().any(|pp| pp.sheet == self.cur_sheet && dist2(pp.pos, p) < 0.01)
             || self.project.node_at(self.cur_sheet, p).is_some()
             || self.project.wires.values().filter(|w| w.sheet == self.cur_sheet).any(|w| {
-                let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { return false };
                 point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05)
             })
     }
@@ -1810,7 +1832,7 @@ impl App {
             let look = f(self.project.gate_look(g));
             self.project.orient_gate(gid, look);
         }
-        let g = self.project.gates[&gid].clone();
+        let Some(g) = self.project.gates.get(&gid).cloned() else { return };
         let pos = self.gate_pin_positions(&g);
         let mut moved = vec![];
         for (nid, no) in att {
@@ -1837,7 +1859,7 @@ impl App {
         if let Some(g) = self.project.gates.get_mut(&gid) {
             g.scale = scale;
         }
-        let g = self.project.gates[&gid].clone();
+        let Some(g) = self.project.gates.get(&gid).cloned() else { return };
         let pos = self.gate_pin_positions(&g);
         let mut moved = vec![];
         for (nid, no) in att {
@@ -1928,7 +1950,7 @@ impl App {
             Sel::Gate(gid) => {
                 // the symbol leaves the sheet; the device stays in the project, not placed
                 // (QT p. 19). Delete Forced in the Devices tree removes the device itself.
-                let dev = self.project.gates[&gid].device;
+                let Some(dev) = self.project.gates.get(&gid).map(|g| g.device) else { return };
                 let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
                 let (c, removed) = self.project.delete_symbol(gid, reconnect);
                 closed += c;
@@ -2160,17 +2182,7 @@ impl App {
         }
         self.checkpoint();
         let id = self.cur_sheet;
-        for g in self.project.gates.values_mut() {
-            if g.sheet == Some(id) {
-                g.sheet = None;
-            }
-        }
-        self.project.wires.retain(|_, w| w.sheet != id);
-        self.project.nodes.retain(|_, n| n.sheet != id);
-        self.project.texts.retain(|_, t| t.sheet != id);
-        self.project.fields.retain(|_, f| f.sheet != id);
-        self.project.images.retain(|_, im| im.sheet != id);
-        self.project.shapes.retain(|_, s| s.sheet != id);
+        self.project.clear_sheet_content(id);
         self.project.sheets.retain(|s| s.id != id);
         self.open_sheets.retain(|x| *x != id);
         self.project.touch();
@@ -2440,7 +2452,7 @@ impl App {
         if let Some(k) = self.hi_net {
             for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
                 if self.derived.pot_of_node.get(&w.a) == Some(&k) {
-                    let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                    let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
                     pen.line([a.x, a.y], [b.x, b.y], 0.7, NET_HI);
                 }
             }
@@ -2460,8 +2472,7 @@ impl App {
                 }
             }
             Some(Sel::Wire(w)) => {
-                if let Some(wr) = self.project.wires.get(&w) {
-                    let (a, b) = (&self.project.nodes[&wr.a], &self.project.nodes[&wr.b]);
+                if let Some((a, b)) = self.project.wires.get(&w).and_then(|wr| Some((self.project.nodes.get(&wr.a)?, self.project.nodes.get(&wr.b)?))) {
                     pen.line([a.x, a.y], [b.x, b.y], 0.6, SEL);
                 }
             }
@@ -3050,7 +3061,8 @@ impl App {
     pub(crate) fn recover_dialog(&mut self, ctx: &egui::Context) {
         let Some(snap) = self.recover.clone() else { return };
         let mut choice = None;
-        crate::dialog::Dialog::new("Recover Unsaved Work").show(ctx, |ui| {
+        let mut open = true;
+        crate::dialog::Dialog::new("Recover Unsaved Work").open(&mut open).show(ctx, |ui| {
             ui.set_max_width(440.0);
             ui.label(format!(
                 "Ohmline closed before project '{}' was saved. A recovery copy was kept {}.",
@@ -3090,6 +3102,12 @@ impl App {
                 self.recover = None;
                 crate::autosave::clear();
                 self.log("I - Recovery copy discarded");
+            }
+            // × or Esc: neither restored nor deleted; the copy stays until this session's
+            // own unsaved work replaces it
+            _ if !open => {
+                self.recover = None;
+                self.log("I - Recovery copy left in place; unsaved changes made from now on replace it");
             }
             _ => {}
         }
@@ -3260,6 +3278,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         #[cfg(target_arch = "wasm32")]
         self.poll_web(&ctx);
+        if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
+            self.edit_step = None;
+        }
         self.handle_keys(&ctx);
         self.refresh();
         self.autosave_tick(&ctx);
@@ -3509,6 +3530,31 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_edits_of_one_field_make_one_undo_step() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let n = app.undo.len();
+        app.checkpoint_edit("inspector:1");
+        app.checkpoint_edit("inspector:1");
+        assert_eq!(app.undo.len(), n + 1, "keystrokes of one field: one step");
+        app.checkpoint_edit("text_style");
+        assert_eq!(app.undo.len(), n + 2, "another field: a step of its own");
+        app.checkpoint();
+        app.checkpoint_edit("text_style");
+        assert_eq!(app.undo.len(), n + 4, "after another action the field starts a new step");
+    }
+
+    #[test]
+    fn reset_highlight_clears_highlighted_symbols_too() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.hi_gates = app.project.gates.keys().copied().take(2).collect();
+        app.hi_net = Some(0);
+        app.run_key_cmd(crate::keymap::Cmd::ResetHighlight, true, &ctx);
+        assert!(app.hi_gates.is_empty() && app.hi_net.is_none());
+    }
+
     #[test]
     fn translation_edits_clear_redo_once_and_checkpoint_each_field() {
         let ctx = eframe::egui::Context::default();
@@ -4407,7 +4453,7 @@ mod tests {
         let low = place(&mut app, [100.0, 120.0]);
         let pins_of = |app: &super::App, g: crate::model::Id| {
             let mut v: Vec<[f32; 2]> = app.gate_pin_positions(&app.project.gates[&g]).into_iter().map(|p| p.1).collect();
-            v.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+            v.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
             v
         };
         let (tp, lp) = (pins_of(&app, top), pins_of(&app, low));

@@ -80,7 +80,8 @@ impl App {
                 if item(ui, "Open...", &crate::keymap::label(crate::keymap::Cmd::Open), true) {
                     self.file_cmd(crate::app::FileAct::Open, &ui.ctx().clone());
                 }
-                if item(ui, "Close", &crate::keymap::label(crate::keymap::Cmd::CloseSheet), true) {
+                // closes the project; Ctrl+F4 (Close Sheet) is a different command
+                if item(ui, "Close", "", true) {
                     self.file_cmd(crate::app::FileAct::Close, &ui.ctx().clone());
                 }
                 if item(ui, "Save", &crate::keymap::label(crate::keymap::Cmd::Save), true) {
@@ -180,9 +181,8 @@ impl App {
                 if item(ui, "Unconnect Keep Signals", "", gate) {
                     self.unconnect_selected();
                 }
-                if item(ui, "Unconnect Delete Signals", "", gate) {
-                    self.unconnect_selected();
-                }
+                // not built yet: it did the same as "Keep Signals"
+                planned(ui, "Unconnect Delete Signals", "");
                 planned(ui, "Unconnect Conductors/Hoses/Tubes", "");
                 ui.add_enabled_ui(false, |ui| {
                     ui.menu_button("Node", |_ui| {});
@@ -971,8 +971,7 @@ impl App {
                 self.place_next_unplaced();
             }
             if comp_gate && item(ui, "Highlight all symbols", "", true) {
-                if let Some(Sel::Gate(g)) = self.sel {
-                    let dev = self.project.gates[&g].device;
+                if let Some(dev) = match self.sel { Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device), _ => None } {
                     self.hi_gates = self.project.device_gates(dev).iter().filter(|x| x.sheet.is_some()).map(|x| x.id).collect();
                 }
             }
@@ -982,7 +981,7 @@ impl App {
             // Jump: the other placed symbols of the device (master <-> slaves), or the other
             // occurrences of a signal reference
             let targets: Vec<(String, Id)> = match self.sel {
-                Some(Sel::Gate(g)) => {
+                Some(Sel::Gate(g)) if self.project.gates.contains_key(&g) => {
                     let gi = self.project.gates[&g].clone();
                     let dev = self.project.devices.get(&gi.device).cloned();
                     let is_sig = dev.as_ref().and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
@@ -1032,7 +1031,7 @@ impl App {
                 self.props = Some(Props::Sheet(self.cur_sheet));
             }
             let is_term = match self.sel {
-                Some(Sel::Gate(g)) => self.project.devices.get(&self.project.gates[&g].device).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false),
+                Some(Sel::Gate(g)) => self.project.gates.get(&g).and_then(|g| self.project.devices.get(&g.device)).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false),
                 _ => false,
             };
             if is_term && item(ui, "Cabling Table...", "", true) {

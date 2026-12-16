@@ -629,14 +629,37 @@ impl Project {
         changed | (self.strips.len() != before)
     }
 
-    /// Rename or move a whole strip: the strip and every terminal of it.
-    pub fn rename_strip(&mut self, sid: Id, name: &str, hla: &str, loc: &str) {
-        let Some(s) = self.strips.get_mut(&sid) else { return };
+    /// Remove everything drawn on sheet `id` (not the sheet itself); its symbols become
+    /// unplaced.
+    pub fn clear_sheet_content(&mut self, id: Id) {
+        for g in self.gates.values_mut() {
+            if g.sheet == Some(id) {
+                g.sheet = None;
+            }
+        }
+        self.wires.retain(|_, w| w.sheet != id);
+        self.nodes.retain(|_, n| n.sheet != id);
+        self.texts.retain(|_, t| t.sheet != id);
+        self.fields.retain(|_, f| f.sheet != id);
+        self.images.retain(|_, im| im.sheet != id);
+        self.shapes.retain(|_, s| s.sheet != id);
+        self.change_marks.retain(|m| m.sheet != id);
+        self.sheet_attrs.remove(&id);
+    }
+
+    /// Rename or move a whole strip: the strip and every terminal of it. Refused (false) when
+    /// another strip already has that designation (M22: the two would merge into one).
+    pub fn rename_strip(&mut self, sid: Id, name: &str, hla: &str, loc: &str) -> bool {
+        if self.strips.values().any(|o| o.id != sid && (o.name.as_str(), o.hla.as_str(), o.loc.as_str()) == (name, hla, loc)) {
+            return false;
+        }
+        let Some(s) = self.strips.get_mut(&sid) else { return false };
         (s.name, s.hla, s.loc) = (name.to_string(), hla.to_string(), loc.to_string());
         for d in self.devices.values_mut().filter(|d| d.parent == Some(sid)) {
             (d.name, d.hla, d.loc) = (name.to_string(), hla.to_string(), loc.to_string());
         }
         self.touch();
+        true
     }
 }
 
@@ -983,7 +1006,8 @@ impl Library {
     }
     /// Store or update a symbol in the library (bumps version if `name` already exists; G40).
     pub fn save_symbol(&mut self, mut s: SymbolDef) -> u32 {
-        if let Some(existing) = self.symbols.iter_mut().find(|x| x.name == s.name) {
+        // M20: the newest version is the one replaced (several can be kept)
+        if let Some(existing) = self.symbols.iter_mut().filter(|x| x.name == s.name).max_by_key(|x| x.version) {
             s.version = existing.version + 1;
             *existing = s;
             existing.version
@@ -2346,7 +2370,8 @@ impl AttrDef {
             Some('u') => (&t[..t.len() - 1], 1e-6),
             _ => (t, 1.0),
         };
-        t.trim().replace(',', ".").parse::<f64>().ok().map(|x| x * k)
+        // M22: "NaN" and "inf" parse as f64 but are no values
+        t.trim().replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite()).map(|x| x * k)
     }
     /// Why a value doesn't fit the definition (an empty value always fits).
     pub fn check(&self, v: &str) -> Result<(), String> {
@@ -3336,9 +3361,15 @@ impl Project {
         }
         let s = &self.settings;
         let is_sig = self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
-        // which = and + parts the full text carries (shortened ones are already gone)
-        let shown_hla = !dev.hla.is_empty() && full.contains(&format!("{}{}", s.sep_hla, dev.hla));
-        let shown_loc = !dev.loc.is_empty() && full.contains(&format!("{}{}", s.sep_loc, dev.loc));
+        // which = and + parts the full text carries: those `designation_at` does not shorten
+        // (M22: decided the same way, not by looking for them in the text)
+        let (ah, al) = match sheet {
+            Some(sh) if s.shorten_designation => self.area_at(sh, at),
+            _ => (String::new(), String::new()),
+        };
+        let shortened = s.shorten_designation && sheet.is_some();
+        let shown_hla = !dev.hla.is_empty() && !(shortened && dev.hla == ah);
+        let shown_loc = !dev.loc.is_empty() && !(shortened && dev.loc == al);
         let mut out = String::new();
         if shown_hla && !dev.hide_hla {
             out += &s.sep_hla;
@@ -3740,6 +3771,37 @@ impl Project {
         out
     }
 
+    /// A strip's designation (=HLA+LOC-NAME).
+    pub fn strip_designation(&self, st: &Strip) -> String {
+        let s = &self.settings;
+        let mut out = String::new();
+        if !st.hla.is_empty() {
+            out += &s.sep_hla;
+            out += &st.hla;
+        }
+        if !st.loc.is_empty() {
+            out += &s.sep_loc;
+            out += &st.loc;
+        }
+        out += &s.sep_dev;
+        out += &st.name;
+        out
+    }
+
+    /// Write the number `no` on every pin of a terminal (also those still showing the
+    /// component's own pin names), without the clash check of `set_terminal_number`.
+    pub fn write_terminal_number(&mut self, dev: Id, no: &str) {
+        let pins: Vec<u32> = self.devices.get(&dev).and_then(|d| self.device_comp(d)).map(|c| c.pins.iter().map(|p| p.no).collect()).unwrap_or_default();
+        if let Some(d) = self.devices.get_mut(&dev) {
+            for p in pins {
+                d.pin_names.insert(p, no.to_string());
+            }
+            for v in d.pin_names.values_mut() {
+                *v = no.to_string();
+            }
+        }
+    }
+
     pub fn pin_name(&self, dev: &Device, pin_no: u32) -> String {
         if let Some(n) = dev.pin_names.get(&pin_no) {
             return n.clone();
@@ -3879,8 +3941,37 @@ impl Project {
     }
 
     pub fn delete_device(&mut self, dev: Id) {
-        self.devices.remove(&dev);
+        let parent = self.devices.remove(&dev).and_then(|d| d.parent);
         self.gates.retain(|_, g| g.device != dev);
+        // nothing may point at the device afterwards: its assembly parts move up to its own
+        // parent, FROM references lose their link, wire numbers / orders, plate placements and
+        // cable core ends that named it go
+        for d in self.devices.values_mut() {
+            if d.parent == Some(dev) {
+                d.parent = parent;
+                if parent.is_none() {
+                    d.no_bom = false;
+                }
+            }
+            if d.sig_link == Some(dev) {
+                d.sig_link = None;
+            }
+        }
+        self.wire_numbers.retain(|w| w.ends.iter().all(|e| e.0 != dev));
+        self.wire_orders.retain(|o| o.pins.iter().all(|e| e.0 != dev));
+        for pl in self.plates.iter_mut() {
+            pl.placed.retain(|x| x.device != dev);
+        }
+        for c in self.cables.values_mut() {
+            for core in c.cores.iter_mut() {
+                if core.from.as_ref().map(|r| r.device == dev).unwrap_or(false) {
+                    core.from = None;
+                }
+                if core.to.as_ref().map(|r| r.device == dev).unwrap_or(false) {
+                    core.to = None;
+                }
+            }
+        }
         self.touch();
     }
 
@@ -3915,10 +4006,24 @@ impl Project {
     /// Devices Purge Unused Objects removes: none of their symbols is on a sheet and they are
     /// not marked "Don't purge if device is unused".
     pub fn unused_devices(&self) -> Vec<Id> {
+        // used: a symbol on a sheet, or (an assembly) a used part under it
+        let mut used: BTreeSet<Id> = self.gates.values().filter(|g| g.sheet.is_some()).map(|g| g.device).collect();
+        let placed: Vec<Id> = used.iter().copied().collect();
+        for mut id in placed {
+            let mut hops = 0;
+            while let Some(p) = self.devices.get(&id).and_then(|d| d.parent).filter(|p| self.devices.contains_key(p)) {
+                if !used.insert(p) || hops > 64 {
+                    break;
+                }
+                id = p;
+                hops += 1;
+            }
+        }
+        let keep = |v: &String| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "yes" | "true" | "y" | "ja");
         self.devices
             .values()
-            .filter(|d| self.gates.values().filter(|g| g.device == d.id).all(|g| g.sheet.is_none()))
-            .filter(|d| d.attributes.get("Don't purge").map(|v| v != "1").unwrap_or(true))
+            .filter(|d| !used.contains(&d.id))
+            .filter(|d| !d.attributes.get("Don't purge").map(keep).unwrap_or(false))
             .map(|d| d.id)
             .collect()
     }
@@ -3969,26 +4074,51 @@ impl Project {
         }
         let pins = crate::engine::pin_points(self);
         let live_pin = |sheet: Id, pos: [f32; 2]| pins.iter().any(|pp| !devs.contains(&pp.device) && pp.sheet == sheet && (pp.pos[0] - pos[0]).abs() < 0.05 && (pp.pos[1] - pos[1]).abs() < 0.05);
-        let mut stack: Vec<Id> = pins.iter().filter(|pp| devs.contains(&pp.device)).filter_map(|pp| self.node_at(pp.sheet, pp.pos)).collect();
+        let starts: BTreeSet<Id> = pins
+            .iter()
+            .filter(|pp| devs.contains(&pp.device) && !live_pin(pp.sheet, pp.pos))
+            .filter_map(|pp| self.node_at(pp.sheet, pp.pos))
+            .collect();
+        let degree = |n: Id, wires: &BTreeMap<Id, Wire>| wires.values().filter(|w| w.a == n || w.b == n).count();
+        // Each branch leaving an option pin runs over corners up to a live pin, a junction or a
+        // dead end. A pin with two or more branches to live parts sits in the middle of a line
+        // (A – option – B): those branches stay so that A and B keep their connection.
         let mut gone: BTreeSet<Id> = BTreeSet::new();
-        let mut seen: BTreeSet<Id> = BTreeSet::new();
-        while let Some(n) = stack.pop() {
-            if !seen.insert(n) {
-                continue;
+        for &n in &starts {
+            let mut branches: Vec<(Vec<Id>, bool)> = vec![];
+            for first in self.wires.values().filter(|w| w.a == n || w.b == n).map(|w| w.id).collect::<Vec<_>>() {
+                let (mut cur, mut wid) = (n, first);
+                let mut path = vec![];
+                let live = loop {
+                    if path.contains(&wid) {
+                        break false;
+                    }
+                    path.push(wid);
+                    let w = &self.wires[&wid];
+                    let m = if w.a == cur { w.b } else { w.a };
+                    let Some(mn) = self.nodes.get(&m) else { break false };
+                    if live_pin(mn.sheet, [mn.x, mn.y]) {
+                        break true;
+                    }
+                    if starts.contains(&m) {
+                        break false;
+                    }
+                    match degree(m, &self.wires) {
+                        1 => break false,
+                        2 => {
+                            let Some(next) = self.wires.values().find(|x| x.id != wid && (x.a == m || x.b == m)).map(|x| x.id) else { break false };
+                            cur = m;
+                            wid = next;
+                        }
+                        _ => break true,
+                    }
+                };
+                branches.push((path, live));
             }
-            let here: Vec<Id> = self.wires.values().filter(|w| (w.a == n || w.b == n) && !gone.contains(&w.id)).map(|w| w.id).collect();
-            for wid in here {
-                gone.insert(wid);
-                let w = &self.wires[&wid];
-                let m = if w.a == n { w.b } else { w.a };
-                let Some(mn) = self.nodes.get(&m) else { continue };
-                if live_pin(mn.sheet, [mn.x, mn.y]) {
-                    continue;
-                }
-                let left = self.wires.values().filter(|w| (w.a == m || w.b == m) && !gone.contains(&w.id)).count();
-                // a corner leads on; a junction (2+ remaining) is where the branch meets the rest
-                if left == 1 {
-                    stack.push(m);
+            let live_n = branches.iter().filter(|b| b.1).count();
+            for (path, live) in branches {
+                if !(live && live_n >= 2) {
+                    gone.extend(path);
                 }
             }
         }
@@ -4067,7 +4197,17 @@ impl Project {
     }
 
     fn unpark_option(&mut self, k: usize) -> (usize, usize) {
-        let parked = std::mem::take(&mut self.options[k].parked);
+        let mut parked = std::mem::take(&mut self.options[k].parked);
+        // sheets deleted meanwhile: their lines are gone, the symbols come back unplaced
+        let sheets: BTreeSet<Id> = self.sheets.iter().map(|s| s.id).collect();
+        parked.nodes.retain(|n| sheets.contains(&n.sheet));
+        let nodes_ok: BTreeSet<Id> = parked.nodes.iter().map(|n| n.id).chain(self.nodes.keys().copied()).collect();
+        parked.wires.retain(|w| sheets.contains(&w.sheet) && nodes_ok.contains(&w.a) && nodes_ok.contains(&w.b));
+        for g in parked.gates.iter_mut() {
+            if g.sheet.map(|s| !sheets.contains(&s)).unwrap_or(false) {
+                g.sheet = None;
+            }
+        }
         let r = (parked.devices.len(), parked.wires.len());
         for n in parked.nodes {
             if self.nodes.contains_key(&n.id) {
@@ -4165,7 +4305,7 @@ impl Project {
                 .collect();
             let mut chain = vec![a];
             let mut inner = inner;
-            inner.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+            inner.sort_by(|x, y| x.0.total_cmp(&y.0));
             chain.extend(inner.into_iter().map(|x| x.1));
             chain.push(b);
             for pair in chain.windows(2) {
@@ -4504,7 +4644,7 @@ impl Project {
                 lines.entry((p.pos[axis] * 20.0).round() as i64).or_default().push(p);
             }
             for list in lines.values_mut() {
-                list.sort_by(|x, y| x.pos[other].partial_cmp(&y.pos[other]).unwrap());
+                list.sort_by(|x, y| x.pos[other].total_cmp(&y.pos[other]));
                 for w in list.windows(2) {
                     let (p, q) = (w[0], w[1]);
                     if p.gate == q.gate {
@@ -5095,19 +5235,7 @@ impl Project {
                 }
             }
         }
-        if let Some(t) = self.devices.get_mut(&dev_id) {
-            if t.pin_names.is_empty() {
-                if let Some(c) = self.library.component(&t.component, t.comp_version) {
-                    for p in &c.pins {
-                        t.pin_names.insert(p.no, new_no.to_string());
-                    }
-                }
-            } else {
-                for v in t.pin_names.values_mut() {
-                    *v = new_no.to_string();
-                }
-            }
-        }
+        self.write_terminal_number(dev_id, new_no);
         self.touch();
         Ok(())
     }

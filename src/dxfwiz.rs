@@ -28,6 +28,10 @@ pub(crate) struct DxfWizard {
 }
 
 impl DxfWizard {
+    /// The largest scale at which the drawing fits an area of `size` mm.
+    fn fit_to(&mut self, size: [f32; 2]) {
+        self.fit = (size[0] / self.group.w.max(0.1)).min(size[1] / self.group.h.max(0.1)).max(1e-4);
+    }
     #[cfg(test)]
     pub(crate) fn scale_for_test(&mut self, k: f32) -> f32 {
         self.scale = k;
@@ -75,7 +79,7 @@ impl App {
         }
         let sf = self.project.sheet_frame(self.cur_sheet);
         let (_, size) = drawing_area(&sf);
-        w.fit = (size[0] / w.group.w.max(0.1)).min(size[1] / w.group.h.max(0.1)).max(1e-4);
+        w.fit_to(size);
         w.scale = w.fit.min(1.0);
         w.x = ((size[0] - w.group.w * w.scale) / 2.0).max(0.0);
         w.y = ((size[1] - w.group.h * w.scale) / 2.0).max(0.0);
@@ -206,6 +210,11 @@ impl App {
         });
         if reparse {
             let _ = w.load();
+            // M25: the drawing's size changed with it: scale and offsets stay on the sheet
+            w.fit_to(asize);
+            w.scale = w.scale.min(w.fit);
+            w.x = w.x.clamp(0.0, (asize[0] - w.group.w * w.scale).max(0.0));
+            w.y = w.y.clamp(0.0, (asize[1] - w.group.h * w.scale).max(0.0));
         }
         if ok {
             self.apply_dxf_wizard(&w);

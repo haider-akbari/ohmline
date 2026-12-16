@@ -22,17 +22,17 @@ impl App {
             let names: Vec<String> = self.clipboard.iter().filter_map(|c| self.project.devices.get(&c.dev_key).map(|d| self.project.designation(d))).collect();
             ctx.copy_text(format!("Ohmline symbols: {}", names.join(", ")));
         }
+        // U7: only a focused text field takes the keys. A button, check box or combo box that
+        // was clicked last keeps egui's keyboard focus, and used to swallow C, R, Del… until
+        // Esc cleared it.
+        if ctx.text_edit_focused() || self.key_capture.is_some() {
+            return;
+        }
         if ctx.input(|i| i.modifiers.command && !i.modifiers.shift && !i.modifiers.alt && i.key_pressed(Key::K)) {
             self.show_cmd_palette = !self.show_cmd_palette;
             if self.show_cmd_palette {
                 self.cmd_palette_query.clear();
             }
-            return;
-        }
-        // U7: only a focused text field takes the keys. A button, check box or combo box that
-        // was clicked last keeps egui's keyboard focus, and used to swallow C, R, Del… until
-        // Esc cleared it.
-        if ctx.text_edit_focused() {
             return;
         }
         // W3: while a dialog is open, the drawing takes keys only after it was clicked again;
@@ -188,7 +188,10 @@ impl App {
             }
             Cmd::Properties if has_sheet => self.open_props_for_sel(),
             Cmd::Search => self.show_search = true,
-            Cmd::ResetHighlight => self.hi_net = None,
+            Cmd::ResetHighlight => {
+                self.hi_net = None;
+                self.hi_gates.clear();
+            }
             Cmd::Refresh => {
                 self.project.touch();
                 self.refresh();
@@ -220,14 +223,14 @@ impl App {
     pub(crate) fn abort(&mut self) {
         self.place_queue.clear();
         self.status_note = None;
+        // the snapshots keep their own revision: a project that was saved stays saved, and the
+        // derived data (made for a later revision) is rebuilt
         if let Some(wd) = self.wdrag.take() {
             self.project = wd.before;
-            self.project.touch();
         }
         if let Some(d) = self.drag.take() {
             if d.follow {
                 self.project = d.before;
-                self.project.touch();
             }
         }
         if let Tool::Wire(pts) = &self.tool {
@@ -603,10 +606,10 @@ impl App {
             self.log("I - Select symbols to copy");
             return false;
         }
-        let g0 = self.project.gates[&ids[0]].clone();
+        let Some(g0) = self.project.gates.get(&ids[0]).cloned() else { return false };
         let mut items = vec![];
         for gid in ids {
-            let g = &self.project.gates[&gid];
+            let Some(g) = self.project.gates.get(&gid) else { continue };
             let Some(d) = self.project.devices.get(&g.device) else { continue };
             items.push(ClipItem {
                 dev_key: d.id,
@@ -877,7 +880,6 @@ impl App {
                 }
             } else if !commit {
                 self.project = d.before;
-                self.project.touch();
             }
         }
     }
@@ -1012,6 +1014,11 @@ impl App {
                                 Some(Sel::Image(iid)) => {
                                     self.clear_selection();
                                     self.sel = Some(Sel::Image(iid));
+                                    self.begin_move(o, false);
+                                }
+                                Some(Sel::Shape(sid)) => {
+                                    self.clear_selection();
+                                    self.sel = Some(Sel::Shape(sid));
                                     self.begin_move(o, false);
                                 }
                                 _ => self.rubber = Some((o, o)),
@@ -1149,6 +1156,19 @@ impl App {
                                     }
                                 }
                                 _ => {}
+                            }
+                            // the primary object left the selection: one of the others of any
+                            // kind takes its place, so the rest stays selected
+                            if self.sel.is_none() {
+                                self.sel = self
+                                    .extra_sel
+                                    .pop()
+                                    .map(Sel::Gate)
+                                    .or_else(|| self.extra_wires.pop().map(Sel::Wire))
+                                    .or_else(|| self.extra_texts.pop().map(Sel::Text))
+                                    .or_else(|| self.extra_fields.pop().map(Sel::Field))
+                                    .or_else(|| self.extra_shapes.pop().map(Sel::Shape))
+                                    .or_else(|| self.extra_images.pop().map(Sel::Image));
                             }
                         } else {
                             self.clear_selection();
@@ -1676,7 +1696,7 @@ impl App {
             .filter(|n| n.sheet == self.cur_sheet && !pins.contains(&pin_key(n.sheet, [n.x, n.y])))
             .map(|n| (dist2([n.x, n.y], mm).sqrt(), n.id))
             .filter(|(d, _)| *d < tol)
-            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|x| x.1)
     }
 
@@ -1737,8 +1757,7 @@ impl App {
             return;
         }
         if let Some(Sel::Wire(w)) = self.hit(mm) {
-            let wr = &self.project.wires[&w];
-            let (a, b) = (&self.project.nodes[&wr.a], &self.project.nodes[&wr.b]);
+            let Some((a, b)) = self.project.wires.get(&w).and_then(|wr| Some((self.project.nodes.get(&wr.a)?, self.project.nodes.get(&wr.b)?))) else { return };
             let icon = if (a.y - b.y).abs() < 0.01 {
                 egui::CursorIcon::ResizeVertical
             } else if (a.x - b.x).abs() < 0.01 {
@@ -2440,10 +2459,10 @@ impl App {
             .filter(|p| self.project.node_at(sheet, p.pos).is_none())
             .map(|p| p.pos)
             .collect();
-        v.sort_by(|p, q| (p[0], p[1]).partial_cmp(&(q[0], q[1])).unwrap());
+        v.sort_by(|p, q| p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1])));
         v.dedup_by(|p, q| dist2(*p, *q) < 1e-4);
         let k = if batch_row_is_horizontal(&v) { 0 } else { 1 };
-        v.sort_by(|p, q| p[k].partial_cmp(&q[k]).unwrap());
+        v.sort_by(|p, q| p[k].total_cmp(&q[k]));
         v
     }
 
@@ -2478,7 +2497,7 @@ impl App {
                 .filter(|p| p.sheet == sheet && !pins.iter().any(|q| dist2(*q, p.pos) < 1e-4))
                 .map(|p| p.pos)
                 .filter(|p| if horizontal { (p[1] - e[1]).abs() < 0.05 && (p[0] - e[0]).abs() <= g } else { (p[0] - e[0]).abs() < 0.05 && (p[1] - e[1]).abs() <= g })
-                .min_by(|p, q| dist2(*p, e).partial_cmp(&dist2(*q, e)).unwrap());
+                .min_by(|p, q| dist2(*p, e).total_cmp(&dist2(*q, e)));
             if let Some(p) = near {
                 *path.last_mut().unwrap() = p;
             }
@@ -2494,9 +2513,12 @@ impl App {
         let mut km = keymap::get();
         let mut changed = false;
         // the key for the command waiting for one
-        if let Some(c) = self.key_capture {
+        // (not while the filter box is being typed in)
+        if let Some(c) = self.key_capture.filter(|_| !ctx.text_edit_focused()) {
             if let Some((key, m)) = keymap::pressed_key(ctx) {
                 if key == Key::Escape {
+                    // Esc cancels the capture only; the window stays open
+                    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
                     self.key_capture = None;
                 } else if Shortcut::reserved(key) {
                     self.log("W - Esc and the arrow keys keep their meaning");

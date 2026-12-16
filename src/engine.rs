@@ -211,7 +211,8 @@ fn build_conductors(
         groups.entry(uf.find(k)).or_default().push(k);
     }
     // graph of nodes and pins for the paths: edges carry the wire segment, if any
-    let close = |s1: Id, a: [f32; 2], s2: Id, b: [f32; 2]| s1 == s2 && (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    // the same 0.05 mm grid `compute` joins pins and nodes on (`pin_key`)
+    let close = |s1: Id, a: [f32; 2], s2: Id, b: [f32; 2]| crate::model::pin_key(s1, a) == crate::model::pin_key(s2, b);
     #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
     enum V {
         Pin(usize),
@@ -847,7 +848,7 @@ pub fn sync_signal_refs(p: &mut Project, d: &Derived) -> bool {
         // the number of the wire running into the reference: the one ending at it, else the
         // one drawn on the segment that touches it (not just any wire of the connection)
         let pp = &d.pins[i];
-        let touches = |w: &Wire| [w.a, w.b].iter().filter_map(|n| p.nodes.get(n)).any(|n| n.sheet == pp.sheet && (n.x - pp.pos[0]).abs() < 0.01 && (n.y - pp.pos[1]).abs() < 0.01);
+        let touches = |w: &Wire| [w.a, w.b].iter().filter_map(|n| p.nodes.get(n)).any(|n| crate::model::pin_key(n.sheet, [n.x, n.y]) == crate::model::pin_key(pp.sheet, pp.pos));
         let mut at_ref: Vec<usize> = d.conductors_of_pin.get(&i).cloned().unwrap_or_default();
         if at_ref.is_empty() {
             at_ref = d
@@ -894,7 +895,10 @@ pub fn sync_signal_refs(p: &mut Project, d: &Derived) -> bool {
                 }
             }
             // the TO was deleted: keep the name, drop the link
-            None => p.devices.get_mut(&f).unwrap().sig_link = None,
+            None => {
+                p.devices.get_mut(&f).unwrap().sig_link = None;
+                changed = true;
+            }
         }
     }
     if changed {
@@ -917,7 +921,9 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         .filter(|x| x.sheet.is_some())
         .filter_map(|x| {
             let d = p.devices.get(&x.device)?;
-            if d.name != dev.name || p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true) {
+            // M21: unnamed references are not one signal: only a linked pair belongs together
+            let same_signal = if dev.name.is_empty() { d.id == dev.id || d.sig_link == Some(dev.id) || dev.sig_link == Some(d.id) } else { d.name == dev.name };
+            if !same_signal || p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true) {
                 return None;
             }
             Some((p.sheet_index(x.sheet.unwrap()), (x.x * 100.0) as i64, (x.y * 100.0) as i64, x, sig_dir(p, d)))
@@ -1190,11 +1196,9 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     }
     for g in &new_comp.gates {
         if let Some(s) = lib.symbol(&g.symbol) {
-            if let Some(pos) = p_sim.library.symbols.iter().position(|x| x.name == g.symbol) {
-                p_sim.library.symbols[pos] = s.clone();
-            } else {
-                p_sim.library.symbols.push(s.clone());
-            }
+            // M20: every version goes, so the one looked up (the newest) is the library's
+            p_sim.library.symbols.retain(|x| x.name != g.symbol);
+            p_sim.library.symbols.push(s.clone());
         }
     }
     let have: BTreeSet<u32> = p_sim.device_gates(dev_id).iter().map(|g| g.gate_no).collect();
@@ -1571,22 +1575,40 @@ fn run_checks(p: &Project, d: &mut Derived) {
     // net loops (G20): when allow_net_loops is false, flag wire nets whose segment graph has a cycle
     if !p.settings.allow_net_loops {
         for (k, wn) in d.wirenets.iter().enumerate() {
-            let mut nodes = std::collections::BTreeSet::new();
-            let mut edges = 0usize;
+            // a segment joining two nodes that are already joined closes a loop (union-find,
+            // so a loop is found however many separate pieces the net has)
+            let mut parent: HashMap<Id, Id> = HashMap::new();
+            fn root(parent: &mut HashMap<Id, Id>, mut x: Id) -> Id {
+                while let Some(&p) = parent.get(&x) {
+                    if p == x {
+                        break;
+                    }
+                    let gp = parent.get(&p).copied().unwrap_or(p);
+                    parent.insert(x, gp);
+                    x = p;
+                }
+                x
+            }
+            let mut looped = false;
             let mut first_sheet = None;
             let mut first_at = None;
             for wid in &wn.wires {
                 if let Some(w) = p.wires.get(wid) {
-                    nodes.insert(w.a);
-                    nodes.insert(w.b);
-                    edges += 1;
+                    parent.entry(w.a).or_insert(w.a);
+                    parent.entry(w.b).or_insert(w.b);
+                    let (ra, rb) = (root(&mut parent, w.a), root(&mut parent, w.b));
+                    if ra == rb {
+                        looped = true;
+                    } else {
+                        parent.insert(ra, rb);
+                    }
                     if first_sheet.is_none() {
                         first_sheet = Some(w.sheet);
                         first_at = p.nodes.get(&w.a).map(|n| [n.x, n.y]);
                     }
                 }
             }
-            if !nodes.is_empty() && edges >= nodes.len() {
+            if looped {
                 let net_num = wirenet_number(d, k).unwrap_or("?");
                 out.push(Check {
                     severity: Severity::Warning,
@@ -2097,6 +2119,119 @@ mod tests {
     }
 
     #[test]
+    fn purge_keeps_assemblies_with_placed_parts_and_any_yes_on_dont_purge() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let k1 = p.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let head = p.make_assembly(crate::model::AsmHead::New { name: "A1".into(), part_number: String::new(), supplier: String::new(), description: String::new() }, &[k1], true, false).unwrap();
+        assert!(p.device_gates(head).is_empty(), "a new assembly head has no symbol of its own");
+        assert!(!p.unused_devices().contains(&head), "its part is placed, so the assembly is used");
+        let s1 = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let g = p.device_gates(s1)[0].id;
+        p.delete_symbol(g, false);
+        for v in ["yes", "True", "Y"] {
+            p.devices.get_mut(&s1).unwrap().attributes.insert("Don't purge".into(), v.into());
+            assert!(!p.unused_devices().contains(&s1), "{v}");
+        }
+        p.devices.get_mut(&s1).unwrap().attributes.insert("Don't purge".into(), "no".into());
+        assert!(p.unused_devices().contains(&s1));
+    }
+
+    #[test]
+    fn deleting_a_device_leaves_no_references_to_it() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let k1 = p.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let s1 = p.devices.values().find(|d| d.name == "S1").unwrap().id;
+        let head = p.make_assembly(crate::model::AsmHead::Device(k1), &[s1], true, false).unwrap();
+        assert_eq!(p.devices[&s1].parent, Some(head));
+        let other = p.devices.keys().copied().find(|&d| d != k1 && d != s1).unwrap();
+        p.devices.get_mut(&other).unwrap().sig_link = Some(k1);
+        p.wire_numbers.push(crate::model::WireNo { ends: [(k1, 1), (s1, 1)], number: "W1".into() });
+        p.wire_orders.push(crate::model::WireOrder { pins: vec![(s1, 2), (k1, 2)] });
+        p.delete_device(k1);
+        assert_eq!(p.devices[&s1].parent, None);
+        assert!(!p.devices[&s1].no_bom, "no longer supplied with an assembly");
+        assert_eq!(p.devices[&other].sig_link, None);
+        assert!(p.wire_numbers.iter().all(|w| w.ends.iter().all(|e| e.0 != k1)));
+        assert!(p.wire_orders.iter().all(|o| o.pins.iter().all(|e| e.0 != k1)));
+    }
+
+    #[test]
+    fn switching_off_an_option_keeps_a_line_running_through_its_pin() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let mut ts = vec![];
+        for (k, x) in [300.0f32, 340.0, 380.0].into_iter().enumerate() {
+            let t = p.add_terminal("TB-2.5-GY", 1, "X9", "", "").unwrap();
+            let gid = p.device_gates(t)[0].id;
+            let g = p.gates.get_mut(&gid).unwrap();
+            g.sheet = Some(s2);
+            g.x = x;
+            g.y = 250.0;
+            let _ = k;
+            ts.push(t);
+        }
+        let pins = pin_points(&p);
+        let top = |dev: Id| pins.iter().filter(|pp| pp.device == dev).map(|pp| pp.pos).fold([0.0f32, f32::MAX], |a, b| if b[1] < a[1] { b } else { a });
+        let (a, b, c) = (top(ts[0]), top(ts[1]), top(ts[2]));
+        p.add_wire_path(s2, &[a, b]);
+        p.add_wire_path(s2, &[b, c]);
+        let pin_of = |p: &Project, d: &Derived, dev: Id, at: [f32; 2]| d.pins.iter().position(|pp| pp.device == dev && pin_key(pp.sheet, pp.pos) == pin_key(s2, at)).unwrap();
+        let d = compute(&p);
+        assert_eq!(d.pot_of_pin[pin_of(&p, &d, ts[0], a)], d.pot_of_pin[pin_of(&p, &d, ts[2], c)]);
+        p.options.push(crate::model::ProjectOption { name: "Opt".into(), active: true, ..Default::default() });
+        p.devices.get_mut(&ts[1]).unwrap().option = "Opt".into();
+        let wires = p.wires.len();
+        p.set_option_active("Opt", false);
+        assert!(!p.devices.contains_key(&ts[1]));
+        assert_eq!(p.wires.len(), wires, "the line through the option's pin stays");
+        let d = compute(&p);
+        assert_eq!(d.pot_of_pin[pin_of(&p, &d, ts[0], a)], d.pot_of_pin[pin_of(&p, &d, ts[2], c)]);
+        // a sheet deleted while the option is off: its symbols come back unplaced
+        p.options[0].parked.gates.iter_mut().for_each(|g| g.sheet = Some(999_999));
+        p.set_option_active("Opt", true);
+        assert!(p.device_gates(ts[1]).iter().all(|g| g.sheet.is_none()));
+    }
+
+    #[test]
+    fn net_loop_check_finds_a_loop_in_a_net_of_several_pieces() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.settings.allow_net_loops = false;
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let mut node = |p: &mut Project, x: f32, y: f32| {
+            let id = p.alloc();
+            p.nodes.insert(id, crate::model::Node { id, sheet: s2, x, y });
+            id
+        };
+        let sq = [node(&mut p, 300.0, 250.0), node(&mut p, 320.0, 250.0), node(&mut p, 320.0, 270.0), node(&mut p, 300.0, 270.0)];
+        // a second node on the loop's corner (a separate piece of the same net) and a tail
+        let (twin, tail) = (node(&mut p, 300.0, 250.0), node(&mut p, 300.0, 230.0));
+        let mut wire = |p: &mut Project, a: Id, b: Id| {
+            let id = p.alloc();
+            let w = crate::model::Wire { id, sheet: s2, a, b, ..p.wires.values().next().unwrap().clone() };
+            p.wires.insert(id, w);
+        };
+        for i in 0..4 {
+            wire(&mut p, sq[i], sq[(i + 1) % 4]);
+        }
+        wire(&mut p, twin, tail);
+        let d = compute(&p);
+        assert!(d.checks.iter().any(|c| c.text.contains("contains a loop")));
+    }
+
+    #[test]
+    fn a_designation_seen_from_its_strip_drops_hla_and_location_after_a_space() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let (h, l) = (&p.settings.sep_hla, &p.settings.sep_loc);
+        let label = format!("{h}DOL {l}CAB -W1");
+        assert_eq!(crate::listpages::relative_to(&p, &label, "DOL", "CAB"), "-W1");
+    }
+
+    #[test]
     fn g32_deleting_an_inline_symbol_reconnects_when_set() {
         let lib = crate::seed::library();
         for reconnect in [true, false] {
@@ -2387,6 +2522,105 @@ mod tests {
         lib2.components.push(rev_comp);
         let lib_impacts = preview_library_update(&p, &lib2);
         assert!(lib_impacts.iter().any(|i| i.device == s1_id && i.detail.contains("24V")));
+    }
+
+    #[test]
+    fn a_release_sees_graphics_cables_symbol_texts_and_wire_numbers() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let old = p.revisions[0].snapshot.clone();
+        assert!(crate::revision::compare(&p, &old).is_empty());
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let sid = p.alloc();
+        p.shapes.insert(sid, SheetShape { id: sid, sheet: s2, kind: ShapeKind::Line, pts: vec![[10.0, 10.0], [20.0, 10.0]], style: Default::default() });
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        p.gates.get_mut(&gid).unwrap().scale = 1.5;
+        let c = p.cables.keys().next().copied();
+        if let Some(c) = c {
+            p.cables.get_mut(&c).unwrap().length_m += 1.0;
+        }
+        let ch = crate::revision::compare(&p, &old);
+        assert!(ch.iter().any(|c| c.what == "graphic added" && c.sheet == Some(s2)), "{ch:?}");
+        assert!(ch.iter().any(|c| c.what.contains("appearance") && c.sheet == Some(s2)), "{ch:?}");
+        assert_eq!(ch.iter().any(|c| c.what == "cable changed"), c.is_some());
+        // an archive without these objects does not call them all new
+        let mut legacy = old.clone();
+        legacy.full = false;
+        legacy.shapes.clear();
+        legacy.cables.clear();
+        assert!(!crate::revision::compare(&p, &legacy).iter().any(|c| c.object.starts_with("Cable") || c.object == "Graphic"));
+        // wire numbers alone are documented on the sheet the wire is drawn on
+        number_wires(&mut p);
+        let ch = crate::revision::compare(&p, &old);
+        assert!(ch.iter().filter(|c| c.object.starts_with("Wire")).all(|c| c.sheet.is_some()), "{ch:?}");
+    }
+
+    #[test]
+    fn a_cable_type_with_a_name_before_its_cores_gets_its_cores() {
+        let v = crate::wiring::cable_cores("NYM-J 3G1.5");
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[2].color, "GNYE");
+        assert_eq!(v[0].section, "1.5");
+        assert_eq!(crate::wiring::cable_cores("4x2.5").len(), 4);
+    }
+
+    #[test]
+    fn a_strip_part_is_on_every_bill_of_material() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.sync_strips();
+        let sid = *p.strips.keys().next().unwrap();
+        p.strips.get_mut(&sid).unwrap().part_number = "RAIL-35".into();
+        assert!(crate::reports::bom(&p).rows.iter().any(|r| r[2] == "RAIL-35"));
+        assert!(crate::listpages::bom_template_rows(&p).iter().any(|r| r.len() > 2 && r[2] == "RAIL-35"));
+    }
+
+    #[test]
+    fn a_number_attribute_refuses_nan_and_infinity() {
+        let a = AttrDef::new("Current", AttrKind::Number, "A", &[], "");
+        assert!(a.check("2,5").is_ok());
+        for v in ["NaN", "inf", "-infinity"] {
+            assert!(a.check(v).is_err(), "{v}");
+        }
+    }
+
+    #[test]
+    fn unnamed_signal_references_do_not_point_at_each_other() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let refs: Vec<Id> = p.devices.values().filter(|d| p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)).map(|d| d.id).collect();
+        assert!(refs.len() >= 2);
+        for r in &refs {
+            let d = p.devices.get_mut(r).unwrap();
+            d.name.clear();
+            d.sig_link = None;
+        }
+        for g in p.gates.values().filter(|g| refs.contains(&g.device) && g.sheet.is_some()) {
+            assert_eq!(signal_ref_targets(&p, g), "", "{g:?}");
+        }
+    }
+
+    #[test]
+    fn renaming_a_terminal_numbers_every_pin_even_those_without_a_name_yet() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let t = p.strip_terminals_by_designation("-X1")[0];
+        // a two-pin terminal (e.g. a double-level one)
+        let (cn, cv) = (p.devices[&t].component.clone(), p.devices[&t].comp_version);
+        let c = p.library.components.iter_mut().find(|c| c.name == cn && c.version == cv).unwrap();
+        let mut second = c.pins[0].clone();
+        second.no = c.pins.iter().map(|q| q.no).max().unwrap() + 1;
+        c.pins.push(second);
+        let pins: Vec<u32> = p.device_comp(&p.devices[&t]).unwrap().pins.iter().map(|q| q.no).collect();
+        assert!(pins.len() >= 2);
+        let d = p.devices.get_mut(&t).unwrap();
+        d.pin_names.clear();
+        d.pin_names.insert(pins[0], "1".into());
+        assert!(p.set_terminal_number(t, "7").is_ok());
+        let d = &p.devices[&t];
+        for n in &pins {
+            assert_eq!(p.pin_name(d, *n), "7");
+        }
     }
 
     #[test]
@@ -3077,7 +3311,13 @@ mod tests {
         let sid = p.devices[&terms[0]].parent.unwrap();
         let n = p.devices.values().filter(|d| d.parent == Some(sid)).count();
         let (h, l) = (p.strips[&sid].hla.clone(), p.strips[&sid].loc.clone());
-        p.rename_strip(sid, "X99", &h, &l);
+        // M22: never onto another strip's designation
+        let other = p.strips.values().find(|s| s.id != sid).map(|s| (s.name.clone(), s.hla.clone(), s.loc.clone()));
+        if let Some((n2, h2, l2)) = other {
+            assert!(!p.rename_strip(sid, &n2, &h2, &l2));
+            assert_eq!(p.devices.values().filter(|d| d.parent == Some(sid)).count(), n);
+        }
+        assert!(p.rename_strip(sid, "X99", &h, &l));
         assert_eq!(p.devices.values().filter(|d| d.name == "X99").count(), n);
         p.strips.get_mut(&sid).unwrap().part_number = "END-PLATE-1".into();
         let rows = crate::listpages::bom_sheet_rows(&p);

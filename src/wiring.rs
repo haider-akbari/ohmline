@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn cable_cores(kind: &str) -> Vec<Core> {
     let k = kind.trim();
     let screened = k.ends_with(" C") || k.ends_with("CY") || k.ends_with(" SH");
-    let body = k.split_whitespace().next().unwrap_or("");
+    // M23: the core count is the first word that starts with a digit ("NYM-J 3G1.5")
+    let body = k.split_whitespace().find(|w| w.starts_with(|c: char| c.is_ascii_digit())).unwrap_or("");
     let (n, ge, sec) = match body.find(['G', 'g', 'x', 'X']) {
         Some(i) => (body[..i].parse::<usize>().unwrap_or(0), body[i..i + 1].eq_ignore_ascii_case("g"), body[i + 1..].to_string()),
         None => (0, false, String::new()),
@@ -463,7 +464,7 @@ fn panel_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
                 if used > cap {
                     out.push(Check {
                         severity: Severity::Warning,
-                        text: format!("Duct {} on +{} is {:.0} % full (limit {:.0} %)", du.name, plate.loc, used / (du.w * du.depth) * 100.0, du.fill * 100.0),
+                        text: format!("Duct {} on +{} is {:.0} % full (limit {:.0} %)", du.name, plate.loc, used / (du.w * du.depth).max(1e-3) * 100.0, du.fill * 100.0),
                         sheet: None,
                         at: None,
                     });

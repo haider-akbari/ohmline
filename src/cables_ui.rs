@@ -19,11 +19,16 @@ pub(crate) struct CablesDialog {
     /// the type being edited, for cable `kind_for`
     pub kind_buf: String,
     pub kind_for: Option<Id>,
+    /// the cable's type when `kind_buf` was filled: a different one (undo) refills it
+    pub kind_seen: String,
+    /// project revision right after the undo step taken on entering a field: a re-type made
+    /// with nothing else changed since needs no second step
+    pub cp_rev: Option<u64>,
 }
 
 impl Default for CablesDialog {
     fn default() -> Self {
-        CablesDialog { sel: None, new_kind: "4G1.5".into(), tab: 0, device: None, kind_buf: String::new(), kind_for: None }
+        CablesDialog { sel: None, new_kind: "4G1.5".into(), tab: 0, device: None, kind_buf: String::new(), kind_for: None, kind_seen: String::new(), cp_rev: None }
     }
 }
 
@@ -140,13 +145,15 @@ impl App {
                         ui.label(&self.project.settings.sep_loc);
                         focus |= ui.add(egui::TextEdit::singleline(&mut c.loc).desired_width(60.0)).gained_focus();
                         ui.label("Length m");
-                        focus |= ui.add(egui::DragValue::new(&mut c.length_m).range(0.0..=10000.0).speed(0.5)).gained_focus();
+                        let r = ui.add(egui::DragValue::new(&mut c.length_m).range(0.0..=10000.0).speed(0.5));
+                        focus |= r.gained_focus() || r.drag_started();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Type");
-                        if st.kind_for != Some(c.id) {
+                        if st.kind_for != Some(c.id) || st.kind_seen != c.kind {
                             st.kind_for = Some(c.id);
                             st.kind_buf = c.kind.clone();
+                            st.kind_seen = c.kind.clone();
                         }
                         let r = ui.add(egui::TextEdit::singleline(&mut st.kind_buf).desired_width(110.0));
                         focus |= r.gained_focus();
@@ -186,6 +193,7 @@ impl App {
         });
         if focus {
             self.checkpoint();
+            st.cp_rev = Some(self.project.rev);
         }
         for a in acts {
             match a {
@@ -205,7 +213,8 @@ impl App {
                 Act::Set(id, c) => {
                     // structural edits (end pickers, re-typing) get their own undo step
                     let Some(old) = self.project.cables.get(&id) else { continue };
-                    if old.cores.len() != c.cores.len() || old.cores.iter().zip(&c.cores).any(|(a, b)| a.from != b.from || a.to != b.to) {
+                    let structural = old.cores.len() != c.cores.len() || old.cores.iter().zip(&c.cores).any(|(a, b)| a.from != b.from || a.to != b.to);
+                    if structural && st.cp_rev != Some(self.project.rev) {
                         self.checkpoint();
                     }
                     self.project.cables.insert(id, c);

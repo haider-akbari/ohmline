@@ -95,6 +95,8 @@ pub struct FrameEditorState {
     pub draft: FrameDef,
     pub undo_stack: Vec<FrameDef>,
     pub redo_stack: Vec<FrameDef>,
+    /// A field is being typed in or dragged: its changes add to the undo step it opened.
+    pub edit_open: bool,
     pub sel: Option<FrameItemSel>,
     pub drag: Option<FrameDrag>,
     pub tool: FrameTool,
@@ -137,6 +139,7 @@ impl Default for FrameEditorState {
             initialized: false,
             draft: FrameDef::default(),
             undo_stack: Vec::new(),
+            edit_open: false,
             redo_stack: Vec::new(),
             sel: None,
             drag: None,
@@ -255,7 +258,17 @@ impl FrameEditorState {
         }
     }
 
+    /// An undo step for a field edit: the first change of a run of keystrokes / drag frames
+    /// takes it, the rest of the run adds to it.
+    pub fn push_undo_edit(&mut self, prev: FrameDef) {
+        if !self.edit_open {
+            self.push_undo_state(prev);
+            self.edit_open = true;
+        }
+    }
+
     pub fn undo(&mut self) {
+        self.edit_open = false;
         if let Some(prev) = self.undo_stack.pop() {
             let cur = std::mem::replace(&mut self.draft, prev);
             self.redo_stack.push(cur);
@@ -265,6 +278,7 @@ impl FrameEditorState {
     }
 
     pub fn redo(&mut self) {
+        self.edit_open = false;
         if let Some(next) = self.redo_stack.pop() {
             let cur = std::mem::replace(&mut self.draft, next);
             self.undo_stack.push(cur);
@@ -911,6 +925,9 @@ impl App {
             self.frame_ed.initialized = false;
             return;
         }
+        if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
+            self.frame_ed.edit_open = false;
+        }
         if !self.frame_ed.initialized {
             // Load active sheet's frame if a sheet with a named override is open, else project default frame
             let start_frame = self
@@ -1279,6 +1296,7 @@ impl App {
             self.frame_ed.draft = base.clone();
             self.frame_ed.sel = None;
             self.frame_ed.need_fit = true;
+            self.checkpoint();
             // Save copy into library & project library immediately so it's selectable right away without touching original!
             self.lib.save_frame(base.clone());
             self.project.library.save_frame(base);
@@ -1293,6 +1311,7 @@ impl App {
             }
             let f = self.frame_ed.draft.clone();
             let name = f.name.clone();
+            self.checkpoint();
             self.lib.save_frame(f.clone());
             self.project.library.save_frame(f);
             self.save_library();
@@ -1315,6 +1334,8 @@ impl App {
             self.checkpoint();
             self.lib.save_frame(f.clone());
             self.project.library.save_frame(f.clone());
+            self.save_library();
+            self.project.add_frame_attributes(&f);
             if let Some(sh) = self.project.sheets.iter_mut().find(|s| s.id == cur_sheet_id) {
                 sh.frame_name = Some(fname.clone());
                 sh.paper = Some(f.paper);
@@ -1539,8 +1560,10 @@ impl App {
                             });
                         ui.end_row();
                         ui.label("Orientation:");
-                        changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
-                        changed |= ui.checkbox(&mut t.bold, "Bold").changed();
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
+                            changed |= ui.checkbox(&mut t.bold, "Bold").changed();
+                        });
                         ui.end_row();
                         ui.label("Text width (%):");
                         let mut tw = t.width * 100.0;
@@ -1786,7 +1809,7 @@ impl App {
         }
 
         if changed {
-            self.frame_ed.push_undo_state(before);
+            self.frame_ed.push_undo_edit(before);
         }
         if let Some(idx) = explode_idx {
             self.frame_ed.explode_dxf(idx);
@@ -1894,7 +1917,7 @@ impl App {
         });
 
         if changed {
-            self.frame_ed.push_undo_state(before);
+            self.frame_ed.push_undo_edit(before);
         }
         if paper_changed {
             self.frame_ed.need_fit = true;
@@ -2026,7 +2049,7 @@ impl App {
         }
         self.frame_ed.sel = new_sel;
         if changed {
-            self.frame_ed.push_undo_state(before);
+            self.frame_ed.push_undo_edit(before);
         }
     }
 
@@ -2037,6 +2060,7 @@ impl App {
         let keys: Vec<String> = self.project.attributes.keys().cloned().collect();
         let mut del_key: Option<String> = None;
         let mut place_tok: Option<String> = None;
+        let mut cp = false;
         egui::Grid::new("fe_pattrs_grid").striped(true).num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
             for k in keys {
                 if ui
@@ -2047,7 +2071,10 @@ impl App {
                     place_tok = Some(format!("{{attr:{k}}}"));
                 }
                 if let Some(v) = self.project.attributes.get_mut(&k) {
-                    if ui.add(egui::TextEdit::singleline(v).desired_width(155.0)).changed() {
+                    let r = ui.add(egui::TextEdit::singleline(v).desired_width(155.0));
+                    // one undo step per edit: taken when the field is entered, before typing
+                    cp |= r.gained_focus();
+                    if r.changed() {
                         self.project.touch();
                     }
                 }
@@ -2057,6 +2084,9 @@ impl App {
                 ui.end_row();
             }
         });
+        if cp {
+            self.checkpoint();
+        }
         if let Some(k) = del_key {
             self.checkpoint();
             self.project.attributes.remove(&k);
@@ -2079,6 +2109,7 @@ impl App {
                 .clicked()
             {
                 let k = self.frame_ed.new_pattr_name.trim().to_string();
+                self.checkpoint();
                 self.project.attributes.entry(k).or_default();
                 self.project.touch();
                 self.frame_ed.new_pattr_name.clear();
@@ -2132,21 +2163,26 @@ impl App {
         self.frame_ed.mouse_mm = resp.hover_pos().map(to_mm);
 
         // Keyboard shortcuts when canvas or dialog is active (and no text field has focus)
+        // and only while this editor is the top-most window (a dialog over it keeps its keys)
         let text_focused = ui.ctx().memory(|m| m.focused().is_some()) && ui.ctx().egui_wants_keyboard_input();
-        if !text_focused {
+        let on_top = ui.ctx().top_layer_id().map(|l| l == ui.layer_id()).unwrap_or(true);
+        if !text_focused && on_top {
             if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
                 self.frame_ed.delete_selected();
             }
-            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) {
+            if ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z)) {
                 self.frame_ed.undo();
             }
-            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::Y)) {
+            if ui.input(|i| i.modifiers.command && (i.key_pressed(Key::Y) || (i.modifiers.shift && i.key_pressed(Key::Z)))) {
                 self.frame_ed.redo();
             }
             if ui.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
                 self.frame_ed.duplicate_selected();
             }
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
+            // Esc cancels what the editor is doing; the key is used up so the dialog stays open
+            // (with nothing to cancel, Esc closes the editor as in any dialog)
+            let busy = !self.frame_ed.poly_pts.is_empty() || self.frame_ed.tool != FrameTool::Select || self.frame_ed.sel.is_some();
+            if busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                 if !self.frame_ed.poly_pts.is_empty() {
                     self.frame_ed.poly_pts.clear();
                 } else if self.frame_ed.tool != FrameTool::Select {
@@ -2423,25 +2459,27 @@ impl App {
                             let dx = (snapped_mm[0] - start_mm[0]) / scale_x.max(0.05);
                             let dy = snapped_mm[1] - start_mm[1];
                             let (mut x, mut y, mut w, mut h) = (orig_rect[0], orig_rect[1], orig_rect[2], orig_rect[3]);
+                            // the opposite edges stay where they are, also past the smallest size
+                            let (right, bottom) = (x + w, y + h);
                             match corner {
                                 0 => {
-                                    x += dx;
                                     w = (w - dx).max(1.5);
-                                    y += dy;
+                                    x = right - w;
                                     h = (h - dy).max(1.5);
+                                    y = bottom - h;
                                 }
                                 1 => {
                                     w = (w + dx).max(1.5);
-                                    y += dy;
                                     h = (h - dy).max(1.5);
+                                    y = bottom - h;
                                 }
                                 2 => {
                                     w = (w + dx).max(1.5);
                                     h = (h + dy).max(1.5);
                                 }
                                 _ => {
-                                    x += dx;
                                     w = (w - dx).max(1.5);
+                                    x = right - w;
                                     h = (h + dy).max(1.5);
                                 }
                             }

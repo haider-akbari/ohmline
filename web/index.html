@@ -15,9 +15,14 @@
   <canvas id="ohmline_canvas" tabindex="0"></canvas>
   <div id="loading">Loading Ohmline…</div>
   <script>
-    // Keep Ctrl+S / O / P / F / K for Ohmline instead of the browser's own dialogs.
+    // Keep Ctrl+S / O / P / F / K / D and the function keys Ohmline uses for Ohmline instead of
+    // the browser's own actions (F5 would reload the page and lose the drawing, F1 opens the
+    // browser's help, F3 its find bar, F6 the address bar). F11 (full screen) and F12
+    // (developer tools) stay with the browser.
     window.addEventListener("keydown", (e) => {
-      if ((e.ctrlKey || e.metaKey) && ["s", "o", "p", "f", "k"].includes(e.key.toLowerCase())) e.preventDefault();
+      const k = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && ["s", "o", "p", "f", "k", "d"].includes(k)) e.preventDefault();
+      else if (/^f([1-9]|10)$/.test(k)) e.preventDefault();
     }, true);
   </script>
   <script type="module">
