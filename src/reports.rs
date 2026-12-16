@@ -155,7 +155,8 @@ pub fn devices(p: &Project) -> Table {
 
 pub fn pin_label(p: &Project, d: &Derived, i: usize) -> String {
     let pp = &d.pins[i];
-    let dev = &p.devices[&pp.device];
+    // L3: derived data a step behind the project may name a deleted device
+    let Some(dev) = p.devices.get(&pp.device) else { return String::from("?") };
     if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
         return format!("→{}", dev.name);
     }
@@ -283,7 +284,7 @@ pub fn terminal_sides_dev(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device,
             if d.pins[o].device == t.id {
                 continue;
             }
-            let od = &p.devices[&d.pins[o].device];
+            let Some(od) = p.devices.get(&d.pins[o].device) else { continue };
             // a signal reference has no place of its own
             let same = if p.device_comp(od).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
                 None

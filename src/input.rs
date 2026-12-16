@@ -1226,7 +1226,10 @@ impl App {
                             let hit = legs.windows(2).find_map(|l| self.project.symbol_in_way(sheet, l[0], l[1]));
                             if let Some(h) = hit {
                                 self.status_note = Some(format!("*** COLLISION *** ({:.0},{:.0})", h[0], h[1]));
-                                self.log("W - No or invalid way to connect to digitized connect node ! (the connection would run through a symbol: click bend points to route round it, V turns the bend)");
+                                // L10: the key the user has for turning the bend, not a fixed one
+                                let k = crate::keymap::get().label(crate::keymap::Cmd::WireCorner);
+                                let turn = if k.is_empty() { String::new() } else { format!(", {k} turns the bend") };
+                                self.log(format!("W - No or invalid way to connect to digitized connect node ! (the connection would run through a symbol: click bend points to route round it{turn})"));
                             } else {
                                 self.status_note = None;
                                 pts.extend(legs[1..legs.len() - 1].iter().copied());

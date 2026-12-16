@@ -58,7 +58,15 @@ fn load_fonts(ctx: &egui::Context) {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
-    let open = args.iter().skip(1).find(|a| a.ends_with(".ohm")).map(std::path::PathBuf::from);
+    // L11: any letter case, and never the value of an option (`--screenshot out.ohm`)
+    let open = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter(|(i, _)| args[i - 1] != "--screenshot" && args[i - 1] != "--sheet")
+        .map(|(_, a)| a)
+        .find(|a| a.to_ascii_lowercase().ends_with(".ohm"))
+        .map(std::path::PathBuf::from);
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Ohmline")

@@ -127,9 +127,8 @@ impl Uf {
     }
 }
 
-fn key(sheet: Id, p: [f32; 2]) -> (Id, i64, i64) {
-    (sheet, (p[0] * 20.0).round() as i64, (p[1] * 20.0).round() as i64)
-}
+/// The 0.05 mm grid pins and nodes join on: the model's own (one definition for both).
+use crate::model::pin_key as key;
 
 pub fn pin_points(p: &Project) -> Vec<PinPoint> {
     let mut out = vec![];
@@ -2178,7 +2177,7 @@ mod tests {
         let (a, b, c) = (top(ts[0]), top(ts[1]), top(ts[2]));
         p.add_wire_path(s2, &[a, b]);
         p.add_wire_path(s2, &[b, c]);
-        let pin_of = |p: &Project, d: &Derived, dev: Id, at: [f32; 2]| d.pins.iter().position(|pp| pp.device == dev && pin_key(pp.sheet, pp.pos) == pin_key(s2, at)).unwrap();
+        let pin_of = |_: &Project, d: &Derived, dev: Id, at: [f32; 2]| d.pins.iter().position(|pp| pp.device == dev && pin_key(pp.sheet, pp.pos) == pin_key(s2, at)).unwrap();
         let d = compute(&p);
         assert_eq!(d.pot_of_pin[pin_of(&p, &d, ts[0], a)], d.pot_of_pin[pin_of(&p, &d, ts[2], c)]);
         p.options.push(crate::model::ProjectOption { name: "Opt".into(), active: true, ..Default::default() });
@@ -2201,7 +2200,7 @@ mod tests {
         let mut p = crate::seed::demo_project(&lib);
         p.settings.allow_net_loops = false;
         let s2 = p.sheets[sh(&p, "2")].id;
-        let mut node = |p: &mut Project, x: f32, y: f32| {
+        let node = |p: &mut Project, x: f32, y: f32| {
             let id = p.alloc();
             p.nodes.insert(id, crate::model::Node { id, sheet: s2, x, y });
             id
@@ -2209,7 +2208,7 @@ mod tests {
         let sq = [node(&mut p, 300.0, 250.0), node(&mut p, 320.0, 250.0), node(&mut p, 320.0, 270.0), node(&mut p, 300.0, 270.0)];
         // a second node on the loop's corner (a separate piece of the same net) and a tail
         let (twin, tail) = (node(&mut p, 300.0, 250.0), node(&mut p, 300.0, 230.0));
-        let mut wire = |p: &mut Project, a: Id, b: Id| {
+        let wire = |p: &mut Project, a: Id, b: Id| {
             let id = p.alloc();
             let w = crate::model::Wire { id, sheet: s2, a, b, ..p.wires.values().next().unwrap().clone() };
             p.wires.insert(id, w);
@@ -3160,10 +3159,11 @@ mod tests {
     fn attribute_definitions_check_values() {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         assert!(p.attr_problems().is_empty(), "{:?}", p.attr_problems());
-        let d = p.attr_def("Rated current").unwrap();
+        let def = |p: &Project, n: &str| p.all_attr_defs().into_iter().find(|d| d.name == n).unwrap();
+        let d = def(&p, "Rated current");
         assert_eq!(d.number("16 A"), Some(16.0));
         assert_eq!(d.number("500 mA"), Some(0.5));
-        assert_eq!(p.attr_def("Power").unwrap().number("1.5 kW"), Some(1500.0));
+        assert_eq!(def(&p, "Power").number("1.5 kW"), Some(1500.0));
         assert!(d.check("16A").is_ok() && d.check("-1").is_err() && d.check("lots").is_err());
         let mut colour = AttrDef::new("Housing", AttrKind::Choice, "", &[AttrOwner::Device], "");
         colour.choices = vec!["grey".into(), "black".into()];
