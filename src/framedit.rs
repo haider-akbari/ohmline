@@ -95,6 +95,8 @@ pub struct FrameEditorState {
     pub draft: FrameDef,
     pub undo_stack: Vec<FrameDef>,
     pub redo_stack: Vec<FrameDef>,
+    /// A field is being typed in or dragged: its changes add to the undo step it opened.
+    pub edit_open: bool,
     pub sel: Option<FrameItemSel>,
     pub drag: Option<FrameDrag>,
     pub tool: FrameTool,
@@ -137,6 +139,7 @@ impl Default for FrameEditorState {
             initialized: false,
             draft: FrameDef::default(),
             undo_stack: Vec::new(),
+            edit_open: false,
             redo_stack: Vec::new(),
             sel: None,
             drag: None,
@@ -255,7 +258,17 @@ impl FrameEditorState {
         }
     }
 
+    /// An undo step for a field edit: the first change of a run of keystrokes / drag frames
+    /// takes it, the rest of the run adds to it.
+    pub fn push_undo_edit(&mut self, prev: FrameDef) {
+        if !self.edit_open {
+            self.push_undo_state(prev);
+            self.edit_open = true;
+        }
+    }
+
     pub fn undo(&mut self) {
+        self.edit_open = false;
         if let Some(prev) = self.undo_stack.pop() {
             let cur = std::mem::replace(&mut self.draft, prev);
             self.redo_stack.push(cur);
@@ -265,6 +278,7 @@ impl FrameEditorState {
     }
 
     pub fn redo(&mut self) {
+        self.edit_open = false;
         if let Some(next) = self.redo_stack.pop() {
             let cur = std::mem::replace(&mut self.draft, next);
             self.undo_stack.push(cur);
@@ -911,6 +925,9 @@ impl App {
             self.frame_ed.initialized = false;
             return;
         }
+        if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
+            self.frame_ed.edit_open = false;
+        }
         if !self.frame_ed.initialized {
             // Load active sheet's frame if a sheet with a named override is open, else project default frame
             let start_frame = self
@@ -1543,8 +1560,10 @@ impl App {
                             });
                         ui.end_row();
                         ui.label("Orientation:");
-                        changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
-                        changed |= ui.checkbox(&mut t.bold, "Bold").changed();
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut t.vertical, "Vertical (90° CCW)").changed();
+                            changed |= ui.checkbox(&mut t.bold, "Bold").changed();
+                        });
                         ui.end_row();
                         ui.label("Text width (%):");
                         let mut tw = t.width * 100.0;
@@ -1790,7 +1809,7 @@ impl App {
         }
 
         if changed {
-            self.frame_ed.push_undo_state(before);
+            self.frame_ed.push_undo_edit(before);
         }
         if let Some(idx) = explode_idx {
             self.frame_ed.explode_dxf(idx);
@@ -1898,7 +1917,7 @@ impl App {
         });
 
         if changed {
-            self.frame_ed.push_undo_state(before);
+            self.frame_ed.push_undo_edit(before);
         }
         if paper_changed {
             self.frame_ed.need_fit = true;
@@ -2030,7 +2049,7 @@ impl App {
         }
         self.frame_ed.sel = new_sel;
         if changed {
-            self.frame_ed.push_undo_state(before);
+            self.frame_ed.push_undo_edit(before);
         }
     }
 
@@ -2440,25 +2459,27 @@ impl App {
                             let dx = (snapped_mm[0] - start_mm[0]) / scale_x.max(0.05);
                             let dy = snapped_mm[1] - start_mm[1];
                             let (mut x, mut y, mut w, mut h) = (orig_rect[0], orig_rect[1], orig_rect[2], orig_rect[3]);
+                            // the opposite edges stay where they are, also past the smallest size
+                            let (right, bottom) = (x + w, y + h);
                             match corner {
                                 0 => {
-                                    x += dx;
                                     w = (w - dx).max(1.5);
-                                    y += dy;
+                                    x = right - w;
                                     h = (h - dy).max(1.5);
+                                    y = bottom - h;
                                 }
                                 1 => {
                                     w = (w + dx).max(1.5);
-                                    y += dy;
                                     h = (h - dy).max(1.5);
+                                    y = bottom - h;
                                 }
                                 2 => {
                                     w = (w + dx).max(1.5);
                                     h = (h + dy).max(1.5);
                                 }
                                 _ => {
-                                    x += dx;
                                     w = (w - dx).max(1.5);
+                                    x = right - w;
                                     h = (h + dy).max(1.5);
                                 }
                             }

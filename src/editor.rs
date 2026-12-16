@@ -617,7 +617,11 @@ impl CompEditor {
                             SymTool::Text => {
                                 self.push_sym_undo(&sym);
                                 let ttype = self.sym_text_type.unwrap_or(TextType::DeviceTag);
-                                sym.texts.push(TextSlot { ttype, x: pt[0], y: pt[1], h: 2.2, align: Align::Left, node: None, text: String::new(), vertical: false });
+                                // a pin name belongs to a node: the one nearest the click
+                                let node = (ttype == TextType::PinName).then(|| {
+                                    sym.nodes.iter().min_by(|a, b| crate::model::dist2([a.x, a.y], pt).total_cmp(&crate::model::dist2([b.x, b.y], pt))).map(|n| n.no).unwrap_or(1)
+                                });
+                                sym.texts.push(TextSlot { ttype, x: pt[0], y: pt[1], h: 2.2, align: Align::Left, node, text: String::new(), vertical: false });
                                 self.sym_sel = Some(SymItemSel::Text(sym.texts.len() - 1));
                             }
                             SymTool::Origin => {

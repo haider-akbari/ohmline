@@ -189,6 +189,18 @@ impl CompBuilderState {
         self.redo_stack.clear();
     }
 
+    /// After undo / redo: half-done link, bind offer, pin rename and drag refer to a state
+    /// that is gone; the selected gate must still exist.
+    pub fn forget_transient(&mut self, comp: &ComponentDef) {
+        self.link_arm = LinkArm::None;
+        self.auto_bind_offer = None;
+        self.inline_pin = None;
+        self.gate_drag = None;
+        if self.sel_gate.map(|g| comp.gate(g).is_none()).unwrap_or(false) {
+            self.sel_gate = comp.gates.first().map(|g| g.no);
+        }
+    }
+
     pub fn undo(&mut self, comp: &mut ComponentDef) -> bool {
         if let Some(prev) = self.undo_stack.pop() {
             self.redo_stack.push(comp.clone());
@@ -1125,11 +1137,15 @@ impl crate::editor::CompEditor {
             if ui.add_enabled(!self.builder.undo_stack.is_empty(), egui::Button::new("Undo")).clicked() {
                 if self.builder.undo(&mut d) {
                     self.builder.status = "Undid component change".into();
+                    self.builder.forget_transient(&d);
+                    self.class_text = d.class_path.join(" / ");
                 }
             }
             if ui.add_enabled(!self.builder.redo_stack.is_empty(), egui::Button::new("Redo")).clicked() {
                 if self.builder.redo(&mut d) {
                     self.builder.status = "Redid component change".into();
+                    self.builder.forget_transient(&d);
+                    self.class_text = d.class_path.join(" / ");
                 }
             }
             ui.separator();
@@ -1213,6 +1229,8 @@ impl crate::editor::CompEditor {
             self.tab = 1;
             if stamp_tab {
                 self.builder.stamp_slave_gate = d.gates.iter().find(|g| !d.is_master(g.no) && !g.map.is_empty()).map(|g| g.no);
+                // open on the Stamp Slaves tab, not on the tab used last
+                self.sym_right_tab = 0;
             }
         }
 
@@ -2484,6 +2502,10 @@ impl crate::editor::CompEditor {
                 } else if let Some(gb) = gate_boxes.iter().rev().find(|b| b.card.contains(pos)) {
                     ctx_gate = Some(gb.gate_no);
                     self.builder.sel_gate = Some(gb.gate_no);
+                }
+                if ctx_gate.is_none() {
+                    // a hotspot or the empty canvas: no menu for the gate clicked before
+                    ui.data_mut(|m| m.remove::<u32>(egui::Id::unique("cb_ctx_gate")));
                 }
             }
         }

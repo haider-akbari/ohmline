@@ -101,12 +101,19 @@ impl App {
                     ui.label("No mounting plate yet.");
                 } else {
                     st.plate = st.plate.min(self.project.plates.len() - 1);
+                    let was = st.plate;
                     ui.label("Plate");
                     egui::ComboBox::from_id_salt("pl_plate").selected_text(loc_label(&self.project, &self.project.plates[st.plate].loc)).show_ui(ui, |ui| {
                         for (i, pl) in self.project.plates.iter().enumerate() {
                             ui.selectable_value(&mut st.plate, i, loc_label(&self.project, &pl.loc));
                         }
                     });
+                    if st.plate != was {
+                        // a device picked or selected on the other plate stays there
+                        st.pick = None;
+                        st.sel = None;
+                        st.drag = None;
+                    }
                 }
                 ui.separator();
                 let locs: Vec<String> = device_locations(&self.project).into_iter().filter(|l| !self.project.plates.iter().any(|p| &p.loc == l)).collect();
@@ -339,7 +346,7 @@ impl App {
             ui.label(format!("{} wires", wires.len()));
             for d in &plate.ducts {
                 if let Some((used, _)) = fill.get(&d.id) {
-                    ui.label(format!("{} {:.0} % (limit {:.0} %)", d.name, used / (d.w * d.depth) * 100.0, d.fill * 100.0));
+                    ui.label(format!("{} {:.0} % (limit {:.0} %)", d.name, used / (d.w * d.depth).max(1e-3) * 100.0, d.fill * 100.0));
                 }
             }
         });

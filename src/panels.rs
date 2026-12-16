@@ -191,6 +191,7 @@ impl App {
                         }
                     });
                     if m != self.project.settings.numbering {
+                        self.checkpoint();
                         self.project.settings.numbering = m;
                         self.project.touch();
                     }
@@ -202,11 +203,13 @@ impl App {
                         }
                     });
                     if wl != self.project.settings.wire_label {
+                        self.checkpoint();
                         self.project.settings.wire_label = wl;
                         self.project.touch();
                     }
                     let mut ti = self.project.settings.terminals_interrupt;
                     if ui.checkbox(&mut ti, "Terminals interrupt").changed() {
+                        self.checkpoint();
                         self.project.settings.terminals_interrupt = ti;
                         self.project.touch();
                     }
@@ -272,11 +275,13 @@ impl App {
                     });
                     let mut cont = self.project.settings.wire_continuous;
                     if ui.checkbox(&mut cont, "Continuous").changed() {
+                        self.checkpoint();
                         self.project.settings.wire_continuous = cont;
                         self.project.touch();
                     }
                     let mut udw = self.project.settings.use_default_wire;
                     if ui.checkbox(&mut udw, "Wire marker").changed() {
+                        self.checkpoint();
                         self.project.settings.use_default_wire = udw;
                         self.project.touch();
                     }
@@ -352,6 +357,7 @@ impl App {
                         }
                     });
                     if g != self.project.settings.grid_mm {
+                        self.checkpoint();
                         self.project.settings.grid_mm = g;
                         self.project.touch();
                     }
@@ -503,6 +509,7 @@ impl App {
                                 }
                             });
                             if g != self.project.settings.grid_mm {
+                                self.checkpoint();
                                 self.project.settings.grid_mm = g;
                                 self.project.touch();
                             }
@@ -933,7 +940,7 @@ impl App {
                     });
 
                     if changed {
-                        self.checkpoint();
+                        self.checkpoint_edit(&format!("inspector:{did}"));
                         if let Some(d) = self.project.devices.get_mut(&did) {
                             d.name = name;
                             d.hla = hla;
@@ -1613,9 +1620,8 @@ impl App {
         })
         .response
         .on_hover_text(format!("Font {tip}"));
-        let dv = ui.add(egui::DragValue::new(&mut h).range(0.5..=100.0).speed(0.1).max_decimals(1).suffix(" mm")).on_hover_text(format!("Text height {tip}"));
+        ui.add(egui::DragValue::new(&mut h).range(0.5..=100.0).speed(0.1).max_decimals(1).suffix(" mm")).on_hover_text(format!("Text height {tip}"));
         // a drag on the size is one undo step
-        let continuing = dv.dragged() && !dv.drag_started();
         egui::ComboBox::from_id_salt("tf_size").width(14.0).selected_text("").show_ui(ui, |ui| {
             for v in [1.8, 2.0, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0] {
                 ui.selectable_value(&mut h, v, format!("{v} mm"));
@@ -1664,9 +1670,8 @@ impl App {
             self.text_h = h;
             return;
         }
-        if !continuing {
-            self.checkpoint();
-        }
+        // one undo step for a drag or a colour being picked, not one per frame
+        self.checkpoint_edit("text_style");
         for id in sel {
             if let Some(t) = self.project.texts.get_mut(&id) {
                 // only what was changed here goes to every selected text

@@ -409,6 +409,9 @@ pub struct App {
     pub(crate) tree_pick: Option<TreePick>,
     /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
     pub(crate) props_base: Option<(Props, Project)>,
+    /// Length of the undo stack when the Properties dialog took `props_base`: Cancel drops
+    /// the steps its fields took since.
+    pub(crate) props_undo_len: usize,
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
@@ -436,6 +439,9 @@ pub struct App {
     pub(crate) tr_draft: (String, String, String),
     /// The translation entry currently being edited; only its first live keystroke checkpoints.
     pub(crate) translation_edit: Option<(String, String)>,
+    /// The field being edited (typed in, dragged): its edits make one undo step together
+    /// (`checkpoint_edit`); cleared when no field has focus and no button is held.
+    pub(crate) edit_step: Option<String>,
     /// Web build: the component-database link question shown on load.
     #[cfg(target_arch = "wasm32")]
     pub(crate) lib_prompt: Option<LibPrompt>,
@@ -681,6 +687,7 @@ impl App {
             folder_edit: None,
             tree_pick: None,
             props_base: None,
+            props_undo_len: 0,
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
@@ -698,6 +705,7 @@ impl App {
             make_asm: None,
             tr_draft: ("de".into(), String::new(), String::new()),
             translation_edit: None,
+            edit_step: None,
             #[cfg(target_arch = "wasm32")]
             lib_prompt: None,
             lib_unsaved: false,
@@ -742,11 +750,21 @@ impl App {
     }
 
     pub(crate) fn checkpoint(&mut self) {
+        self.edit_step = None;
         self.undo.push(self.project.clone());
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    /// One undo step for a run of edits of the same field (`key`): every keystroke or drag
+    /// frame calls this, only the first one takes the step.
+    pub(crate) fn checkpoint_edit(&mut self, key: &str) {
+        if self.edit_step.as_deref() != Some(key) {
+            self.checkpoint();
+            self.edit_step = Some(key.to_string());
+        }
     }
 
     fn bump_rev(&mut self) {
@@ -934,7 +952,7 @@ impl App {
         let mut open = true;
         let mut answer = None;
         let name = self.project.name.clone();
-        crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
+        crate::dialog::Dialog::new("Ohmline").id_salt("file_guard").open(&mut open).show(ctx, |ui| {
             ui.add_space(6.0);
             ui.label(format!("Do you want to save the changes to project '{name}'?"));
             ui.add_space(10.0);
@@ -1399,7 +1417,7 @@ impl App {
         if let Some(path) = self.pdf_written.clone() {
             let mut open = true;
             let mut answer = None;
-            crate::dialog::Dialog::new("Ohmline").open(&mut open).show(ctx, |ui| {
+            crate::dialog::Dialog::new("Ohmline").id_salt("pdf_window").open(&mut open).show(ctx, |ui| {
                 ui.add_space(6.0);
                 ui.label("Show the exported PDF file?");
                 ui.add_space(10.0);
@@ -3049,7 +3067,8 @@ impl App {
     pub(crate) fn recover_dialog(&mut self, ctx: &egui::Context) {
         let Some(snap) = self.recover.clone() else { return };
         let mut choice = None;
-        crate::dialog::Dialog::new("Recover Unsaved Work").show(ctx, |ui| {
+        let mut open = true;
+        crate::dialog::Dialog::new("Recover Unsaved Work").open(&mut open).show(ctx, |ui| {
             ui.set_max_width(440.0);
             ui.label(format!(
                 "Ohmline closed before project '{}' was saved. A recovery copy was kept {}.",
@@ -3089,6 +3108,12 @@ impl App {
                 self.recover = None;
                 crate::autosave::clear();
                 self.log("I - Recovery copy discarded");
+            }
+            // × or Esc: neither restored nor deleted; the copy stays until this session's
+            // own unsaved work replaces it
+            _ if !open => {
+                self.recover = None;
+                self.log("I - Recovery copy left in place; unsaved changes made from now on replace it");
             }
             _ => {}
         }
@@ -3259,6 +3284,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         #[cfg(target_arch = "wasm32")]
         self.poll_web(&ctx);
+        if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
+            self.edit_step = None;
+        }
         self.handle_keys(&ctx);
         self.refresh();
         self.autosave_tick(&ctx);
@@ -3508,6 +3536,31 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_edits_of_one_field_make_one_undo_step() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let n = app.undo.len();
+        app.checkpoint_edit("inspector:1");
+        app.checkpoint_edit("inspector:1");
+        assert_eq!(app.undo.len(), n + 1, "keystrokes of one field: one step");
+        app.checkpoint_edit("text_style");
+        assert_eq!(app.undo.len(), n + 2, "another field: a step of its own");
+        app.checkpoint();
+        app.checkpoint_edit("text_style");
+        assert_eq!(app.undo.len(), n + 4, "after another action the field starts a new step");
+    }
+
+    #[test]
+    fn reset_highlight_clears_highlighted_symbols_too() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.hi_gates = app.project.gates.keys().copied().take(2).collect();
+        app.hi_net = Some(0);
+        app.run_key_cmd(crate::keymap::Cmd::ResetHighlight, true, &ctx);
+        assert!(app.hi_gates.is_empty() && app.hi_net.is_none());
+    }
+
     #[test]
     fn translation_edits_clear_redo_once_and_checkpoint_each_field() {
         let ctx = eframe::egui::Context::default();

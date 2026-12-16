@@ -29,7 +29,10 @@ impl App {
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
         match self.props {
-            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => self.props_base = Some((pr, self.project.clone())),
+            Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => {
+                self.props_base = Some((pr, self.project.clone()));
+                self.props_undo_len = self.undo.len();
+            }
             None => self.props_base = None,
             _ => {}
         }
@@ -66,6 +69,7 @@ impl App {
                     Some(2) => {
                         self.sheet_area_follow(pr);
                         self.props_base = Some((pr, self.project.clone()));
+                        self.props_undo_len = self.undo.len();
                     }
                     _ => {}
                 }
@@ -85,13 +89,10 @@ impl App {
                 if base.rev != self.project.rev {
                     // the snapshot keeps its own revision: an unchanged project stays "saved",
                     // and the derived data (computed for a later revision) is rebuilt
-                    let base_rev = base.rev;
                     self.project = base;
                     self.ensure_sheet();
-                    // nothing changed after all: drop the undo snapshot taken when the dialog opened
-                    if self.undo.last().map(|u| u.rev == base_rev).unwrap_or(false) {
-                        self.undo.pop();
-                    }
+                    // nothing changed after all: drop the undo steps the dialog's fields took
+                    self.undo.truncate(self.props_undo_len);
                 }
             }
             self.props = None;

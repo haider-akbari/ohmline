@@ -21,11 +21,18 @@ pub(crate) struct Dialog<'a> {
     /// W6: the body scrolls (default: fixed-size dialogs do; resizable workspaces with their
     /// own panels and tables fill the window instead)
     scroll: Option<bool>,
+    /// Told apart from another dialog with the same title (the window id is the title's)
+    salt: Option<String>,
 }
 
 impl<'a> Dialog<'a> {
     pub(crate) fn new(title: impl Into<String>) -> Self {
-        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false, scroll: None }
+        Self { title: title.into(), open: None, default_size: None, default_width: None, resizable: false, scroll: None, salt: None }
+    }
+    /// A window of its own for a title another dialog uses too.
+    pub(crate) fn id_salt(mut self, salt: impl Into<String>) -> Self {
+        self.salt = Some(salt.into());
+        self
     }
     pub(crate) fn open(mut self, open: &'a mut bool) -> Self {
         self.open = Some(open);
@@ -74,14 +81,17 @@ impl<'a> Dialog<'a> {
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
         footer: Option<impl FnOnce(&mut egui::Ui) -> F>,
     ) -> Option<(R, Option<F>)> {
-        let Dialog { title, open, default_size, default_width, resizable, scroll } = self;
+        let Dialog { title, open, default_size, default_width, resizable, scroll, salt } = self;
         let scroll = scroll.unwrap_or(!resizable);
         if let Some(o) = &open {
             if !**o {
                 return None;
             }
         }
-        let id = Id::unique(("ohm_dialog", title.as_str()));
+        let id = match &salt {
+            Some(s) => Id::unique(("ohm_dialog", title.as_str(), s.as_str())),
+            None => Id::unique(("ohm_dialog", title.as_str())),
+        };
         mark_shown(ctx, id);
         let vis = ctx.style_of(ctx.theme()).visuals.clone();
         let dlg_bg = vis.window_fill;

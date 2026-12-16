@@ -188,7 +188,10 @@ impl App {
             }
             Cmd::Properties if has_sheet => self.open_props_for_sel(),
             Cmd::Search => self.show_search = true,
-            Cmd::ResetHighlight => self.hi_net = None,
+            Cmd::ResetHighlight => {
+                self.hi_net = None;
+                self.hi_gates.clear();
+            }
             Cmd::Refresh => {
                 self.project.touch();
                 self.refresh();
@@ -1012,6 +1015,11 @@ impl App {
                                 Some(Sel::Image(iid)) => {
                                     self.clear_selection();
                                     self.sel = Some(Sel::Image(iid));
+                                    self.begin_move(o, false);
+                                }
+                                Some(Sel::Shape(sid)) => {
+                                    self.clear_selection();
+                                    self.sel = Some(Sel::Shape(sid));
                                     self.begin_move(o, false);
                                 }
                                 _ => self.rubber = Some((o, o)),

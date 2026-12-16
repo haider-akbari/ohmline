@@ -463,7 +463,7 @@ fn panel_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
                 if used > cap {
                     out.push(Check {
                         severity: Severity::Warning,
-                        text: format!("Duct {} on +{} is {:.0} % full (limit {:.0} %)", du.name, plate.loc, used / (du.w * du.depth) * 100.0, du.fill * 100.0),
+                        text: format!("Duct {} on +{} is {:.0} % full (limit {:.0} %)", du.name, plate.loc, used / (du.w * du.depth).max(1e-3) * 100.0, du.fill * 100.0),
                         sheet: None,
                         at: None,
                     });
