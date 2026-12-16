@@ -1,7 +1,7 @@
 name: Build (web + desktop)
 
-# Billed minutes (private repository): Windows counts double, so the tests run on Ubuntu and
-# the Windows build only on main and by hand. Docs-only changes start no run.
+# Billed minutes (private repository): Windows counts double, so the tests run on Ubuntu; the
+# Windows desktop app is built only on request (desktop-release.yml). Docs-only changes start no run.
 on:
   push:
     branches: [main]
@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   # The web app and the desktop app share one codebase: every change is tested (Linux) and
-  # built for the web; the Windows desktop build runs on main and on a manual run.
+  # built for the web.
   test:
     runs-on: ubuntu-latest
     steps:
@@ -29,16 +29,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --bins --examples
-
-  desktop:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Build the Windows desktop app
-        run: cargo build --bins
 
   build:
     runs-on: ubuntu-latest

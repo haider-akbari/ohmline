@@ -511,7 +511,7 @@ impl App {
             .ok()
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
             .unwrap_or_else(|| PathBuf::from("library.ohmlib"));
-        let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", env!("CARGO_PKG_VERSION"))];
+        let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", crate::app::version())];
         let mut lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
             Some(l) if shot.is_none() => {
                 messages.push(format!("I - Library {} loaded: {} components, {} symbols", lib_path.display(), l.components.len(), l.symbols.len()));
@@ -2942,6 +2942,12 @@ impl EguiPen {
         }
         self.painter.galley(pos, galley, c32(c));
     }
+}
+
+/// The version shown in Messages: the release version the desktop release workflow builds
+/// with (`OHMLINE_VERSION`), else the Cargo.toml version.
+pub(crate) fn version() -> &'static str {
+    option_env!("OHMLINE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 pub(crate) fn natural(s: &str) -> (String, u64, String) {

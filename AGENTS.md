@@ -39,8 +39,11 @@ live in `docs/` (start with [`docs/README.md`](docs/README.md) and
 - E³ import checks against a real project (kept outside the repo):
   `E3S_FILE=path/to/project.e3s cargo test --bins g36_ -- --ignored --nocapture`.
 - CI (`.github/workflows/web.yml`) runs the tests and the web build on Ubuntu for every PR and
-  `main`; the Windows desktop build runs on `main` and on a manual run (Actions ▸ Run workflow).
-  Docs-only changes (`docs/**`, `*.md`) start no run. `main` deploys to GitHub Pages.
+  `main`; docs-only changes (`docs/**`, `*.md`) start no run. `main` deploys to GitHub Pages.
+- The Windows `ohmline.exe` is built only on request: Actions ▸ "Desktop release (Windows)" ▸
+  Run workflow. The version counts up by itself (last release's patch + 1, or the Cargo.toml
+  version when that is higher; a typed version overrides). It is published as GitHub Release
+  `v<version>` and the older releases and tags are deleted; the app's Messages show the version.
 - egui only repaints on input: in a headless browser, move or click before a screenshot, and
   leave ~1 s between clicks (two quick clicks anywhere count as a double-click).
 
