@@ -48,12 +48,6 @@ impl UiTheme {
         if self.is_dark() { PaperMode::Dark } else { PaperMode::White }
     }
 
-    /// Two swatch colors (surface, accent) for compact theme pickers.
-    pub fn swatches(self) -> (Color32, Color32) {
-        let p = self.palette();
-        (p.bar, p.accent)
-    }
-
     pub fn palette(self) -> Palette {
         match self {
             UiTheme::WhiteRed => Palette {
@@ -74,7 +68,6 @@ impl UiTheme {
                 accent_hi: Color32::from_rgb(176, 30, 30),
                 accent_fg: Color32::WHITE,
                 accent_soft: Color32::from_rgba_unmultiplied(201, 42, 42, 28),
-                sel: Color32::from_rgb(201, 42, 42),
                 ok: Color32::from_rgb(21, 128, 61),
                 ok_soft: Color32::from_rgba_unmultiplied(56, 193, 114, 46),
                 warn: Color32::from_rgb(180, 83, 9),
@@ -100,7 +93,6 @@ impl UiTheme {
                 accent_hi: Color32::from_rgb(20, 108, 53),
                 accent_fg: Color32::WHITE,
                 accent_soft: Color32::from_rgba_unmultiplied(56, 193, 114, 46),
-                sel: Color32::from_rgb(21, 128, 61),
                 ok: Color32::from_rgb(21, 128, 61),
                 ok_soft: Color32::from_rgba_unmultiplied(56, 193, 114, 46),
                 warn: Color32::from_rgb(180, 83, 9),
@@ -126,7 +118,6 @@ impl UiTheme {
                 accent_hi: Color32::from_rgb(138, 92, 4),
                 accent_fg: Color32::WHITE,
                 accent_soft: Color32::from_rgba_unmultiplied(166, 113, 8, 34),
-                sel: Color32::from_rgb(166, 113, 8),
                 ok: Color32::from_rgb(22, 101, 52),
                 ok_soft: Color32::from_rgba_unmultiplied(56, 193, 114, 42),
                 warn: Color32::from_rgb(166, 113, 8),
@@ -152,7 +143,6 @@ impl UiTheme {
                 accent_hi: Color32::from_rgb(229, 178, 50),
                 accent_fg: Color32::from_rgb(24, 21, 12),
                 accent_soft: Color32::from_rgba_unmultiplied(201, 146, 20, 52),
-                sel: Color32::from_rgb(229, 178, 50),
                 ok: Color32::from_rgb(56, 193, 114),
                 ok_soft: Color32::from_rgba_unmultiplied(56, 193, 114, 46),
                 warn: Color32::from_rgb(229, 178, 50),
@@ -178,7 +168,6 @@ impl UiTheme {
                 accent_hi: Color32::from_rgb(240, 90, 90),
                 accent_fg: Color32::WHITE,
                 accent_soft: Color32::from_rgba_unmultiplied(217, 56, 56, 56),
-                sel: Color32::from_rgb(240, 90, 90),
                 ok: Color32::from_rgb(52, 211, 153),
                 ok_soft: Color32::from_rgba_unmultiplied(52, 211, 153, 44),
                 warn: Color32::from_rgb(235, 179, 67),
@@ -262,7 +251,6 @@ pub struct Palette {
     pub accent_hi: Color32,
     pub accent_fg: Color32,
     pub accent_soft: Color32,
-    pub sel: Color32,
     pub ok: Color32,
     pub ok_soft: Color32,
     pub warn: Color32,

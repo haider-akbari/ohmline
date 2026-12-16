@@ -6,9 +6,6 @@
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Sense, Stroke, Vec2};
 
-pub(crate) const DLG_BG: Color32 = Color32::from_rgb(240, 240, 240);
-pub(crate) const DLG_BORDER: Color32 = Color32::from_rgb(150, 150, 150);
-pub(crate) const ACCENT: Color32 = Color32::from_rgb(0, 95, 184);
 const TITLE_H: f32 = 31.0;
 const CLOSE_W: f32 = 46.0;
 

@@ -528,28 +528,6 @@ impl App {
         });
     }
 
-    /// Compact modern dock header bar with close button.
-    pub(crate) fn pane_title(ui: &mut egui::Ui, title: &str, active: bool) -> bool {
-        let mut close = false;
-        let (accent, text_col, muted) = {
-            let vis = ui.visuals();
-            (vis.selection.stroke.color, vis.text_color(), vis.weak_text_color())
-        };
-        ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new(title).size(13.0).strong().color(if active { accent } else { text_col }));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let x = ui.add(egui::Label::new(egui::RichText::new("✕").size(11.0).color(muted)).sense(Sense::click()));
-                let x = x.on_hover_text("Hide this pane (View menu or the edge strip shows it again)");
-                if x.hovered() {
-                    ui.painter().text(x.rect.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(11.0), Color32::from_rgb(196, 43, 28));
-                }
-                close = x.clicked();
-            });
-        });
-        close
-    }
-
     /// Flush 2-tone top-accent tab strip for docks and drawers.
     pub(crate) fn tab_strip<T: PartialEq + Copy>(ui: &mut egui::Ui, cur: &mut T, items: &[(T, &str, Color32)]) {
         let (accent, active_bg, hover_bg, border, text_col, muted_col) = {
