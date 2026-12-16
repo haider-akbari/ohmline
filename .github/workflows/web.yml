@@ -44,12 +44,22 @@ jobs:
           cargo install wasm-bindgen-cli --version "$V" --locked
       - name: Build
         run: tools/build-web.sh
+      # The published app is password protected (as the Secondary Design Suite): dist/ is
+      # encrypted into site/ with the SITE_PASSWORD secret; without it nothing is published.
+      - name: Encrypt the web app
+        if: github.ref == 'refs/heads/main'
+        env:
+          SITE_PASSWORD: ${{ secrets.SITE_PASSWORD }}
+        run: node tools/build_locked_web.js dist site
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
         with:
-          path: dist
+          path: site
 
-  # Publishes dist/ to GitHub Pages from main.
-  # Needs Settings > Pages > Build and deployment > Source: "GitHub Actions".
+  # Publishes the locked site/ to GitHub Pages from main.
+  # Needs, once: Settings > Pages > Build and deployment > Source: "GitHub Actions", and
+  # Settings > Secrets and variables > Actions > New repository secret: SITE_PASSWORD (8+ characters).
+  # A changed password takes effect on the next run on main (or Actions > Run workflow on main).
   deploy:
     if: github.ref == 'refs/heads/main'
     needs: build

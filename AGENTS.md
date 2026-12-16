@@ -39,7 +39,10 @@ live in `docs/` (start with [`docs/README.md`](docs/README.md) and
 - E³ import checks against a real project (kept outside the repo):
   `E3S_FILE=path/to/project.e3s cargo test --bins g36_ -- --ignored --nocapture`.
 - CI (`.github/workflows/web.yml`) runs the tests and the web build on Ubuntu for every PR and
-  `main`; docs-only changes (`docs/**`, `*.md`) start no run. `main` deploys to GitHub Pages.
+  `main`; docs-only changes (`docs/**`, `*.md`) start no run. `main` deploys to GitHub Pages
+  **password protected**: `tools/build_locked_web.js` encrypts `dist/` (AES-256-GCM, key from the
+  `SITE_PASSWORD` Actions secret) into `site/`, whose page asks for the password and starts the app
+  from memory. Without the secret nothing is published. Local `tools/build-web.sh` stays unlocked.
 - The Windows `ohmline.exe` is built only on request: Actions ▸ "Desktop release (Windows)" ▸
   Run workflow. The version counts up by itself (last release's patch + 1, or the Cargo.toml
   version when that is higher; a typed version overrides). It is published as GitHub Release

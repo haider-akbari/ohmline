@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Ohmline</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#000;color:#e8e8e8;font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  body.open{background:#f7f8fa;user-select:none;-webkit-user-select:none}
+  main{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box}
+  form{width:100%;max-width:340px;display:flex;flex-direction:column;gap:12px}
+  h1{font-size:20px;font-weight:600;margin:0 0 4px}
+  p{margin:0;color:#9a9a9a;font-size:14px}
+  label{font-size:14px;color:#bdbdbd}
+  input{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #444;background:#111;color:#fff}
+  input:focus-visible,button:focus-visible{outline:2px solid #3FBF94;outline-offset:2px}
+  button{font:inherit;font-weight:600;padding:10px 12px;border-radius:8px;border:0;background:#007F5F;color:#fff;cursor:pointer}
+  button:disabled{opacity:.6;cursor:default}
+  #msg{min-height:1.4em;font-size:14px;color:#ff8a80}
+  #ohmline_canvas{position:absolute;inset:0;width:100%;height:100%;outline:none;display:none}
+  body.open #ohmline_canvas{display:block}
+  body.open main{display:none}
+  #loading{position:absolute;inset:0;display:none;align-items:center;justify-content:center;font:14px "Segoe UI",Tahoma,sans-serif;color:#5c626e}
+  body.open #loading{display:flex}
+</style>
+</head>
+<body>
+<canvas id="ohmline_canvas" tabindex="0"></canvas>
+<div id="loading">Loading Ohmline…</div>
+<main>
+  <form id="lock" autocomplete="off">
+    <h1>Ohmline</h1>
+    <p>This tool is password protected.</p>
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="current-password" required autofocus>
+    <button id="go" type="submit">Unlock</button>
+    <div id="msg" role="alert" aria-live="assertive"></div>
+    <noscript><p>JavaScript is needed to open the tool.</p></noscript>
+  </form>
+</main>
+<script>
+  // Once open, keep Ctrl+S / O / P / F / K / D and the function keys Ohmline uses for Ohmline
+  // instead of the browser (as web/index.html does); F12 stays with the browser.
+  window.addEventListener("keydown", function (e) {
+    if (!document.body.classList.contains("open")) return;
+    var k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && ["s", "o", "p", "f", "k", "d"].indexOf(k) >= 0) e.preventDefault();
+    else if (/^f([1-9]|10|11)$/.test(k)) e.preventDefault();
+  }, true);
+</script>
+<script>
+(function(){
+  // Encrypted with tools/build_locked_web.js: AES-256-GCM, key from PBKDF2-SHA-256 over the password.
+  var SALT='__SALT__', IV='__IV__', ITER=__ITER__, SIZE=__SIZE__, KS='ohmline-lock-k';
+  var u8=function(s){ var b=atob(s), a=new Uint8Array(b.length); for(var i=0;i<b.length;i++) a[i]=b.charCodeAt(i); return a; };
+  var C=window.crypto&&window.crypto.subtle, msg=document.getElementById('msg'), go=document.getElementById('go'), pw=document.getElementById('pw');
+  var data=null;
+  // the encrypted app (about SIZE bytes), fetched once
+  function bin(){ if(!data) data=fetch('app.bin',{cache:'no-cache'}).then(function(r){ if(!r.ok) throw new Error('fetch '+r.status); return r.arrayBuffer(); });
+    return data; }
+  function decrypt(key){ return bin().then(function(ct){ return C.decrypt({name:'AES-GCM',iv:u8(IV)},key,ct); }); }
+  // unpack the payload and start Ohmline from memory: the snippet and the JS glue as module blobs,
+  // the wasm handed over as bytes
+  function start(buf){
+    var all=new Uint8Array(buf), n=new DataView(buf).getUint32(0), head=JSON.parse(new TextDecoder().decode(all.subarray(4,4+n)));
+    var at=4+n, f={};
+    head.files.forEach(function(x){ f[x.name]=all.subarray(at,at+x.size); at+=x.size; });
+    var snip=head.files[1].name, td=new TextDecoder();
+    var snipUrl=URL.createObjectURL(new Blob([f[snip]],{type:'text/javascript'}));
+    // only the module imports point at the blob; the wasm's import table keeps the snippet's name as its key
+    var js=td.decode(f['ohmline.js']).split("from '"+snip+"'").join("from '"+snipUrl+"'").split('from "'+snip+'"').join('from "'+snipUrl+'"');
+    var jsUrl=URL.createObjectURL(new Blob([js],{type:'text/javascript'}));
+    document.body.classList.add('open');
+    return import(jsUrl).then(function(m){ return m.default({module_or_path:f['ohmline_bg.wasm']}); })
+      .then(function(){ document.getElementById('ohmline_canvas').focus(); })
+      .catch(function(e){ document.getElementById('loading').textContent='Ohmline could not start: '+e; });
+  }
+  function fail(t){ msg.textContent=t; go.disabled=false; pw.value=''; pw.focus(); }
+  if(!C){ fail('This browser cannot open the tool here (Web Crypto is unavailable). Use a current browser over https.'); go.disabled=true; return; }
+  // a reload in the same tab reopens without asking again (the key is kept for this tab only)
+  try{ var k=sessionStorage.getItem(KS); if(k){ go.disabled=true; msg.textContent='Opening…';
+    C.importKey('raw',u8(k),'AES-GCM',false,['decrypt']).then(decrypt).then(start)
+      .catch(function(){ sessionStorage.removeItem(KS); fail(''); }); } }catch(e){}
+  document.getElementById('lock').addEventListener('submit',function(e){ e.preventDefault(); if(!pw.value) return;
+    go.disabled=true; msg.textContent='Opening…';
+    bin().catch(function(){});
+    C.importKey('raw',new TextEncoder().encode(pw.value),'PBKDF2',false,['deriveKey']).then(function(base){
+      return C.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:u8(SALT),iterations:ITER},base,{name:'AES-GCM',length:256},true,['decrypt']); })
+    .then(function(key){ return bin().then(function(){ return decrypt(key).then(function(buf){
+      return C.exportKey('raw',key).then(function(raw){
+        try{ var s='', a=new Uint8Array(raw); for(var i=0;i<a.length;i++) s+=String.fromCharCode(a[i]); sessionStorage.setItem(KS,btoa(s)); }catch(x){}
+        return start(buf); }); }, function(){ throw 'pw'; }); }, function(){ throw 'net'; }); })
+    .catch(function(x){ data=null; fail(x==='pw' ? 'Wrong password.' : 'The app could not be loaded; check the connection and try again.'); }); });
+})();
+</script>
+</body>
+</html>
