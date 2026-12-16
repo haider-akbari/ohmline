@@ -47,7 +47,21 @@ impl App {
                 ReleaseKind::Project => format!("{}.0", v + 1),
                 ReleaseKind::Modification => format!("{}.{}", v.max(1), r + 1),
             };
-            let pending = self.project.last_release().map(|l| compare(&self.project, &l.snapshot)).unwrap_or_default();
+            // L7: compared only for a modification release, and once per project state
+            let pending: Vec<crate::revision::Change> = if kind == ReleaseKind::Modification {
+                let key = egui::Id::unique("release_pending");
+                let rev = self.project.rev;
+                match ctx.data(|d| d.get_temp::<(u64, std::sync::Arc<Vec<crate::revision::Change>>)>(key)) {
+                    Some((r, v)) if r == rev => (*v).clone(),
+                    _ => {
+                        let v = self.project.last_release().map(|l| compare(&self.project, &l.snapshot)).unwrap_or_default();
+                        ctx.data_mut(|d| d.insert_temp(key, (rev, std::sync::Arc::new(v.clone()))));
+                        v
+                    }
+                }
+            } else {
+                vec![]
+            };
             let title = if kind == ReleaseKind::Project { "Project Release" } else { "Modification Release" };
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
                 egui::Grid::new("relg").num_columns(2).show(ui, |ui| {
