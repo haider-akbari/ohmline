@@ -116,6 +116,10 @@ pub struct CompBuilderState {
     pub auto_bind_offer: Option<AutoBindOffer>,
     pub undo_stack: Vec<ComponentDef>,
     pub redo_stack: Vec<ComponentDef>,
+    /// M9: the component before this repaint's inspector edits (cloned only when it changed)
+    pub shadow: Option<ComponentDef>,
+    /// M9: a typed or dragged inspector edit already took its undo step
+    pub edit_open: bool,
     pub dragging_sym: Option<String>,
     pub gate_drag: Option<GateDragState>,
     pub inline_pin: Option<InlinePinEdit>,
@@ -146,6 +150,8 @@ impl Default for CompBuilderState {
             auto_bind_offer: None,
             undo_stack: vec![],
             redo_stack: vec![],
+            shadow: None,
+            edit_open: false,
             dragging_sym: None,
             gate_drag: None,
             inline_pin: None,
@@ -201,7 +207,32 @@ impl CompBuilderState {
         }
     }
 
+    /// M9: inspector fields (texts, drag values) change the component directly; one
+    /// undo step per edit, not per keystroke. Call `inspector_begin` before drawing them and
+    /// `inspector_end` after; an action that took its own step is left alone.
+    pub fn inspector_begin(&mut self, comp: &ComponentDef) -> usize {
+        if self.shadow.as_ref() != Some(comp) {
+            self.shadow = Some(comp.clone());
+        }
+        self.undo_stack.len()
+    }
+
+    pub fn inspector_end(&mut self, comp: &ComponentDef, steps_before: usize, editing: bool) {
+        if self.undo_stack.len() != steps_before {
+            self.edit_open = false;
+        } else if self.shadow.as_ref().is_some_and(|s| s != comp) && !self.edit_open {
+            if let Some(prev) = self.shadow.take() {
+                self.push_undo(&prev);
+            }
+            self.edit_open = true;
+        }
+        if !editing {
+            self.edit_open = false;
+        }
+    }
+
     pub fn undo(&mut self, comp: &mut ComponentDef) -> bool {
+        self.edit_open = false;
         if let Some(prev) = self.undo_stack.pop() {
             self.redo_stack.push(comp.clone());
             *comp = prev;
@@ -212,6 +243,7 @@ impl CompBuilderState {
     }
 
     pub fn redo(&mut self, comp: &mut ComponentDef) -> bool {
+        self.edit_open = false;
         if let Some(next) = self.redo_stack.pop() {
             self.undo_stack.push(comp.clone());
             *comp = next;
@@ -1359,12 +1391,16 @@ impl crate::editor::CompEditor {
         });
         ui.separator();
 
+        let steps = self.builder.inspector_begin(comp);
         egui::ScrollArea::vertical().id_salt("cb_right_scroll").auto_shrink([false, false]).show(ui, |ui| match self.builder.right_tab {
             RightTab::Component => self.draw_inspector_component(ui, comp),
             RightTab::GatePins => self.draw_inspector_gate_pins(ui, comp, lib, proj_lib, jump_edit_sym),
             RightTab::MasterLinks => self.draw_inspector_master_links(ui, comp, lib, proj_lib, jump_edit_sym),
             RightTab::Validate => self.draw_inspector_validate(ui, comp, issues),
         });
+        // a text field with focus or a value being dragged is still the same edit
+        let editing = ui.ctx().memory(|m| m.focused().is_some()) || ui.ctx().dragged_id().is_some();
+        self.builder.inspector_end(comp, steps, editing);
     }
 
     fn draw_inspector_component(&mut self, ui: &mut egui::Ui, d: &mut ComponentDef) {
@@ -2716,6 +2752,29 @@ fn action_is_none(a: &EditorAction) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_a_name_in_the_component_inspector_is_one_undo_step() {
+        let lib0 = crate::seed::library();
+        let mut c = lib0.components.iter().find(|c| !c.gates.is_empty()).unwrap().clone();
+        let start = c.clone();
+        let mut b = CompBuilderState::default();
+        for ch in "ABC".chars() {
+            let n = b.inspector_begin(&c);
+            c.name.push(ch); // a keystroke while the field keeps focus
+            b.inspector_end(&c, n, true);
+        }
+        let n = b.inspector_begin(&c);
+        b.inspector_end(&c, n, false); // focus left the field
+        assert_eq!(b.undo_stack.len(), 1);
+        let n = b.inspector_begin(&c);
+        c.price += 1.0; // the next edit is a step of its own
+        b.inspector_end(&c, n, true);
+        assert_eq!(b.undo_stack.len(), 2);
+        b.undo(&mut c);
+        b.undo(&mut c);
+        assert!(c == start);
+    }
 
     #[test]
     fn a_component_known_only_to_the_project_is_saved_above_its_project_version() {

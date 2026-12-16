@@ -199,8 +199,7 @@ impl App {
             }
             Cmd::HighlightSignal if has_sheet => self.highlight_selected_signal(),
             Cmd::FullScreen => {
-                self.fullscreen = !self.fullscreen;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+                self.toggle_fullscreen(ctx);
             }
             Cmd::FocusDrawing => self.toggle_focus_drawing(),
             Cmd::Shortcuts => self.show_keys = true,

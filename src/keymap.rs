@@ -403,6 +403,20 @@ pub fn label(c: Cmd) -> String {
     get().keys(c).first().map(|s| s.label()).unwrap_or_default()
 }
 
+/// L10: the key a menu shows for an item written with its default key (`default`): the
+/// user's key of the command that key belongs to ("" when they took it away); anything that
+/// is no command's key (Alt+F4) stays as written.
+pub fn menu_label(default: &str) -> String {
+    menu_label_in(&get(), default)
+}
+
+fn menu_label_in(km: &KeyMap, default: &str) -> String {
+    match Cmd::ALL.iter().find(|c| c.defaults().iter().any(|s| s.label() == default)) {
+        Some(&c) => km.keys(c).first().map(|s| s.label()).unwrap_or_default(),
+        None => default.to_string(),
+    }
+}
+
 /// The key pressed this frame with no command yet: for "press the new key".
 pub fn pressed_key(ctx: &egui::Context) -> Option<(Key, Modifiers)> {
     ctx.input(|i| {
@@ -457,6 +471,17 @@ fn store(s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_show_the_users_key_not_the_default() {
+        let mut km = KeyMap::default();
+        assert_eq!(menu_label_in(&km, "F11"), "F11");
+        km.assign(Cmd::FullScreen, Shortcut::new(Key::F9, false, false, false));
+        assert_eq!(menu_label_in(&km, "F11"), "F9");
+        km.clear(Cmd::Rotate);
+        assert_eq!(menu_label_in(&km, "R"), "");
+        assert_eq!(menu_label_in(&km, "Alt+F4"), "Alt+F4");
+    }
 
     #[test]
     fn keys_can_be_mapped_and_kept() {

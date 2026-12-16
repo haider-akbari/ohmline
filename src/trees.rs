@@ -1425,7 +1425,7 @@ impl App {
             }
             SheetDrop::Folder(k) => {
                 let Some((h, l)) = areas.get(k).cloned() else {
-                    self.undo.pop();
+                    self.cancel_checkpoint();
                     return;
                 };
                 area(&mut self.project, &h, l.as_deref());

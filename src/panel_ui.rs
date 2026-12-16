@@ -279,7 +279,7 @@ impl App {
                                     st.sel = Some(dev);
                                 }
                                 Err(e) => {
-                                    self.undo.pop();
+                                    self.cancel_checkpoint();
                                     st.msg = e;
                                 }
                             }

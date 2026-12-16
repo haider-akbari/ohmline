@@ -254,6 +254,8 @@ pub struct App {
     pub(crate) derived: Derived,
     pub(crate) undo: Vec<Project>,
     pub(crate) redo: Vec<Project>,
+    /// the redo steps the last checkpoint cleared (`cancel_checkpoint` brings them back)
+    pub(crate) redo_kept: Vec<Project>,
     pub(crate) saved_rev: u64,
     /// A file command waiting for the "save changes?" answer (G27).
     pub(crate) pending_file: Option<FileAct>,
@@ -573,6 +575,7 @@ impl App {
             derived,
             undo: vec![],
             redo: vec![],
+            redo_kept: vec![],
             saved_rev: 1,
             pending_file: None,
             pdf_dialog: None,
@@ -751,7 +754,29 @@ impl App {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.redo.clear();
+        // kept until the next step, for `cancel_checkpoint`
+        self.redo_kept = std::mem::take(&mut self.redo);
+    }
+
+    /// View ▸ Full Screen (F11): the window on the desktop, the page in the browser (L13).
+    pub(crate) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            self.fullscreen = crate::web::toggle_fullscreen();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+    }
+
+    /// Take back the step the last `checkpoint` took, for an edit that was refused after
+    /// all (L8): no empty undo step is left and redo is as it was.
+    pub(crate) fn cancel_checkpoint(&mut self) {
+        self.undo.pop();
+        self.redo = std::mem::take(&mut self.redo_kept);
     }
 
     /// One undo step for a run of edits of the same field (`key`): every keystroke or drag
@@ -1298,8 +1323,11 @@ impl App {
         {
             let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
             let name = format!("{}.pdf", self.project.name);
-            crate::web::download(&name, "application/pdf", &bytes, show);
+            let shown = crate::web::download(&name, "application/pdf", &bytes, show);
             self.log(format!("I - {} sheet(s) exported to {name}", which.len()));
+            if !shown {
+                self.log("W - The browser blocked the new tab for the PDF: allow pop-ups for this page to have it shown; the file is in your downloads");
+            }
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1442,6 +1470,8 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         {
             crate::web::download(&name, "text/csv", t.to_csv().as_bytes(), false);
+            // L13: the same message as on the desktop
+            self.log(format!("I - Wire list for panel builder: {} wires written to {name}", t.rows.len()));
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1814,7 +1844,7 @@ impl App {
             self.refresh();
             self.log(format!("I - {}: moved {moved} device(s)", mode.label()));
         } else {
-            self.undo.pop();
+            self.cancel_checkpoint();
             self.log(format!("I - {}: selected devices are already aligned", mode.label()));
         }
     }
@@ -1980,7 +2010,7 @@ impl App {
                 self.project.shapes.remove(&sid);
             }
             Sel::FrameAttr(_) => {
-                self.undo.pop();
+                self.cancel_checkpoint();
                 self.log("I - Cover/title-block attributes cannot be deleted; press F2 to edit or clear the value");
                 return;
             }
@@ -2694,19 +2724,18 @@ impl Pen for EguiPen {
     fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
         self.text_face(p, h, s, align, vertical, c, if mono { TextFont::Mono } else { TextFont::Sans }, false, false);
     }
-    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, st: &TextStyle) {
         if !crate::fonts::ready() {
+            if vertical {
+                // headless: the plain rotated text (egui's layout jobs do not rotate)
+                return self.text(p, h, s, align, true, c, st.font == TextFont::Mono);
+            }
             return self.text_styled_fallback(p, h, s, align, c, st);
         }
-        self.text_face(p, h, s, align, false, c, st.font, st.bold, st.italic);
+        self.text_face(p, h, s, align, vertical, c, st.font, st.bold, st.italic);
         if st.underline && !s.is_empty() {
             let w = crate::render::styled_text_width(s, h, st);
-            let x0 = match align {
-                Align::Left => p[0],
-                Align::Center => p[0] - w / 2.0,
-                Align::Right => p[0] - w,
-            };
-            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
+            crate::render::underline(self, p, h, w, align, vertical, c);
         }
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
@@ -3461,6 +3490,18 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_edit_leaves_undo_and_redo_as_they_were() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.redo.push(app.project.clone());
+        let n = app.undo.len();
+        app.checkpoint();
+        app.cancel_checkpoint();
+        assert_eq!(app.undo.len(), n);
+        assert_eq!(app.redo.len(), 1, "redo survives a refused edit");
+    }
+
     #[test]
     fn the_edits_of_one_field_make_one_undo_step() {
         let ctx = eframe::egui::Context::default();

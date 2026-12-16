@@ -97,6 +97,9 @@ pub struct FrameEditorState {
     pub redo_stack: Vec<FrameDef>,
     /// A field is being typed in or dragged: its changes add to the undo step it opened.
     pub edit_open: bool,
+    /// M2: the draft as it was before this repaint's edits; compared each repaint,
+    /// cloned only when the draft changed
+    pub shadow: Option<FrameDef>,
     pub sel: Option<FrameItemSel>,
     pub drag: Option<FrameDrag>,
     pub tool: FrameTool,
@@ -140,6 +143,7 @@ impl Default for FrameEditorState {
             draft: FrameDef::default(),
             undo_stack: Vec::new(),
             edit_open: false,
+            shadow: None,
             redo_stack: Vec::new(),
             sel: None,
             drag: None,
@@ -260,6 +264,20 @@ impl FrameEditorState {
 
     /// An undo step for a field edit: the first change of a run of keystrokes / drag frames
     /// takes it, the rest of the run adds to it.
+    /// The draft before this repaint's edits, without cloning it each repaint (M2).
+    pub fn sync_shadow(&mut self) {
+        if self.shadow.as_ref() != Some(&self.draft) {
+            self.shadow = Some(self.draft.clone());
+        }
+    }
+
+    /// One undo step for the edit that changed the draft since `sync_shadow`.
+    pub fn push_undo_from_shadow(&mut self) {
+        if let Some(prev) = self.shadow.take() {
+            self.push_undo_edit(prev);
+        }
+    }
+
     pub fn push_undo_edit(&mut self, prev: FrameDef) {
         if !self.edit_open {
             self.push_undo_state(prev);
@@ -1424,7 +1442,7 @@ impl App {
             return;
         };
 
-        let before = self.frame_ed.draft.clone();
+        self.frame_ed.sync_shadow();
         let mut changed = false;
         let mut explode_idx: Option<usize> = None;
 
@@ -1809,7 +1827,7 @@ impl App {
         }
 
         if changed {
-            self.frame_ed.push_undo_edit(before);
+            self.frame_ed.push_undo_from_shadow();
         }
         if let Some(idx) = explode_idx {
             self.frame_ed.explode_dxf(idx);
@@ -1824,7 +1842,7 @@ impl App {
         act_pick_img: &mut bool,
         act_pick_dxf: &mut bool,
     ) {
-        let before = self.frame_ed.draft.clone();
+        self.frame_ed.sync_shadow();
         let mut changed = false;
         let mut paper_changed = false;
 
@@ -1917,7 +1935,7 @@ impl App {
         });
 
         if changed {
-            self.frame_ed.push_undo_edit(before);
+            self.frame_ed.push_undo_from_shadow();
         }
         if paper_changed {
             self.frame_ed.need_fit = true;
@@ -1960,7 +1978,7 @@ impl App {
     }
 
     fn draw_frame_cells_table(&mut self, ui: &mut egui::Ui) {
-        let before = self.frame_ed.draft.clone();
+        self.frame_ed.sync_shadow();
         let mut changed = false;
         let is_cover = self.frame_ed.cover_mode;
         ui.label(
@@ -2049,7 +2067,7 @@ impl App {
         }
         self.frame_ed.sel = new_sel;
         if changed {
-            self.frame_ed.push_undo_edit(before);
+            self.frame_ed.push_undo_from_shadow();
         }
     }
 
@@ -2972,4 +2990,24 @@ pub(crate) fn frames_from_text(text: &str) -> Result<Vec<FrameDef>, String> {
         }
     }
     serde_json::from_str::<FrameDef>(text).map(|f| vec![f]).map_err(|e| format!("no plot frames found ({e})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_edit_over_many_repaints_is_one_undo_step() {
+        let mut ed = FrameEditorState::default();
+        let start = ed.draft.clone();
+        for i in 0..5 {
+            ed.sync_shadow();
+            ed.draft.title_h = 10.0 + i as f32;
+            ed.push_undo_from_shadow();
+        }
+        ed.sync_shadow(); // an idle repaint takes no step
+        assert_eq!(ed.undo_stack.len(), 1);
+        ed.undo();
+        assert!(ed.draft == start);
+    }
 }

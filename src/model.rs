@@ -4265,19 +4265,19 @@ impl Project {
         if let Some(n) = self.node_at(sheet, p) {
             return n;
         }
-        let mut split: Option<Id> = None;
-        for w in self.wires.values() {
-            if w.sheet != sheet {
-                continue;
-            }
-            let (Some(a), Some(b)) = (self.nodes.get(&w.a), self.nodes.get(&w.b)) else { continue };
-            if point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05) {
-                split = Some(w.id);
-                break;
-            }
-        }
+        // L1: every wire the point lies on is split there, not only the first one found
+        let split: Vec<Id> = self
+            .wires
+            .values()
+            .filter(|w| w.sheet == sheet)
+            .filter(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
+                (Some(a), Some(b)) => point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05),
+                _ => false,
+            })
+            .map(|w| w.id)
+            .collect();
         let nid = self.new_node(sheet, p);
-        if let Some(wid) = split {
+        for wid in split {
             let w = self.wires.get(&wid).cloned().unwrap();
             let id2 = self.alloc();
             self.wires.get_mut(&wid).unwrap().b = nid;
@@ -4533,18 +4533,48 @@ impl Project {
                 changed = true;
             }
         }
-        // wires running from one pin of this symbol straight to another would short it out
+        // wires running from one pin of this symbol to another would short it out: straight,
+        // or (L1) over bend points that join nothing else
         let keys: std::collections::HashSet<(Id, i64, i64)> = pins.iter().map(|p| pin_key(sheet, *p)).collect();
-        let inside: Vec<Id> = self
-            .wires
-            .values()
-            .filter(|w| w.sheet == sheet)
-            .filter(|w| match (self.nodes.get(&w.a), self.nodes.get(&w.b)) {
-                (Some(a), Some(b)) => keys.contains(&pin_key(sheet, [a.x, a.y])) && keys.contains(&pin_key(sheet, [b.x, b.y])),
-                _ => false,
-            })
-            .map(|w| w.id)
-            .collect();
+        let all_pins = self.pin_keys();
+        let key_of = |n: &Node| pin_key(sheet, [n.x, n.y]);
+        let mut at: HashMap<Id, Vec<Id>> = HashMap::new();
+        for w in self.wires.values().filter(|w| w.sheet == sheet) {
+            at.entry(w.a).or_default().push(w.id);
+            at.entry(w.b).or_default().push(w.id);
+        }
+        let mut inside: Vec<Id> = vec![];
+        for (&start, ws) in &at {
+            let Some(n0) = self.nodes.get(&start) else { continue };
+            if !keys.contains(&key_of(n0)) {
+                continue;
+            }
+            for &w0 in ws {
+                let (mut path, mut cur, mut via) = (vec![w0], start, w0);
+                loop {
+                    let Some(w) = self.wires.get(&via) else { break };
+                    let next = if w.a == cur { w.b } else { w.a };
+                    let Some(nn) = self.nodes.get(&next) else { break };
+                    let k = key_of(nn);
+                    if keys.contains(&k) {
+                        if next != start {
+                            inside.extend(path.iter().copied());
+                        }
+                        break;
+                    }
+                    // a bend point only: two wires and no pin of anything
+                    let on = at.get(&next).map(|v| v.as_slice()).unwrap_or(&[]);
+                    if on.len() != 2 || all_pins.contains(&k) || path.len() > 64 {
+                        break;
+                    }
+                    via = if on[0] == via { on[1] } else { on[0] };
+                    cur = next;
+                    path.push(via);
+                }
+            }
+        }
+        inside.sort();
+        inside.dedup();
         if changed || !inside.is_empty() {
             for w in inside {
                 self.wires.remove(&w);

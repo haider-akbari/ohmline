@@ -12,6 +12,22 @@ pub const REF_INK: Rgb = [0, 0, 170];
 pub const NUM_INK: Rgb = [140, 0, 0];
 pub const FRAME_INK: Rgb = [60, 60, 60];
 
+/// The underline of a `w` long text at `p` (M24): under the letters, also when the text is
+/// vertical (reads bottom→top, so "under" is to the right and the text runs up).
+pub fn underline<P: Pen + ?Sized>(pen: &mut P, p: [f32; 2], h: f32, w: f32, align: Align, vertical: bool, c: Rgb) {
+    let s0 = match align {
+        Align::Left => 0.0,
+        Align::Center => -w / 2.0,
+        Align::Right => -w,
+    };
+    let lw = (h * 0.07).max(0.13);
+    if vertical {
+        pen.line([p[0] + h * 0.62, p[1] - s0], [p[0] + h * 0.62, p[1] - s0 - w], lw, c);
+    } else {
+        pen.line([p[0] + s0, p[1] + h * 0.62], [p[0] + s0 + w, p[1] + h * 0.62], lw, c);
+    }
+}
+
 pub trait Pen {
     fn line(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb);
     fn rect(&mut self, a: [f32; 2], b: [f32; 2], w: f32, c: Rgb, fill: Option<Rgb>);
@@ -24,22 +40,19 @@ pub trait Pen {
         self.text(p, h, s, align, vertical, c, false);
     }
     /// Text in a free-text style (font, bold, italic, underline); `c` is the resolved colour.
-    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+    /// `vertical` = rotated 90° like `text` (M24: vertical free texts keep their style).
+    #[allow(clippy::too_many_arguments)]
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, st: &TextStyle) {
         if st.bold {
-            self.text_bold(p, h, s, align, false, c);
+            self.text_bold(p, h, s, align, vertical, c);
         } else {
-            self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
+            self.text(p, h, s, align, vertical, c, st.font == TextFont::Mono);
         }
         if st.underline && !s.is_empty() {
             // M24: as long as `text` above placed the letters (its estimate), not the screen's
             let cw = if st.font == TextFont::Mono { 0.6 } else { 0.52 };
             let w = s.chars().map(|ch| if ch as u32 >= 0x2E80 { 1.0 } else { cw }).sum::<f32>() * h * 1.25 * text_width();
-            let x0 = match align {
-                Align::Left => p[0],
-                Align::Center => p[0] - w / 2.0,
-                Align::Right => p[0] - w,
-            };
-            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
+            underline(self, p, h, w, align, vertical, c);
         }
     }
     /// Bitmap image inside `[a, b]` in sheet millimetres (G47).
@@ -1858,11 +1871,9 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         let before = if t.style.width_pct > 0 { set_text_width(t.style.width_pct as f32 / 100.0) } else { text_width() };
         let lay = free_text_layout(t, &p.tr(&t.text));
         for (at, line) in &lay.lines {
-            if t.vertical {
-                pen.text(*at, t.h, line, Align::Left, true, t.style.color.unwrap_or(INK), false);
-            } else {
-                pen.text_styled(*at, t.h, line, t.style.align, t.style.color.unwrap_or(INK), &t.style);
-            }
+            // M24: a vertical free text keeps its font, bold, italic and underline
+            let align = if t.vertical { Align::Left } else { t.style.align };
+            pen.text_styled(*at, t.h, line, align, t.vertical, t.style.color.unwrap_or(INK), &t.style);
         }
         set_text_width(before);
     }
@@ -2856,20 +2867,15 @@ impl Pen for PdfPen {
             self.ops += "100 Tz\n";
         }
     }
-    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, c: Rgb, st: &TextStyle) {
+    fn text_styled(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, st: &TextStyle) {
         self.face = Some(pdf_face(st.font, st.bold, st.italic));
-        self.text(p, h, s, align, false, c, st.font == TextFont::Mono);
+        self.text(p, h, s, align, vertical, c, st.font == TextFont::Mono);
         self.face = None;
         if st.underline && !s.is_empty() {
             // M24: as long as `text` above placed the letters (its estimate), not the screen's
             let cw = if st.font == TextFont::Mono { 0.6 } else { 0.52 };
             let w = s.chars().map(|ch| if ch as u32 >= 0x2E80 { 1.0 } else { cw }).sum::<f32>() * h * 1.25 * text_width();
-            let x0 = match align {
-                Align::Left => p[0],
-                Align::Center => p[0] - w / 2.0,
-                Align::Right => p[0] - w,
-            };
-            self.line([x0, p[1] + h * 0.62], [x0 + w, p[1] + h * 0.62], (h * 0.07).max(0.13), c);
+            underline(self, p, h, w, align, vertical, c);
         }
     }
     fn text_bold(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb) {
@@ -3009,7 +3015,8 @@ pub fn export_pdf_sheets_with_options(p: &Project, d: &Derived, which: &[Id], op
         font_chars = pen.font_chars;
     }
     let n = pages.len();
-    let has_unicode = !unicode_list.is_empty();
+    // M24: F4 only when one of its letters is drawn with it (the others go to F15)
+    let has_unicode = unicode_list.iter().any(|&ch| ttf_glyph_index(include_bytes!("fonts/OhmlineSans-Regular.ttf"), ch) != 0);
     let has_unicode_fallback = font_chars.get("F15").is_some_and(|chars| !chars.is_empty());
     let base_font_objs = if opts.pdf_a {
         2 + 6 * PDF_A_FONTS.len() + if has_unicode_fallback { 6 } else { 0 }
@@ -3496,6 +3503,34 @@ fn outline_text(s: &str) -> String {
 #[cfg(test)]
 mod pdf_font_tests {
     use super::*;
+
+    #[test]
+    fn a_vertical_free_text_keeps_bold_and_its_underline_runs_along_it() {
+        #[derive(Default)]
+        struct Rec {
+            lines: Vec<([f32; 2], [f32; 2])>,
+            bold_vertical: Vec<bool>,
+        }
+        impl Pen for Rec {
+            fn line(&mut self, a: [f32; 2], b: [f32; 2], _: f32, _: Rgb) {
+                self.lines.push((a, b));
+            }
+            fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb, _: Option<Rgb>) {}
+            fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: Rgb, _: Option<Rgb>) {}
+            fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: Rgb, _: Option<Rgb>) {}
+            fn text(&mut self, _: [f32; 2], _: f32, _: &str, _: Align, _: bool, _: Rgb, _: bool) {}
+            fn text_bold(&mut self, _: [f32; 2], _: f32, _: &str, _: Align, vertical: bool, _: Rgb) {
+                self.bold_vertical.push(vertical);
+            }
+        }
+        let st = TextStyle { bold: true, underline: true, ..Default::default() };
+        let mut pen = Rec::default();
+        pen.text_styled([10.0, 50.0], 3.0, "ABC", Align::Left, true, INK, &st);
+        assert_eq!(pen.bold_vertical, vec![true]);
+        let (a, b) = pen.lines[0];
+        assert!((a[0] - b[0]).abs() < 1e-4 && b[1] < a[1], "underline runs up beside the text: {a:?} {b:?}");
+        assert!(a[0] > 10.0);
+    }
 
     fn test_pen(pdf_a: bool) -> PdfPen {
         PdfPen {
