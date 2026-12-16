@@ -1,4 +1,5 @@
-// Ohmline web build: local file access through the File System Access API (Chrome / Edge).
+// Ohmline web build: local file access through the File System Access API (Chrome / Edge),
+// with upload / download in other browsers.
 //
 // The component database (library.ohmlib) stays on the user's PC. The file handle the user
 // picks once is remembered in IndexedDB, so the next visit re-links the same file on load
@@ -97,6 +98,43 @@ async function writeText(h, data) {
   await w.close();
 }
 
+// M16: browsers without the File System Access API (Firefox, Safari) open files through an
+// <input type=file> and save them as downloads; nothing is linked or saved in place there.
+const HAS_FSA = typeof window.showOpenFilePicker === "function";
+
+function inputPick(types) {
+  return new Promise((res, rej) => {
+    const i = document.createElement("input");
+    i.type = "file";
+    i.accept = types.flatMap((t) => Object.values(t.accept).flat()).join(",");
+    i.style.display = "none";
+    document.body.appendChild(i);
+    const abort = () => rej(new DOMException("The user cancelled", "AbortError"));
+    i.addEventListener("change", () => {
+      const f = i.files && i.files[0];
+      i.remove();
+      f ? res(f) : abort();
+    });
+    i.addEventListener("cancel", () => {
+      i.remove();
+      abort();
+    });
+    i.click();
+  });
+}
+
+/// {h: handle or null, f: File}
+async function pickFile(id, types) {
+  if (!HAS_FSA) return { h: null, f: await inputPick(types) };
+  const [h] = await window.showOpenFilePicker({ id, types });
+  return { h, f: await h.getFile() };
+}
+
+function downloadText(name, text) {
+  ohm_download(name, "application/json", new TextEncoder().encode(text), false);
+  return name;
+}
+
 export function ohm_supported() {
   return typeof window.showOpenFilePicker === "function";
 }
@@ -155,20 +193,21 @@ export async function ohm_lib_reconnect() {
 /// Pick a library file on the PC and remember it. {name, text} or null.
 export async function ohm_lib_pick() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "ohmlib", types: OHMLIB });
-    if (!(await ensurePermission(h, true))) {
+    const { h, f } = await pickFile("ohmlib", OHMLIB);
+    if (h && !(await ensurePermission(h, true))) {
       throw new Error("Write access to " + h.name + " was not allowed: the library could not be saved there");
     }
-    const text = await (await h.getFile()).text();
+    const text = await f.text();
     pendingLib = h;
     pendingLibStored = false;
-    return { name: h.name, text };
+    return { name: f.name, text };
   });
 }
 
 /// Write the library to the linked file; with none linked (or `asNew`) ask where. Name or null.
 export async function ohm_lib_save(text, asNew) {
   return guard(async () => {
+    if (!HAS_FSA) return downloadText("library.ohmlib", text);
     let h = asNew ? null : libHandle;
     if (!h) {
       h = await window.showSaveFilePicker({ id: "ohmlib", suggestedName: "library.ohmlib", types: OHMLIB });
@@ -210,16 +249,17 @@ export async function ohm_lib_forget() {
 /// {name, text} or null.
 export async function ohm_proj_open() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "ohm", types: OHM });
-    const text = await (await h.getFile()).text();
+    const { h, f } = await pickFile("ohm", OHM);
+    const text = await f.text();
     pendingProj = h;
-    return { name: h.name, text };
+    return { name: f.name, text };
   });
 }
 
 /// Save into the opened project file, or ask for one (`asNew`, or none yet). Name or null.
 export async function ohm_proj_save(text, asNew, suggested) {
   return guard(async () => {
+    if (!HAS_FSA) return downloadText(suggested || "project.ohm", text);
     let h = asNew ? null : projHandle;
     if (!h) {
       h = await window.showSaveFilePicker({ id: "ohm", suggestedName: suggested, types: OHM });
@@ -272,8 +312,7 @@ export async function ohm_autosave_clear() {
 /// {name, bytes: Uint8Array} or null.
 export async function ohm_pick_png() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "png", types: PNG });
-    const f = await h.getFile();
+    const { f } = await pickFile("png", PNG);
     return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) };
   });
 }
@@ -281,8 +320,7 @@ export async function ohm_pick_png() {
 /// {name, text} or null: a frames file (or a whole library) for Import Frames.
 export async function ohm_pick_frames() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "frames", types: FRAMES });
-    const f = await h.getFile();
+    const { f } = await pickFile("frames", FRAMES);
     return { name: f.name, text: await f.text() };
   });
 }
@@ -290,8 +328,7 @@ export async function ohm_pick_frames() {
 /// {name, bytes} or null: an E3.series project to import.
 export async function ohm_pick_e3s() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "e3s", types: E3S });
-    const f = await h.getFile();
+    const { f } = await pickFile("e3s", E3S);
     return { name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) };
   });
 }
@@ -299,8 +336,7 @@ export async function ohm_pick_e3s() {
 /// {name, text} or null.
 export async function ohm_pick_dxf() {
   return guard(async () => {
-    const [h] = await window.showOpenFilePicker({ id: "dxf", types: DXF });
-    const f = await h.getFile();
+    const { f } = await pickFile("dxf", DXF);
     return { name: f.name, text: await f.text() };
   });
 }
@@ -309,6 +345,12 @@ export async function ohm_pick_dxf() {
 /// Number of files written, or null.
 export async function ohm_write_folder(files) {
   return guard(async () => {
+    if (typeof window.showDirectoryPicker !== "function") {
+      // no folder access: hand each file over as a download
+      const list = JSON.parse(files);
+      for (const [name, text] of list) ohm_download(name, "text/plain", new TextEncoder().encode(text), false);
+      return { name: "Downloads", count: list.length };
+    }
     const dir = await window.showDirectoryPicker({ id: "export", mode: "readwrite" });
     let n = 0;
     for (const [name, text] of JSON.parse(files)) {

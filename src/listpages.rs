@@ -87,22 +87,27 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
 }
 
 fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
-    let mut groups: BTreeMap<((String, u64, String), (String, u64, String)), (String, String, BTreeMap<(String, u32), Vec<&Device>>)> = BTreeMap::new();
+    type Group<'a> = (String, String, BTreeMap<(String, u32), Vec<&'a Device>>, Vec<&'a Strip>);
+    let mut groups: BTreeMap<((String, u64, String), (String, u64, String)), Group> = BTreeMap::new();
     for d in p.devices.values() {
         if !d.no_bom && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
             groups
                 .entry((natural_key(&d.hla), natural_key(&d.loc)))
-                .or_insert_with(|| (d.hla.clone(), d.loc.clone(), BTreeMap::new()))
+                .or_insert_with(|| (d.hla.clone(), d.loc.clone(), BTreeMap::new(), vec![]))
                 .2
                 .entry((d.component.clone(), d.comp_version))
                 .or_default()
                 .push(d);
         }
     }
+    // M23: a strip with a part of its own (rail, end plates) is listed too
+    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
+        groups.entry((natural_key(&st.hla), natural_key(&st.loc))).or_insert_with(|| (st.hla.clone(), st.loc.clone(), BTreeMap::new(), vec![])).3.push(st);
+    }
     let mut rows = vec![];
     let mut pos = 0;
     let mut last_hla: Option<String> = None;
-    for (_, (hla, loc, arts)) in groups {
+    for (_, (hla, loc, arts, strips)) in groups {
         // every =HLA's list starts again at position 1
         if p.settings.reports_per_hla && last_hla.as_ref() != Some(&hla) {
             pos = 0;
@@ -119,7 +124,8 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
             head += &format!("{}{}", p.settings.sep_loc, loc);
         }
         rows.push((hla.clone(), vec!["#".into(), if head.is_empty() { "(no assignment / location)".into() } else { head }]));
-        let mut list: Vec<(String, Vec<String>, &ComponentDef)> = vec![];
+        // (first name, names, article number, description, supplier)
+        let mut list: Vec<(String, Vec<String>, String, String, String)> = vec![];
         for ((name, ver), devs) in arts {
             let Some(c) = p.library.component(&name, ver) else { continue };
             let mut names: Vec<String> = devs
@@ -134,12 +140,21 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
                 .collect();
             names.sort_by_key(|n| natural_key(n));
             let first = names.first().cloned().unwrap_or_default();
-            list.push((first, names, c));
+            list.push((first, names, c.part_number.clone(), p.part_description(c), c.supplier.clone()));
+        }
+        let mut by_part: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
+        for st in strips {
+            let e = by_part.entry(st.part_number.clone()).or_insert_with(|| (vec![], p.tr(&st.description), st.supplier.clone()));
+            e.0.push(format!("{}{}", p.settings.sep_dev, st.name));
+        }
+        for (part, (mut names, desc, supplier)) in by_part {
+            names.sort_by_key(|n| natural_key(n));
+            list.push((names[0].clone(), names, part, desc, supplier));
         }
         list.sort_by_key(|l| natural_key(&l.0));
-        for (_, names, c) in list {
+        for (_, names, part, desc, supplier) in list {
             pos += 1;
-            rows.push((hla.clone(), vec![pos.to_string(), names.len().to_string(), c.part_number.clone(), p.part_description(c), c.supplier.clone(), names.join(", ")]));
+            rows.push((hla.clone(), vec![pos.to_string(), names.len().to_string(), part, desc, supplier, names.join(", ")]));
         }
     }
     rows

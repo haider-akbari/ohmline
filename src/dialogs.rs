@@ -1425,10 +1425,8 @@ impl App {
                 self.checkpoint();
                 let (name, hla, loc) = (st.name.trim().to_string(), st.hla.trim().to_string(), st.loc.trim().to_string());
                 let taken = (name.as_str(), hla.as_str(), loc.as_str()) != (old.name.as_str(), old.hla.as_str(), old.loc.as_str()) && self.project.strip_at(&name, &hla, &loc).is_some();
-                if taken {
+                if taken || !self.project.rename_strip(st.id, &name, &hla, &loc) {
                     self.log(format!("W - A strip {name} is already there: its terminals were not moved"));
-                } else {
-                    self.project.rename_strip(st.id, &name, &hla, &loc);
                 }
                 if let Some(s) = self.project.strips.get_mut(&st.id) {
                     s.part_number = st.part_number.trim().to_string();

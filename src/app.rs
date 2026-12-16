@@ -892,7 +892,11 @@ impl App {
         {
             match serde_json::to_string_pretty(&self.project) {
                 Ok(s) => crate::web::project_save(s, as_new, format!("{}.ohm", self.project.name), self.project.rev),
-                Err(e) => self.log(format!("E - Save failed: {e}")),
+                Err(e) => {
+                    // nothing was saved, so a command waiting for the save must not run later
+                    self.after_save = None;
+                    self.log(format!("E - Save failed: {e}"));
+                }
             }
             return;
         }
@@ -961,12 +965,12 @@ impl App {
         match (answer, open) {
             (Some(0), _) => {
                 self.pending_file = None;
-                self.save(false);
                 // web: the save finishes later; the command runs once it has (`poll_web`)
                 #[cfg(target_arch = "wasm32")]
                 {
                     self.after_save = Some(act);
                 }
+                self.save(false);
                 // a cancelled or failed save keeps the work and the question's command undone
                 #[cfg(not(target_arch = "wasm32"))]
                 if !self.dirty() {
@@ -2178,17 +2182,7 @@ impl App {
         }
         self.checkpoint();
         let id = self.cur_sheet;
-        for g in self.project.gates.values_mut() {
-            if g.sheet == Some(id) {
-                g.sheet = None;
-            }
-        }
-        self.project.wires.retain(|_, w| w.sheet != id);
-        self.project.nodes.retain(|_, n| n.sheet != id);
-        self.project.texts.retain(|_, t| t.sheet != id);
-        self.project.fields.retain(|_, f| f.sheet != id);
-        self.project.images.retain(|_, im| im.sheet != id);
-        self.project.shapes.retain(|_, s| s.sheet != id);
+        self.project.clear_sheet_content(id);
         self.project.sheets.retain(|s| s.id != id);
         self.open_sheets.retain(|x| *x != id);
         self.project.touch();

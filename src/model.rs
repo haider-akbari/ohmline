@@ -629,14 +629,37 @@ impl Project {
         changed | (self.strips.len() != before)
     }
 
-    /// Rename or move a whole strip: the strip and every terminal of it.
-    pub fn rename_strip(&mut self, sid: Id, name: &str, hla: &str, loc: &str) {
-        let Some(s) = self.strips.get_mut(&sid) else { return };
+    /// Remove everything drawn on sheet `id` (not the sheet itself); its symbols become
+    /// unplaced.
+    pub fn clear_sheet_content(&mut self, id: Id) {
+        for g in self.gates.values_mut() {
+            if g.sheet == Some(id) {
+                g.sheet = None;
+            }
+        }
+        self.wires.retain(|_, w| w.sheet != id);
+        self.nodes.retain(|_, n| n.sheet != id);
+        self.texts.retain(|_, t| t.sheet != id);
+        self.fields.retain(|_, f| f.sheet != id);
+        self.images.retain(|_, im| im.sheet != id);
+        self.shapes.retain(|_, s| s.sheet != id);
+        self.change_marks.retain(|m| m.sheet != id);
+        self.sheet_attrs.remove(&id);
+    }
+
+    /// Rename or move a whole strip: the strip and every terminal of it. Refused (false) when
+    /// another strip already has that designation (M22: the two would merge into one).
+    pub fn rename_strip(&mut self, sid: Id, name: &str, hla: &str, loc: &str) -> bool {
+        if self.strips.values().any(|o| o.id != sid && (o.name.as_str(), o.hla.as_str(), o.loc.as_str()) == (name, hla, loc)) {
+            return false;
+        }
+        let Some(s) = self.strips.get_mut(&sid) else { return false };
         (s.name, s.hla, s.loc) = (name.to_string(), hla.to_string(), loc.to_string());
         for d in self.devices.values_mut().filter(|d| d.parent == Some(sid)) {
             (d.name, d.hla, d.loc) = (name.to_string(), hla.to_string(), loc.to_string());
         }
         self.touch();
+        true
     }
 }
 
@@ -983,7 +1006,8 @@ impl Library {
     }
     /// Store or update a symbol in the library (bumps version if `name` already exists; G40).
     pub fn save_symbol(&mut self, mut s: SymbolDef) -> u32 {
-        if let Some(existing) = self.symbols.iter_mut().find(|x| x.name == s.name) {
+        // M20: the newest version is the one replaced (several can be kept)
+        if let Some(existing) = self.symbols.iter_mut().filter(|x| x.name == s.name).max_by_key(|x| x.version) {
             s.version = existing.version + 1;
             *existing = s;
             existing.version
@@ -2346,7 +2370,8 @@ impl AttrDef {
             Some('u') => (&t[..t.len() - 1], 1e-6),
             _ => (t, 1.0),
         };
-        t.trim().replace(',', ".").parse::<f64>().ok().map(|x| x * k)
+        // M22: "NaN" and "inf" parse as f64 but are no values
+        t.trim().replace(',', ".").parse::<f64>().ok().filter(|x| x.is_finite()).map(|x| x * k)
     }
     /// Why a value doesn't fit the definition (an empty value always fits).
     pub fn check(&self, v: &str) -> Result<(), String> {
@@ -3336,9 +3361,15 @@ impl Project {
         }
         let s = &self.settings;
         let is_sig = self.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
-        // which = and + parts the full text carries (shortened ones are already gone)
-        let shown_hla = !dev.hla.is_empty() && full.contains(&format!("{}{}", s.sep_hla, dev.hla));
-        let shown_loc = !dev.loc.is_empty() && full.contains(&format!("{}{}", s.sep_loc, dev.loc));
+        // which = and + parts the full text carries: those `designation_at` does not shorten
+        // (M22: decided the same way, not by looking for them in the text)
+        let (ah, al) = match sheet {
+            Some(sh) if s.shorten_designation => self.area_at(sh, at),
+            _ => (String::new(), String::new()),
+        };
+        let shortened = s.shorten_designation && sheet.is_some();
+        let shown_hla = !dev.hla.is_empty() && !(shortened && dev.hla == ah);
+        let shown_loc = !dev.loc.is_empty() && !(shortened && dev.loc == al);
         let mut out = String::new();
         if shown_hla && !dev.hide_hla {
             out += &s.sep_hla;
@@ -3737,6 +3768,23 @@ impl Project {
             out += &s.sep_dev;
             out += &dev.name;
         }
+        out
+    }
+
+    /// A strip's designation (=HLA+LOC-NAME).
+    pub fn strip_designation(&self, st: &Strip) -> String {
+        let s = &self.settings;
+        let mut out = String::new();
+        if !st.hla.is_empty() {
+            out += &s.sep_hla;
+            out += &st.hla;
+        }
+        if !st.loc.is_empty() {
+            out += &s.sep_loc;
+            out += &st.loc;
+        }
+        out += &s.sep_dev;
+        out += &st.name;
         out
     }
 

@@ -28,6 +28,18 @@ pub struct Snapshot {
     pub images: BTreeMap<Id, SheetImage>,
     #[serde(default)]
     pub wire_numbers: Vec<WireNo>,
+    #[serde(default)]
+    pub shapes: BTreeMap<Id, SheetShape>,
+    #[serde(default)]
+    pub cables: BTreeMap<Id, Cable>,
+    #[serde(default)]
+    pub strips: BTreeMap<Id, Strip>,
+    #[serde(default)]
+    pub plates: Vec<Plate>,
+    /// holds shapes, cables, strips and plates (a snapshot archived before they were kept
+    /// leaves them out of the comparison instead of calling them all new)
+    #[serde(default)]
+    pub full: bool,
 }
 
 impl Snapshot {
@@ -42,6 +54,11 @@ impl Snapshot {
             fields: p.fields.clone(),
             images: p.images.clone(),
             wire_numbers: p.wire_numbers.clone(),
+            shapes: p.shapes.clone(),
+            cables: p.cables.clone(),
+            strips: p.strips.clone(),
+            plates: p.plates.clone(),
+            full: true,
         }
     }
 }
@@ -183,7 +200,12 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     for g in p.gates.values().filter(|g| g.sheet.is_some()) {
         let name = designation_in(&p.devices, p, g.device);
         match old.gates.get(&g.id) {
-            Some(o) if o.sheet == g.sheet && (o.x - g.x).abs() < 0.01 && (o.y - g.y).abs() < 0.01 && o.rot == g.rot => {}
+            Some(o) if o.sheet == g.sheet && (o.x - g.x).abs() < 0.01 && (o.y - g.y).abs() < 0.01 && o.rot == g.rot => {
+                // M19: scale, hidden texts, variant and the texts' own content and places
+                if o.scale != g.scale || o.hidden != g.hidden || o.variant != g.variant || o.texts != g.texts || o.text_moves != g.text_moves {
+                    push(g.sheet, name, "symbol texts or appearance changed".into(), Some([g.x, g.y]));
+                }
+            }
             Some(o) if o.sheet == g.sheet => push(g.sheet, name, "symbol moved or turned".into(), Some([g.x, g.y])),
             _ => push(g.sheet, name, "symbol placed".into(), Some([g.x, g.y])),
         }
@@ -230,19 +252,34 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
             }
         }
     }
-    // wire numbers, per conductor
+    // wire numbers, per conductor; marked where its first end is drawn (M19: a release of
+    // wire numbers alone is documented on those sheets)
+    let end_at = |ends: &[WireEnd; 2]| -> (Option<Id>, Option<[f32; 2]>) {
+        for (id, pin) in ends {
+            if *pin == u32::MAX {
+                if let Some((w, n)) = p.wires.get(id).and_then(|w| Some((w, p.nodes.get(&w.a)?))) {
+                    return (Some(w.sheet), Some([n.x, n.y]));
+                }
+            } else if let Some(g) = p.gates.values().find(|g| g.device == *id && g.sheet.is_some()) {
+                return (g.sheet, Some([g.x, g.y]));
+            }
+        }
+        (None, None)
+    };
     let was_no: BTreeMap<_, &str> = old.wire_numbers.iter().map(|n| (n.ends, n.number.as_str())).collect();
     let now_no: BTreeMap<_, &str> = p.wire_numbers.iter().map(|n| (n.ends, n.number.as_str())).collect();
     for (k, n) in &now_no {
+        let (sh, at) = end_at(k);
         match was_no.get(k) {
             Some(o) if o == n => {}
-            Some(o) => push(None, format!("Wire {n}"), format!("wire number '{o}' → '{n}'"), None),
-            None => push(None, format!("Wire {n}"), "wire numbered".into(), None),
+            Some(o) => push(sh, format!("Wire {n}"), format!("wire number '{o}' → '{n}'"), at),
+            None => push(sh, format!("Wire {n}"), "wire numbered".into(), at),
         }
     }
     for (k, o) in &was_no {
         if !now_no.contains_key(k) {
-            push(None, format!("Wire {o}"), "wire number removed".into(), None);
+            let (sh, at) = end_at(k);
+            push(sh, format!("Wire {o}"), "wire number removed".into(), at);
         }
     }
     // texts and fields
@@ -281,6 +318,59 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     for o in old.images.values() {
         if !p.images.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
             push(Some(o.sheet), "Image".into(), format!("image '{}' deleted", o.name), Some([o.x, o.y]));
+        }
+    }
+    if old.full {
+        // M19: shapes on sheets
+        for sh in p.shapes.values() {
+            let at = sh.pts.first().copied();
+            match old.shapes.get(&sh.id) {
+                None => push(Some(sh.sheet), "Graphic".into(), "graphic added".into(), at),
+                Some(o) if o != sh => push(Some(sh.sheet), "Graphic".into(), "graphic modified".into(), at),
+                _ => {}
+            }
+        }
+        for o in old.shapes.values() {
+            if !p.shapes.contains_key(&o.id) && p.sheet(o.sheet).is_some() {
+                push(Some(o.sheet), "Graphic".into(), "graphic deleted".into(), o.pts.first().copied());
+            }
+        }
+        // cables, terminal strips and mounting plates (no place on a sheet)
+        for (id, c) in &p.cables {
+            match old.cables.get(id) {
+                None => push(None, format!("Cable {}", c.name), "cable added".into(), None),
+                Some(o) if o != c => push(None, format!("Cable {}", c.name), "cable changed".into(), None),
+                _ => {}
+            }
+        }
+        for (id, o) in &old.cables {
+            if !p.cables.contains_key(id) {
+                push(None, format!("Cable {}", o.name), "cable deleted".into(), None);
+            }
+        }
+        for (id, t) in &p.strips {
+            match old.strips.get(id) {
+                None => push(None, format!("Strip {}", t.name), "terminal strip added".into(), None),
+                Some(o) if o != t => push(None, format!("Strip {}", t.name), "terminal strip changed".into(), None),
+                _ => {}
+            }
+        }
+        for (id, o) in &old.strips {
+            if !p.strips.contains_key(id) {
+                push(None, format!("Strip {}", o.name), "terminal strip deleted".into(), None);
+            }
+        }
+        for pl in &p.plates {
+            match old.plates.iter().find(|o| o.loc == pl.loc) {
+                None => push(None, format!("Plate +{}", pl.loc), "mounting plate added".into(), None),
+                Some(o) if o != pl => push(None, format!("Plate +{}", pl.loc), "mounting plate changed".into(), None),
+                _ => {}
+            }
+        }
+        for o in &old.plates {
+            if !p.plates.iter().any(|pl| pl.loc == o.loc) {
+                push(None, format!("Plate +{}", o.loc), "mounting plate deleted".into(), None);
+            }
         }
     }
     out

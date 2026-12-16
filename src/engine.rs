@@ -895,7 +895,10 @@ pub fn sync_signal_refs(p: &mut Project, d: &Derived) -> bool {
                 }
             }
             // the TO was deleted: keep the name, drop the link
-            None => p.devices.get_mut(&f).unwrap().sig_link = None,
+            None => {
+                p.devices.get_mut(&f).unwrap().sig_link = None;
+                changed = true;
+            }
         }
     }
     if changed {
@@ -918,7 +921,9 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         .filter(|x| x.sheet.is_some())
         .filter_map(|x| {
             let d = p.devices.get(&x.device)?;
-            if d.name != dev.name || p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true) {
+            // M21: unnamed references are not one signal: only a linked pair belongs together
+            let same_signal = if dev.name.is_empty() { d.id == dev.id || d.sig_link == Some(dev.id) || dev.sig_link == Some(d.id) } else { d.name == dev.name };
+            if !same_signal || p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true) {
                 return None;
             }
             Some((p.sheet_index(x.sheet.unwrap()), (x.x * 100.0) as i64, (x.y * 100.0) as i64, x, sig_dir(p, d)))
@@ -1191,11 +1196,9 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     }
     for g in &new_comp.gates {
         if let Some(s) = lib.symbol(&g.symbol) {
-            if let Some(pos) = p_sim.library.symbols.iter().position(|x| x.name == g.symbol) {
-                p_sim.library.symbols[pos] = s.clone();
-            } else {
-                p_sim.library.symbols.push(s.clone());
-            }
+            // M20: every version goes, so the one looked up (the newest) is the library's
+            p_sim.library.symbols.retain(|x| x.name != g.symbol);
+            p_sim.library.symbols.push(s.clone());
         }
     }
     let have: BTreeSet<u32> = p_sim.device_gates(dev_id).iter().map(|g| g.gate_no).collect();
@@ -2522,6 +2525,82 @@ mod tests {
     }
 
     #[test]
+    fn a_release_sees_graphics_cables_symbol_texts_and_wire_numbers() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let old = p.revisions[0].snapshot.clone();
+        assert!(crate::revision::compare(&p, &old).is_empty());
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let sid = p.alloc();
+        p.shapes.insert(sid, SheetShape { id: sid, sheet: s2, kind: ShapeKind::Line, pts: vec![[10.0, 10.0], [20.0, 10.0]], style: Default::default() });
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        p.gates.get_mut(&gid).unwrap().scale = 1.5;
+        let c = p.cables.keys().next().copied();
+        if let Some(c) = c {
+            p.cables.get_mut(&c).unwrap().length_m += 1.0;
+        }
+        let ch = crate::revision::compare(&p, &old);
+        assert!(ch.iter().any(|c| c.what == "graphic added" && c.sheet == Some(s2)), "{ch:?}");
+        assert!(ch.iter().any(|c| c.what.contains("appearance") && c.sheet == Some(s2)), "{ch:?}");
+        assert_eq!(ch.iter().any(|c| c.what == "cable changed"), c.is_some());
+        // an archive without these objects does not call them all new
+        let mut legacy = old.clone();
+        legacy.full = false;
+        legacy.shapes.clear();
+        legacy.cables.clear();
+        assert!(!crate::revision::compare(&p, &legacy).iter().any(|c| c.object.starts_with("Cable") || c.object == "Graphic"));
+        // wire numbers alone are documented on the sheet the wire is drawn on
+        number_wires(&mut p);
+        let ch = crate::revision::compare(&p, &old);
+        assert!(ch.iter().filter(|c| c.object.starts_with("Wire")).all(|c| c.sheet.is_some()), "{ch:?}");
+    }
+
+    #[test]
+    fn a_cable_type_with_a_name_before_its_cores_gets_its_cores() {
+        let v = crate::wiring::cable_cores("NYM-J 3G1.5");
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[2].color, "GNYE");
+        assert_eq!(v[0].section, "1.5");
+        assert_eq!(crate::wiring::cable_cores("4x2.5").len(), 4);
+    }
+
+    #[test]
+    fn a_strip_part_is_on_every_bill_of_material() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.sync_strips();
+        let sid = *p.strips.keys().next().unwrap();
+        p.strips.get_mut(&sid).unwrap().part_number = "RAIL-35".into();
+        assert!(crate::reports::bom(&p).rows.iter().any(|r| r[2] == "RAIL-35"));
+        assert!(crate::listpages::bom_template_rows(&p).iter().any(|r| r.len() > 2 && r[2] == "RAIL-35"));
+    }
+
+    #[test]
+    fn a_number_attribute_refuses_nan_and_infinity() {
+        let a = AttrDef::new("Current", AttrKind::Number, "A", &[], "");
+        assert!(a.check("2,5").is_ok());
+        for v in ["NaN", "inf", "-infinity"] {
+            assert!(a.check(v).is_err(), "{v}");
+        }
+    }
+
+    #[test]
+    fn unnamed_signal_references_do_not_point_at_each_other() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let refs: Vec<Id> = p.devices.values().filter(|d| p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)).map(|d| d.id).collect();
+        assert!(refs.len() >= 2);
+        for r in &refs {
+            let d = p.devices.get_mut(r).unwrap();
+            d.name.clear();
+            d.sig_link = None;
+        }
+        for g in p.gates.values().filter(|g| refs.contains(&g.device) && g.sheet.is_some()) {
+            assert_eq!(signal_ref_targets(&p, g), "", "{g:?}");
+        }
+    }
+
+    #[test]
     fn renaming_a_terminal_numbers_every_pin_even_those_without_a_name_yet() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
@@ -3232,7 +3311,13 @@ mod tests {
         let sid = p.devices[&terms[0]].parent.unwrap();
         let n = p.devices.values().filter(|d| d.parent == Some(sid)).count();
         let (h, l) = (p.strips[&sid].hla.clone(), p.strips[&sid].loc.clone());
-        p.rename_strip(sid, "X99", &h, &l);
+        // M22: never onto another strip's designation
+        let other = p.strips.values().find(|s| s.id != sid).map(|s| (s.name.clone(), s.hla.clone(), s.loc.clone()));
+        if let Some((n2, h2, l2)) = other {
+            assert!(!p.rename_strip(sid, &n2, &h2, &l2));
+            assert_eq!(p.devices.values().filter(|d| d.parent == Some(sid)).count(), n);
+        }
+        assert!(p.rename_strip(sid, "X99", &h, &l));
         assert_eq!(p.devices.values().filter(|d| d.name == "X99").count(), n);
         p.strips.get_mut(&sid).unwrap().part_number = "END-PLATE-1".into();
         let rows = crate::listpages::bom_sheet_rows(&p);
