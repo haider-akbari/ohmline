@@ -41,8 +41,9 @@ live in `docs/` (start with [`docs/README.md`](docs/README.md) and
 - CI (`.github/workflows/web.yml`) runs the tests and the web build on Ubuntu for every PR and
   `main`; docs-only changes (`docs/**`, `*.md`) start no run. `main` deploys to GitHub Pages.
 - The Windows `ohmline.exe` is built only on request: Actions ▸ "Desktop release (Windows)" ▸
-  Run workflow, with a version (e.g. `0.2.0`; empty = Cargo.toml version + build number, marked
-  pre-release). It is published as GitHub Release `v<version>`; the app's Messages show the version.
+  Run workflow. The version counts up by itself (last release's patch + 1, or the Cargo.toml
+  version when that is higher; a typed version overrides). It is published as GitHub Release
+  `v<version>` and the older releases and tags are deleted; the app's Messages show the version.
 - egui only repaints on input: in a headless browser, move or click before a screenshot, and
   leave ~1 s between clicks (two quick clicks anywhere count as a double-click).
 

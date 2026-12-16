@@ -1,12 +1,15 @@
 name: Desktop release (Windows)
 
 # Builds ohmline.exe only when asked: Actions > "Desktop release (Windows)" > Run workflow.
-# Publishes it as a GitHub Release tagged with the version (Releases on the repository page).
+# Publishes it as a GitHub Release tagged with the version (Releases on the repository page) and
+# then deletes the older releases and their tags, so only the latest exe is there.
+# Version: the last release's patch number + 1 (0.1.0, 0.1.1, 0.1.2 ...), or the Cargo.toml
+# version when that is higher, or the version typed in when running the workflow.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version, e.g. 0.2.0 (empty: Cargo.toml version + build number)"
+        description: "Version, e.g. 0.2.0 (empty: next patch after the last release)"
         required: false
         default: ""
 
@@ -31,7 +34,19 @@ jobs:
           IN="${{ inputs.version }}"
           IN="${IN#v}"
           BASE=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ -z "$IN" ]; then V="$BASE-build.${{ github.run_number }}"; else V="$IN"; fi
+          # the highest plain vX.Y.Z tag
+          LAST=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/v||' | { grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -1)
+          if [ -n "$IN" ]; then
+            V="$IN"
+          elif [ -z "$LAST" ]; then
+            V="$BASE"
+          else
+            NEXT=$(echo "$LAST" | awk -F. '{ printf "%d.%d.%d", $1, $2, $3 + 1 }')
+            # a version raised in Cargo.toml (e.g. 0.2.0) wins over the next patch
+            V=$(printf '%s\n%s\n' "$NEXT" "$BASE" | sort -V | tail -1)
+            [ "$V" = "$LAST" ] && V="$NEXT"
+          fi
+          echo "Last release: ${LAST:-none}; this release: $V"
           if ! echo "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$'; then
             echo "::error::Version '$V' is not like 1.2.3 or 1.2.3-rc.1"; exit 1
           fi
@@ -60,3 +75,14 @@ jobs:
           case "$V" in *-*) PRE="--prerelease" ;; esac
           gh release create "v$V" out/* --target "${{ github.sha }}" --title "Ohmline $V (Windows)" $PRE \
             --notes "Windows desktop build of ${{ github.sha }} from ${{ github.ref_name }}. Download ohmline-$V-windows-x64.exe and run it; the .sha256 file checks the download."
+      - name: Delete older releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          gh release list --limit 1000 --json tagName --jq '.[].tagName' | { grep '^v' || true; } | while read -r TAG; do
+            if [ "$TAG" != "v$V" ]; then
+              echo "Deleting release $TAG"
+              gh release delete "$TAG" --cleanup-tag --yes
+            fi
+          done
