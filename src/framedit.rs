@@ -1279,6 +1279,7 @@ impl App {
             self.frame_ed.draft = base.clone();
             self.frame_ed.sel = None;
             self.frame_ed.need_fit = true;
+            self.checkpoint();
             // Save copy into library & project library immediately so it's selectable right away without touching original!
             self.lib.save_frame(base.clone());
             self.project.library.save_frame(base);
@@ -1293,6 +1294,7 @@ impl App {
             }
             let f = self.frame_ed.draft.clone();
             let name = f.name.clone();
+            self.checkpoint();
             self.lib.save_frame(f.clone());
             self.project.library.save_frame(f);
             self.save_library();
@@ -1315,6 +1317,8 @@ impl App {
             self.checkpoint();
             self.lib.save_frame(f.clone());
             self.project.library.save_frame(f.clone());
+            self.save_library();
+            self.project.add_frame_attributes(&f);
             if let Some(sh) = self.project.sheets.iter_mut().find(|s| s.id == cur_sheet_id) {
                 sh.frame_name = Some(fname.clone());
                 sh.paper = Some(f.paper);
@@ -2037,6 +2041,7 @@ impl App {
         let keys: Vec<String> = self.project.attributes.keys().cloned().collect();
         let mut del_key: Option<String> = None;
         let mut place_tok: Option<String> = None;
+        let mut cp = false;
         egui::Grid::new("fe_pattrs_grid").striped(true).num_columns(3).spacing([6.0, 4.0]).show(ui, |ui| {
             for k in keys {
                 if ui
@@ -2047,7 +2052,10 @@ impl App {
                     place_tok = Some(format!("{{attr:{k}}}"));
                 }
                 if let Some(v) = self.project.attributes.get_mut(&k) {
-                    if ui.add(egui::TextEdit::singleline(v).desired_width(155.0)).changed() {
+                    let r = ui.add(egui::TextEdit::singleline(v).desired_width(155.0));
+                    // one undo step per edit: taken when the field is entered, before typing
+                    cp |= r.gained_focus();
+                    if r.changed() {
                         self.project.touch();
                     }
                 }
@@ -2057,6 +2065,9 @@ impl App {
                 ui.end_row();
             }
         });
+        if cp {
+            self.checkpoint();
+        }
         if let Some(k) = del_key {
             self.checkpoint();
             self.project.attributes.remove(&k);
@@ -2079,6 +2090,7 @@ impl App {
                 .clicked()
             {
                 let k = self.frame_ed.new_pattr_name.trim().to_string();
+                self.checkpoint();
                 self.project.attributes.entry(k).or_default();
                 self.project.touch();
                 self.frame_ed.new_pattr_name.clear();
@@ -2132,21 +2144,26 @@ impl App {
         self.frame_ed.mouse_mm = resp.hover_pos().map(to_mm);
 
         // Keyboard shortcuts when canvas or dialog is active (and no text field has focus)
+        // and only while this editor is the top-most window (a dialog over it keeps its keys)
         let text_focused = ui.ctx().memory(|m| m.focused().is_some()) && ui.ctx().egui_wants_keyboard_input();
-        if !text_focused {
+        let on_top = ui.ctx().top_layer_id().map(|l| l == ui.layer_id()).unwrap_or(true);
+        if !text_focused && on_top {
             if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
                 self.frame_ed.delete_selected();
             }
-            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::Z)) {
+            if ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(Key::Z)) {
                 self.frame_ed.undo();
             }
-            if ui.input(|i| i.modifiers.command && i.key_pressed(Key::Y)) {
+            if ui.input(|i| i.modifiers.command && (i.key_pressed(Key::Y) || (i.modifiers.shift && i.key_pressed(Key::Z)))) {
                 self.frame_ed.redo();
             }
             if ui.input(|i| i.modifiers.command && i.key_pressed(Key::D)) {
                 self.frame_ed.duplicate_selected();
             }
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
+            // Esc cancels what the editor is doing; the key is used up so the dialog stays open
+            // (with nothing to cancel, Esc closes the editor as in any dialog)
+            let busy = !self.frame_ed.poly_pts.is_empty() || self.frame_ed.tool != FrameTool::Select || self.frame_ed.sel.is_some();
+            if busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                 if !self.frame_ed.poly_pts.is_empty() {
                     self.frame_ed.poly_pts.clear();
                 } else if self.frame_ed.tool != FrameTool::Select {

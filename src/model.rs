@@ -4243,7 +4243,7 @@ impl Project {
                 .collect();
             let mut chain = vec![a];
             let mut inner = inner;
-            inner.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+            inner.sort_by(|x, y| x.0.total_cmp(&y.0));
             chain.extend(inner.into_iter().map(|x| x.1));
             chain.push(b);
             for pair in chain.windows(2) {
@@ -4582,7 +4582,7 @@ impl Project {
                 lines.entry((p.pos[axis] * 20.0).round() as i64).or_default().push(p);
             }
             for list in lines.values_mut() {
-                list.sort_by(|x, y| x.pos[other].partial_cmp(&y.pos[other]).unwrap());
+                list.sort_by(|x, y| x.pos[other].total_cmp(&y.pos[other]));
                 for w in list.windows(2) {
                     let (p, q) = (w[0], w[1]);
                     if p.gate == q.gate {

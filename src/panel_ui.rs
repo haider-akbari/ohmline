@@ -285,7 +285,7 @@ impl App {
             }
         }
         if let Some(sel) = st.sel {
-            if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+            if ui.input(|i| i.key_pressed(egui::Key::Delete)) && !ui.ctx().egui_wants_keyboard_input() {
                 self.checkpoint();
                 self.project.plates[k].placed.retain(|x| x.device != sel);
                 self.project.touch();

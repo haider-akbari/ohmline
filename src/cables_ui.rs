@@ -140,7 +140,8 @@ impl App {
                         ui.label(&self.project.settings.sep_loc);
                         focus |= ui.add(egui::TextEdit::singleline(&mut c.loc).desired_width(60.0)).gained_focus();
                         ui.label("Length m");
-                        focus |= ui.add(egui::DragValue::new(&mut c.length_m).range(0.0..=10000.0).speed(0.5)).gained_focus();
+                        let r = ui.add(egui::DragValue::new(&mut c.length_m).range(0.0..=10000.0).speed(0.5));
+                        focus |= r.gained_focus() || r.drag_started();
                     });
                     ui.horizontal(|ui| {
                         ui.label("Type");

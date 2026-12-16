@@ -53,13 +53,11 @@ impl App {
                         ui.label(&des);
                         ui.label(r.kind);
                         ui.label(&r.pin);
-                        let mut a = r.address.clone();
-                        let ra = ui.add(egui::TextEdit::singleline(&mut a).desired_width(80.0));
-                        let mut c = r.comment.clone();
-                        let rc = ui.add(egui::TextEdit::singleline(&mut c).desired_width(220.0));
+                        let (ra, a) = crate::dialog::buffered_singleline(ui, ui.make_persistent_id(("plc_addr", r.device, r.pin_no)), &r.address, 80.0, "", true);
+                        let (rc, c) = crate::dialog::buffered_singleline(ui, ui.make_persistent_id(("plc_cmt", r.device, r.pin_no)), &r.comment, 220.0, "", true);
                         focus |= ra.gained_focus() || rc.gained_focus();
-                        if a != r.address || c != r.comment {
-                            edits.push((r.device, r.pin_no, a, c));
+                        if a.is_some() || c.is_some() {
+                            edits.push((r.device, r.pin_no, a.unwrap_or_else(|| r.address.clone()), c.unwrap_or_else(|| r.comment.clone())));
                         }
                         ui.label(signal);
                         match r.gate.and_then(|g| self.project.gates.get(&g)).filter(|g| g.sheet.is_some()) {
@@ -119,13 +117,11 @@ impl App {
                 for r in &rows {
                     ui.label(r.kind);
                     ui.label(&r.pin);
-                    let mut a = r.address.clone();
-                    let ra = ui.add(egui::TextEdit::singleline(&mut a).desired_width(80.0));
-                    let mut c = r.comment.clone();
-                    let rc = ui.add(egui::TextEdit::singleline(&mut c).desired_width(200.0));
+                    let (ra, a) = crate::dialog::buffered_singleline(ui, ui.make_persistent_id(("devp_plc_addr", r.device, r.pin_no)), &r.address, 80.0, "", true);
+                    let (rc, c) = crate::dialog::buffered_singleline(ui, ui.make_persistent_id(("devp_plc_cmt", r.device, r.pin_no)), &r.comment, 200.0, "", true);
                     focus |= ra.gained_focus() || rc.gained_focus();
-                    if a != r.address || c != r.comment {
-                        edits.push((r.pin_no, a, c));
+                    if a.is_some() || c.is_some() {
+                        edits.push((r.pin_no, a.unwrap_or_else(|| r.address.clone()), c.unwrap_or_else(|| r.comment.clone())));
                     }
                     ui.end_row();
                 }

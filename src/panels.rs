@@ -1400,7 +1400,7 @@ impl App {
                 let [sw, sh] = self.project.sheet_frame(s).size();
                 let z = (rect.width() / sw).min(rect.height() / sh);
                 let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
-                p.rect_filled(Rect::from_min_size(origin, vec2(sw * z, sh * z)), 0.0, Color32::WHITE);
+                p.rect_filled(Rect::from_min_size(origin, vec2(sw * z, sh * z)), 0.0, crate::app::c32([255, 255, 255]));
                 let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
                 render::draw_sheet(&self.project, &self.derived, s, &mut pen);
                 return true;
@@ -1426,9 +1426,11 @@ impl App {
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         let origin = area.center() - vec2(c[0] * z, c[1] * z);
         let pal = self.palette();
-        let sym_ink = if pal.is_dark { [228, 232, 238] } else { render::INK };
+        // the symbol on a piece of paper: the pen maps ink and paper for the paper mode, so the
+        // symbol reads in every UI theme / paper combination
+        p.rect_filled(area.shrink(2.0), 3.0, crate::app::c32([255, 255, 255]));
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, sym_ink);
+        render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
         let sep = &self.project.settings;
         let mut lines: Vec<String> = vec![];
         if !dev.hla.is_empty() {
@@ -1492,9 +1494,9 @@ impl App {
             let z = (rect.width() / w).min(rect.height() / h).min(10.0);
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
             let origin = rect.center() - vec2(c[0] * z, c[1] * z);
-            let sym_ink = if pal.is_dark { [228, 232, 238] } else { render::INK };
+            p.rect_filled(rect.shrink2(vec2(2.0, 14.0)), 3.0, crate::app::c32([255, 255, 255]));
             let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
-            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, sym_ink);
+            render::draw_symbol_graphics(&sym, 0, [0.0, 0.0], &mut pen, render::INK);
             for n in &sym.nodes {
                 pen.circle([n.x, n.y], 0.5, 0.1, [0, 100, 220], Some([0, 100, 220]));
             }
@@ -1513,7 +1515,7 @@ impl App {
         let z = (rect.width() / sw).min(rect.height() / sh);
         let origin = rect.center() - vec2(sw * z / 2.0, sh * z / 2.0);
         let paper = Rect::from_min_size(origin, vec2(sw * z, sh * z));
-        p.rect_filled(paper, 0.0, Color32::WHITE);
+        p.rect_filled(paper, 0.0, crate::app::c32([255, 255, 255]));
         let mut pen = EguiPen { painter: p.clone(), origin, z, open_ends: false };
         render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
     }

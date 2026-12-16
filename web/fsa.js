@@ -19,6 +19,8 @@ let libHandle = null;
 let projHandle = null;
 // W1: a picked file becomes the save target only after Ohmline has read it successfully
 let pendingLib = null;
+// the pending library is the remembered one (restored or reconnected): rejecting it unlinks it
+let pendingLibStored = false;
 let pendingProj = null;
 let dirty = false;
 
@@ -29,13 +31,26 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
+// One connection for the whole visit (autosave writes every 30 s): opened on first use,
+// opened again only if the browser closed it.
+let dbPromise = null;
+
 function idb() {
-  return new Promise((res, rej) => {
-    const r = indexedDB.open(DB, 1);
-    r.onupgradeneeded = () => r.result.createObjectStore(STORE);
-    r.onsuccess = () => res(r.result);
-    r.onerror = () => rej(r.error);
-  });
+  if (!dbPromise) {
+    dbPromise = new Promise((res, rej) => {
+      const r = indexedDB.open(DB, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(STORE);
+      r.onsuccess = () => {
+        const db = r.result;
+        db.onclose = () => { dbPromise = null; };
+        db.onversionchange = () => { db.close(); dbPromise = null; };
+        res(db);
+      };
+      r.onerror = () => { dbPromise = null; rej(r.error); };
+      r.onblocked = () => { dbPromise = null; rej(new Error("The browser storage is in use by another tab")); };
+    });
+  }
+  return dbPromise;
 }
 
 async function idbDo(mode, fn) {
@@ -45,6 +60,8 @@ async function idbDo(mode, fn) {
     const req = fn(tx.objectStore(STORE));
     tx.oncomplete = () => res(req ? req.result : undefined);
     tx.onerror = () => rej(tx.error);
+    // a full storage quota aborts the transaction without an error event on it
+    tx.onabort = () => rej(tx.error || new Error("The browser storage refused the write"));
   });
 }
 
@@ -88,16 +105,29 @@ export function ohm_supported() {
 
 /// On load: {state: "none"} | {state: "prompt", name} | {state: "ok", name, text}
 export async function ohm_lib_restore() {
+  let h = null;
   try {
-    libHandle = (await idbGet(LIB_KEY)) || null;
+    h = (await idbGet(LIB_KEY)) || null;
   } catch (_) {
+    h = null;
+  }
+  if (!h) return { state: "none" };
+  // it becomes the linked library once Ohmline has read it (ohm_lib_accept)
+  libHandle = h;
+  try {
+    if (await ensurePermission(h, false)) {
+      const text = await (await h.getFile()).text();
+      pendingLib = h;
+      pendingLibStored = true;
+      return { state: "ok", name: h.name, text };
+    }
+  } catch (e) {
+    // the file was deleted or moved since the last visit: forget it and ask for another
     libHandle = null;
+    try { await idbDel(LIB_KEY); } catch (_) {}
+    return { state: "none" };
   }
-  if (!libHandle) return { state: "none" };
-  if (await ensurePermission(libHandle, false)) {
-    return { state: "ok", name: libHandle.name, text: await (await libHandle.getFile()).text() };
-  }
-  return { state: "prompt", name: libHandle.name };
+  return { state: "prompt", name: h.name };
 }
 
 /// Re-allow access to the remembered library (needs a click). {name, text} or null.
@@ -105,7 +135,20 @@ export async function ohm_lib_reconnect() {
   return guard(async () => {
     if (!libHandle) throw new Error("No library file is linked");
     if (!(await ensurePermission(libHandle, true))) return null;
-    return { name: libHandle.name, text: await (await libHandle.getFile()).text() };
+    let text;
+    try {
+      text = await (await libHandle.getFile()).text();
+    } catch (e) {
+      if (e && e.name === "NotFoundError") {
+        libHandle = null;
+        await idbDel(LIB_KEY);
+        throw new Error("The linked library file no longer exists; pick or create another one");
+      }
+      throw e;
+    }
+    pendingLib = libHandle;
+    pendingLibStored = true;
+    return { name: libHandle.name, text };
   });
 }
 
@@ -113,9 +156,12 @@ export async function ohm_lib_reconnect() {
 export async function ohm_lib_pick() {
   return guard(async () => {
     const [h] = await window.showOpenFilePicker({ id: "ohmlib", types: OHMLIB });
-    await ensurePermission(h, true);
+    if (!(await ensurePermission(h, true))) {
+      throw new Error("Write access to " + h.name + " was not allowed: the library could not be saved there");
+    }
     const text = await (await h.getFile()).text();
     pendingLib = h;
+    pendingLibStored = false;
     return { name: h.name, text };
   });
 }
@@ -139,10 +185,17 @@ export async function ohm_lib_save(text, asNew) {
 /// W1: the library picked last was read (`ok`) or rejected. Only an accepted one is linked.
 export async function ohm_lib_accept(ok) {
   const h = pendingLib;
+  const stored = pendingLibStored;
   pendingLib = null;
+  pendingLibStored = false;
   if (ok && h) {
     libHandle = h;
     await idbPut(LIB_KEY, h);
+  } else if (!ok && h && stored) {
+    // the remembered library is no Ohmline library (any more): unlink it, so the next visit
+    // asks for a library instead of reading the broken file again
+    if (libHandle === h) libHandle = null;
+    await idbDel(LIB_KEY);
   }
 }
 

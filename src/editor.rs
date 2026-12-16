@@ -69,6 +69,10 @@ pub struct CompEditor {
     pub sym_drag: Option<SymDrag>,
     pub sym_undo: Vec<SymbolDef>,
     pub sym_redo: Vec<SymbolDef>,
+    /// The component draft beside each symbol undo / redo step: stamping slaves and deleting
+    /// text slots change the master's links too, and undo puts both back.
+    pub sym_undo_comp: Vec<Option<ComponentDef>>,
+    pub sym_redo_comp: Vec<Option<ComponentDef>>,
     pub sym_right_tab: u8,
 }
 
@@ -101,6 +105,8 @@ impl Default for CompEditor {
             sym_drag: None,
             sym_undo: vec![],
             sym_redo: vec![],
+            sym_undo_comp: vec![],
+            sym_redo_comp: vec![],
             sym_right_tab: 0,
         }
     }
@@ -156,6 +162,8 @@ impl CompEditor {
             self.sym_drag = None;
             self.sym_undo.clear();
             self.sym_redo.clear();
+            self.sym_undo_comp.clear();
+            self.sym_redo_comp.clear();
             self.sym_need_fit = true;
             self.sym_status = format!("Editing symbol {} v{}", s.name, s.version);
         }
@@ -168,6 +176,8 @@ impl CompEditor {
         self.sym_drag = None;
         self.sym_undo.clear();
         self.sym_redo.clear();
+        self.sym_undo_comp.clear();
+        self.sym_redo_comp.clear();
         self.sym_need_fit = true;
         self.sym_draft = Some(SymbolDef {
             name: "NEW_SYM".into(),
@@ -192,11 +202,20 @@ impl CompEditor {
     }
 
     pub fn push_sym_undo(&mut self, sym: &SymbolDef) {
+        let comp = self.draft.clone();
+        self.push_sym_undo_with(sym, comp);
+    }
+
+    /// An undo step of the symbol and of the component draft as it is before the change.
+    pub fn push_sym_undo_with(&mut self, sym: &SymbolDef, comp: Option<ComponentDef>) {
         self.sym_undo.push(sym.clone());
+        self.sym_undo_comp.push(comp);
         if self.sym_undo.len() > 60 {
             self.sym_undo.remove(0);
+            self.sym_undo_comp.remove(0);
         }
         self.sym_redo.clear();
+        self.sym_redo_comp.clear();
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, lib: &mut Library, proj_lib: &Library) -> EditorAction {
@@ -286,6 +305,10 @@ impl CompEditor {
             if ui.add_enabled(!self.sym_undo.is_empty(), egui::Button::new("Undo")).clicked() {
                 if let Some(prev) = self.sym_undo.pop() {
                     self.sym_redo.push(sym.clone());
+                    self.sym_redo_comp.push(self.draft.clone());
+                    if let Some(Some(c)) = self.sym_undo_comp.pop() {
+                        self.draft = Some(c);
+                    }
                     sym = prev;
                     self.sym_sel = None;
                 }
@@ -293,6 +316,10 @@ impl CompEditor {
             if ui.add_enabled(!self.sym_redo.is_empty(), egui::Button::new("Redo")).clicked() {
                 if let Some(next) = self.sym_redo.pop() {
                     self.sym_undo.push(sym.clone());
+                    self.sym_undo_comp.push(self.draft.clone());
+                    if let Some(Some(c)) = self.sym_redo_comp.pop() {
+                        self.draft = Some(c);
+                    }
                     sym = next;
                     self.sym_sel = None;
                 }
@@ -540,7 +567,7 @@ impl CompEditor {
                         if let (Some(mno), Some(sno), Some(mut comp)) = (master_gate_no, self.builder.stamp_slave_gate, self.draft.take()) {
                             let sname_opt = comp.gate(sno).map(|g| g.symbol.clone());
                             if let Some(slave_sym) = sname_opt.and_then(|sn| find_symbol(lib, proj_lib, None, &sn)).cloned() {
-                                self.push_sym_undo(&sym);
+                                self.push_sym_undo_with(&sym, Some(comp.clone()));
                                 self.builder.push_undo(&comp);
                                 match stamp_slave_into_master(&mut sym, &mut comp, mno, sno, &slave_sym, pt, self.builder.stamp_scale, self.builder.stamp_ref_side) {
                                     Ok((rs, sps)) => {
@@ -639,7 +666,7 @@ impl CompEditor {
             }
 
             // Delete key deletes selected item
-            if ui.ctx().input(|i| i.key_pressed(Key::Delete)) && !ui.ctx().egui_wants_keyboard_input() {
+            if ui.ctx().input(|i| i.key_pressed(Key::Delete)) && !ui.ctx().egui_wants_keyboard_input() && ui.ctx().top_layer_id().map(|l| l == ui.layer_id()).unwrap_or(true) {
                 if let Some(sel) = self.sym_sel.take() {
                     self.push_sym_undo(&sym);
                     match sel {
@@ -704,8 +731,7 @@ impl CompEditor {
         let unlinked: Vec<u32> = slave_gates.iter().copied().filter(|sno| !comp.gate(master_gate).map(|m| m.ref_slots.values().any(|&v| v == *sno)).unwrap_or(false)).collect();
         if !unlinked.is_empty() {
             if ui.button(format!("Stamp All Unlinked Slaves ({}) in Column", unlinked.len())).on_hover_text("Automatically stamp every unlinked slave vertically inside this Master symbol and bind all RefToSlave & SlavePin slots").clicked() {
-                self.sym_undo.push(sym.clone());
-                self.sym_redo.clear();
+                self.push_sym_undo_with(sym, Some(comp.clone()));
                 self.builder.push_undo(comp);
                 let (blo, bhi) = sym.bbox();
                 let mut cur_y = if sym.graphics.is_empty() && sym.nodes.is_empty() { 0.0 } else { bhi[1] + 8.0 };
@@ -888,7 +914,8 @@ impl CompEditor {
             }
         });
         if let Some(i) = del_node {
-            self.sym_undo.push(sym.clone());
+            self.push_sym_undo(sym);
+            self.sym_sel = None;
             sym.nodes.remove(i);
         }
         ui.separator();
@@ -907,7 +934,8 @@ impl CompEditor {
             });
         }
         if let Some(i) = del_txt {
-            self.sym_undo.push(sym.clone());
+            self.push_sym_undo(sym);
+            self.sym_sel = None;
             sym.texts.remove(i);
             *del_slot_idx = Some(i);
         }
@@ -934,7 +962,8 @@ impl CompEditor {
             });
         }
         if let Some(i) = del_gr {
-            self.sym_undo.push(sym.clone());
+            self.push_sym_undo(sym);
+            self.sym_sel = None;
             sym.graphics.remove(i);
         }
     }

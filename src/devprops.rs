@@ -687,7 +687,14 @@ impl App {
                 }
                 const COLS: [f32; 7] = [26.0, 130.0, 120.0, 120.0, 170.0, 130.0, 120.0];
                 const RH: f32 = 21.0;
-                let line = Color32::from_rgb(196, 196, 196);
+                // grid colours from the UI theme, so the table reads in light and dark themes
+                let pal = self.palette();
+                let line = pal.border;
+                let (head_bg, filt_bg, row_bg, row_alt, ink) = if pal.is_dark {
+                    (pal.elev, pal.sub, pal.well, pal.panel, pal.text)
+                } else {
+                    (Color32::from_rgb(226, 226, 226), Color32::from_rgb(250, 250, 246), Color32::WHITE, Color32::from_rgb(246, 248, 252), Color32::BLACK)
+                };
                 let total_w: f32 = COLS.iter().sum();
                 // one row of the grid: background, gridlines; returns the cells
                 let grid_row = |ui: &mut egui::Ui, fill: Color32| -> Vec<Rect> {
@@ -708,24 +715,24 @@ impl App {
                 egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     // header with the sort arrow
-                    let cells = grid_row(ui, Color32::from_rgb(226, 226, 226));
+                    let cells = grid_row(ui, head_bg);
                     for (i, h) in ["Device designation", "Assignment", "Location", "Component", "Function", "Placement"].iter().enumerate() {
                         let r = cells[i + 1];
                         let resp = ui.interact(r, ui.make_persistent_id(("devtable_head", i)), Sense::click());
                         let arrow = if self.devtable_sort.0 == i { if self.devtable_sort.1 { "  ▼" } else { "  ▲" } } else { "" };
-                        ui.painter().text(pos2(r.min.x + 5.0, r.center().y), Align2::LEFT_CENTER, format!("{h}{arrow}"), FontId::proportional(12.5), Color32::BLACK);
+                        ui.painter().text(pos2(r.min.x + 5.0, r.center().y), Align2::LEFT_CENTER, format!("{h}{arrow}"), FontId::proportional(12.5), ink);
                         if resp.clicked() && i < 5 {
                             self.devtable_sort = if self.devtable_sort.0 == i { if self.devtable_sort.1 { (usize::MAX, false) } else { (i, true) } } else { (i, false) };
                         }
                     }
                     // filter row: <All>
-                    let cells = grid_row(ui, Color32::from_rgb(250, 250, 246));
+                    let cells = grid_row(ui, filt_bg);
                     for (i, f) in self.devtable_filter.iter_mut().enumerate() {
                         ui.put(cells[i + 1].shrink2(vec2(1.0, 1.0)), egui::TextEdit::singleline(f).frame(egui::Frame::NONE).hint_text("<All>").margin(vec2(4.0, 2.0)));
                     }
                     for (n, (id, vals, is_term)) in rows.iter().enumerate() {
                         shown.push(*id);
-                        let cells = grid_row(ui, if n % 2 == 1 { Color32::from_rgb(246, 248, 252) } else { Color32::WHITE });
+                        let cells = grid_row(ui, if n % 2 == 1 { row_alt } else { row_bg });
                         let mut on = self.devtable_sel.contains(id);
                         if ui.put(cells[0], egui::Checkbox::without_text(&mut on)).changed() {
                             if on {
@@ -737,7 +744,7 @@ impl App {
                         for (col, v) in vals.iter().enumerate() {
                             let cell = cells[col + 1].shrink2(vec2(1.0, 1.0));
                             if col == 3 || (col == 0 && *is_term) {
-                                ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, v, FontId::proportional(12.5), Color32::BLACK);
+                                ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, v, FontId::proportional(12.5), ink);
                                 continue;
                             }
                             let cell_id = ui.make_persistent_id(("devtable_cell", *id, col));

@@ -70,9 +70,8 @@ impl App {
                     _ => {}
                 }
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                cancel = true;
-            }
+            // Esc: the dialog closes itself (only when it is the top-most window, so Esc in a
+            // child dialog leaves it open), and a closed dialog is a Cancel (below)
         }
         // W5: the × of the title bar discards the edits, as Cancel and Esc do
         if !open && self.props.is_some() {
@@ -1078,14 +1077,18 @@ impl App {
                                 }
                             }
                         });
-                        let mut list = d.choices.join(", ");
-                        if ui.add_enabled(d.kind == AttrKind::Choice, egui::TextEdit::singleline(&mut list).desired_width(150.0)).changed() {
+                        // the text being typed stays as typed (a trailing comma, a lone "-" or
+                        // "1.") while the field has focus; the value follows it as it parses
+                        let buffered = |ui: &mut egui::Ui, key: (&str, usize), shown: String, enabled: bool, hint: &str, w: f32| -> Option<String> {
+                            let id = ui.make_persistent_id(("attrdef_buf", key.0, key.1));
+                            crate::dialog::buffered_singleline(ui, id, &shown, w, hint, enabled).1
+                        };
+                        if let Some(list) = buffered(ui, ("choices", i), d.choices.join(", "), d.kind == AttrKind::Choice, "", 150.0) {
                             d.choices = list.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).collect();
                         }
                         let num = matches!(d.kind, AttrKind::Number | AttrKind::Integer);
                         for (k, lim) in [("min", &mut d.min), ("max", &mut d.max)] {
-                            let mut t = lim.map(|x| x.to_string()).unwrap_or_default();
-                            if ui.add_enabled(num, egui::TextEdit::singleline(&mut t).hint_text(k).desired_width(50.0)).changed() {
+                            if let Some(t) = buffered(ui, (k, i), lim.map(|x| x.to_string()).unwrap_or_default(), num, k, 50.0) {
                                 *lim = t.trim().replace(',', ".").parse().ok();
                             }
                         }
@@ -1120,9 +1123,18 @@ impl App {
             defs.push(AttrDef { name: format!("Attribute {}", defs.len() + 1), owners: vec![AttrOwner::Device, AttrOwner::Component], ..Default::default() });
         }
         if defs != self.project.attr_defs {
-            self.checkpoint();
+            // one undo step per edit, not per keystroke: a new step once no field has focus
+            let typing = ctx.memory(|m| m.focused().is_some());
+            let cp_id = egui::Id::unique("attrdefs_edit_cp");
+            let open_step = ctx.data(|m| m.get_temp::<bool>(cp_id)).unwrap_or(false);
+            if !(typing && open_step) {
+                self.checkpoint();
+            }
+            ctx.data_mut(|m| m.insert_temp(cp_id, typing));
             self.project.attr_defs = defs;
             self.project.touch();
+        } else if ctx.memory(|m| m.focused().is_none()) {
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique("attrdefs_edit_cp"), false));
         }
         self.show_attr_defs = open;
     }

@@ -1075,7 +1075,7 @@ impl App {
         self.path = None;
         #[cfg(target_arch = "wasm32")]
         crate::web::project_forget();
-        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or(self.project.sheets[0].id);
+        self.cur_sheet = self.project.sheets.iter().find(|s| s.doc_type == DocType::Schematic).map(|s| s.id).unwrap_or_else(|| self.project.sheets.first().map(|s| s.id).unwrap_or(0));
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
         self.clear_selection();
@@ -1656,7 +1656,7 @@ impl App {
             }
         }
         for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
-            let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+            let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
             if seg_distance(mm, [a.x, a.y], [b.x, b.y]) < tol {
                 return Some(Sel::Wire(w.id));
             }
@@ -1723,7 +1723,7 @@ impl App {
         self.derived.pins.iter().any(|pp| pp.sheet == self.cur_sheet && dist2(pp.pos, p) < 0.01)
             || self.project.node_at(self.cur_sheet, p).is_some()
             || self.project.wires.values().filter(|w| w.sheet == self.cur_sheet).any(|w| {
-                let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { return false };
                 point_on_segment(p, [a.x, a.y], [b.x, b.y], 0.05)
             })
     }
@@ -1810,7 +1810,7 @@ impl App {
             let look = f(self.project.gate_look(g));
             self.project.orient_gate(gid, look);
         }
-        let g = self.project.gates[&gid].clone();
+        let Some(g) = self.project.gates.get(&gid).cloned() else { return };
         let pos = self.gate_pin_positions(&g);
         let mut moved = vec![];
         for (nid, no) in att {
@@ -1837,7 +1837,7 @@ impl App {
         if let Some(g) = self.project.gates.get_mut(&gid) {
             g.scale = scale;
         }
-        let g = self.project.gates[&gid].clone();
+        let Some(g) = self.project.gates.get(&gid).cloned() else { return };
         let pos = self.gate_pin_positions(&g);
         let mut moved = vec![];
         for (nid, no) in att {
@@ -1928,7 +1928,7 @@ impl App {
             Sel::Gate(gid) => {
                 // the symbol leaves the sheet; the device stays in the project, not placed
                 // (QT p. 19). Delete Forced in the Devices tree removes the device itself.
-                let dev = self.project.gates[&gid].device;
+                let Some(dev) = self.project.gates.get(&gid).map(|g| g.device) else { return };
                 let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
                 let (c, removed) = self.project.delete_symbol(gid, reconnect);
                 closed += c;
@@ -2440,7 +2440,7 @@ impl App {
         if let Some(k) = self.hi_net {
             for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
                 if self.derived.pot_of_node.get(&w.a) == Some(&k) {
-                    let (a, b) = (&self.project.nodes[&w.a], &self.project.nodes[&w.b]);
+                    let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
                     pen.line([a.x, a.y], [b.x, b.y], 0.7, NET_HI);
                 }
             }
@@ -2460,8 +2460,7 @@ impl App {
                 }
             }
             Some(Sel::Wire(w)) => {
-                if let Some(wr) = self.project.wires.get(&w) {
-                    let (a, b) = (&self.project.nodes[&wr.a], &self.project.nodes[&wr.b]);
+                if let Some((a, b)) = self.project.wires.get(&w).and_then(|wr| Some((self.project.nodes.get(&wr.a)?, self.project.nodes.get(&wr.b)?))) {
                     pen.line([a.x, a.y], [b.x, b.y], 0.6, SEL);
                 }
             }
@@ -4407,7 +4406,7 @@ mod tests {
         let low = place(&mut app, [100.0, 120.0]);
         let pins_of = |app: &super::App, g: crate::model::Id| {
             let mut v: Vec<[f32; 2]> = app.gate_pin_positions(&app.project.gates[&g]).into_iter().map(|p| p.1).collect();
-            v.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+            v.sort_by(|a, b| a[1].total_cmp(&b[1]).then(a[0].total_cmp(&b[0])));
             v
         };
         let (tp, lp) = (pins_of(&app, top), pins_of(&app, low));
