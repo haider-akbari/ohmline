@@ -537,7 +537,7 @@ impl ReportData {
             ReportKind::Contents => {
                 let releases = !p.revisions.is_empty();
                 let heads: Vec<String> = if releases {
-                    let mut v: Vec<String> = p.revisions.iter().take(10).map(|r| r.index()).collect();
+                    let mut v: Vec<String> = p.revisions.iter().skip(p.revisions.len().saturating_sub(10)).map(|r| r.index()).collect();
                     v.resize(10, String::new());
                     v
                 } else {
@@ -561,7 +561,7 @@ impl ReportData {
                             format!("{dt_tr} – {st_tr}")
                         };
                         let marks = if releases {
-                            p.revisions.iter().take(10).map(|r| if r.applies_to(s.id) { r.index() } else { String::new() }).collect()
+                            p.revisions.iter().skip(p.revisions.len().saturating_sub(10)).map(|r| if r.applies_to(s.id) { r.index() } else { String::new() }).collect()
                         } else {
                             vec![s.issue.clone()]
                         };

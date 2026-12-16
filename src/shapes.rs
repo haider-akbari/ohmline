@@ -217,6 +217,10 @@ pub fn hit(s: &SheetShape, p: [f32; 2], tol: f32) -> bool {
 /// Handles: the eight box handles of a rectangle / ellipse (and a two-point cloud), else one
 /// handle on every point.
 pub fn handles(s: &SheetShape) -> Vec<[f32; 2]> {
+    // L4: no points, no handles (bbox would be f32::MAX..MIN)
+    if s.pts.is_empty() {
+        return vec![];
+    }
     if s.kind.is_box() || (s.kind == ShapeKind::Cloud && s.pts.len() == 2) {
         let (lo, hi) = bbox(&s.pts);
         crate::geom::rect_handles(lo, hi).to_vec()
@@ -227,6 +231,9 @@ pub fn handles(s: &SheetShape) -> Vec<[f32; 2]> {
 
 /// Move handle `i` of the shape as it was (`s0`) to `p`.
 pub fn drag_handle(s0: &SheetShape, i: usize, p: [f32; 2]) -> Vec<[f32; 2]> {
+    if s0.pts.is_empty() {
+        return vec![];
+    }
     if s0.kind.is_box() || (s0.kind == ShapeKind::Cloud && s0.pts.len() == 2) {
         let (lo, hi) = bbox(&s0.pts);
         let (lo, hi) = crate::geom::drag_rect(lo, hi, i as u8, p, 0.5);

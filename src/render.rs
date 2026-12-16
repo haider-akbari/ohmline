@@ -750,7 +750,7 @@ fn draw_cells_mode(
                 Some(k) => (k, false),
                 None => (key, true),
             };
-            if let Some(img) = p.logos.get(key) {
+            if let Some(img) = p.logos.get(key).filter(|i| i.width > 0 && i.height > 0) {
                 let (bw, bh) = (b[0] - a[0] - 2.0, b[1] - a[1] - 2.0);
                 let asp = img.height as f32 / img.width.max(1) as f32;
                 let (w, h) = if bw * asp <= bh { (bw, bw * asp) } else { (bh / asp, bh) };
@@ -2944,7 +2944,8 @@ pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
     let (i, n) = best?;
     let cell = &rest[n + 1..];
     let letters: String = cell.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    let col: usize = cell[letters.len()..].parse().ok()?;
+    // L12: columns count from 1; a column 0 is no place
+    let col: usize = cell[letters.len()..].parse().ok().filter(|c| *c > 0)?;
     let sf = p.sheet_frame(p.sheets[i].id);
     let rows = sf.row_bounds();
     let cols = sf.col_bounds();

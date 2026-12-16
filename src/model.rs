@@ -2965,8 +2965,15 @@ impl Project {
         for c in &self.library.components {
             look(AttrOwner::Component, &format!("Component {}", c.name), None, &c.attributes);
         }
+        // L2: the sheets' own attributes too
+        for (sid, attrs) in &self.sheet_attrs {
+            let map: BTreeMap<String, String> = attrs.iter().map(|a| (a.name.clone(), a.value.clone())).collect();
+            let name = self.sheet(*sid).map(|s| s.name.clone()).unwrap_or_default();
+            look(AttrOwner::Sheet, &format!("Sheet {name}"), Some(*sid), &map);
+        }
         for d in self.devices.values() {
-            let sheet = self.gates.values().find(|g| g.device == d.id).and_then(|g| g.sheet);
+            // L2: the first placed symbol, not the first symbol (it may be unplaced)
+            let sheet = self.gates.values().find(|g| g.device == d.id && g.sheet.is_some()).and_then(|g| g.sheet);
             look(AttrOwner::Device, &self.designation(d), sheet, &d.attributes);
         }
         out
