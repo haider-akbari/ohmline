@@ -7,6 +7,7 @@ mod compedit;
 mod devprops;
 mod dialog;
 mod dialogs;
+mod datepick;
 mod dxf;
 mod dxfwiz;
 mod editor;

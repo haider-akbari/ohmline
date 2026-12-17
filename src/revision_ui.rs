@@ -14,7 +14,7 @@ impl App {
         let user = self.project.sheet(self.cur_sheet).map(|s| s.drawn_by.clone()).unwrap_or_default();
         let a = |k: &str| self.project.attributes.get(k).cloned().unwrap_or_default();
         // the index is the user's: offered from the last release, typed over as they like
-        let input = ReleaseInput { index: self.project.suggest_index(kind), text: String::new(), user, checked: a("Checked by"), approved: a("Approved by") };
+        let input = ReleaseInput { index: self.project.suggest_index(kind), date: today(), text: String::new(), user, checked: a("Checked by"), approved: a("Approved by") };
         self.rev_dialog = Some((kind, input));
     }
 
@@ -158,7 +158,7 @@ impl App {
                     ui.text_edit_singleline(&mut input.approved);
                     ui.end_row();
                     ui.label("Date");
-                    ui.label(today());
+                    crate::datepick::date_edit(ui, &mut input.date, 90.0, "today");
                     ui.end_row();
                 });
                 ui.separator();

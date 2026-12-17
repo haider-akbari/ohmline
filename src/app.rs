@@ -3539,6 +3539,38 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_date_picker_reads_and_keeps_the_fields_format() {
+        use crate::datepick::{days_in_month, format_date, is_date_name, parse_date, weekday, DateFmt};
+        assert_eq!(parse_date("2026-12-17"), Some((2026, 12, 17, DateFmt::Ymd('-'))));
+        assert_eq!(parse_date(" 17/12/2026 "), Some((2026, 12, 17, DateFmt::Dmy('/'))));
+        assert_eq!(parse_date("1.3.2027"), Some((2027, 3, 1, DateFmt::Dmy('.'))));
+        for bad in ["", "Dec 2026", "2026-13-01", "31/04/2026", "29/02/2027", "17/12/26"] {
+            assert_eq!(parse_date(bad), None, "{bad}");
+        }
+        assert_eq!(parse_date("29/02/2028").map(|d| d.2), Some(29));
+        // a picked day is written as the field already writes dates
+        assert_eq!(format_date(2027, 1, 5, DateFmt::Dmy('/')), "05/01/2027");
+        assert_eq!(format_date(2027, 1, 5, DateFmt::Ymd('-')), "2027-01-05");
+        assert_eq!((days_in_month(2026, 2), days_in_month(2028, 2), days_in_month(1900, 2), days_in_month(2000, 2)), (28, 29, 28, 29));
+        // Monday = 0: 2026-12-17 is a Thursday, 1970-01-01 a Thursday, 2024-02-29 a Thursday, 2027-01-04 a Monday
+        assert_eq!((weekday(2026, 12, 17), weekday(1970, 1, 1), weekday(2024, 2, 29), weekday(2027, 1, 4)), (3, 3, 3, 0));
+        // today's date (what an empty field opens at) is one the picker reads
+        assert!(parse_date(&crate::model::today()).is_some());
+        assert!(is_date_name("Issue Date") && is_date_name("date") && !is_date_name("Drawn by"));
+        // a release takes the date the user picked; an empty one is today
+        use crate::revision::{ReleaseInput, ReleaseKind};
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let mut input = ReleaseInput { index: "C01".into(), date: "05/01/2027".into(), ..Default::default() };
+        p.release_as(ReleaseKind::Project, &input).unwrap();
+        assert_eq!(p.last_release().unwrap().date, "05/01/2027");
+        input.index = "C02".into();
+        input.date.clear();
+        p.release_as(ReleaseKind::Project, &input).unwrap();
+        assert_eq!(p.last_release().unwrap().date, crate::model::today());
+    }
+
+    #[test]
     fn attribute_rows_keep_their_place_while_edited() {
         use crate::model::SheetAttr;
         // sheet: standard order, whether a row holds a value or not, frame ones after

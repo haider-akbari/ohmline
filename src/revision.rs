@@ -578,6 +578,8 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReleaseInput {
     pub index: String,
+    /// The release date as the user gives it; empty means today.
+    pub date: String,
     pub text: String,
     pub user: String,
     pub checked: String,
@@ -662,7 +664,7 @@ impl Project {
     /// Release the project under the suggested index (see [`Project::release_as`]).
     pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> (String, usize) {
         let a = |k: &str| self.attributes.get(k).cloned().unwrap_or_default();
-        let input = ReleaseInput { index: self.suggest_index(kind), text: text.into(), user: user.into(), checked: a("Checked by"), approved: a("Approved by") };
+        let input = ReleaseInput { index: self.suggest_index(kind), date: today(), text: text.into(), user: user.into(), checked: a("Checked by"), approved: a("Approved by") };
         self.release_as(kind, &input).expect("the suggested index is free")
     }
 
@@ -711,7 +713,7 @@ impl Project {
             code: index.clone(),
             kind,
             text: input.text.trim().to_string(),
-            date: today(),
+            date: if input.date.trim().is_empty() { today() } else { input.date.trim().to_string() },
             user: input.user.trim().to_string(),
             checked: input.checked.trim().to_string(),
             approved: input.approved.trim().to_string(),

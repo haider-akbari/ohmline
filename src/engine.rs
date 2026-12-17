@@ -2014,7 +2014,7 @@ mod tests {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
         p.clear_releases();
-        let input = |i: &str| ReleaseInput { index: i.into(), text: "For comment".into(), user: "HA".into(), checked: "JB".into(), approved: "KC".into() };
+        let input = |i: &str| ReleaseInput { index: i.into(), date: String::new(), text: "For comment".into(), user: "HA".into(), checked: "JB".into(), approved: "KC".into() };
         // no project release yet: a modification release is refused
         assert!(p.release_as(ReleaseKind::Modification, &input("P01")).is_err());
         assert_eq!(p.release_as(ReleaseKind::Project, &input(" P01 ")).unwrap().0, "P01");
