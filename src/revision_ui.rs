@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::model::*;
-use crate::revision::{compare, ChangeCat, ReleaseKind};
+use crate::revision::{compare, ChangeCat, ReleaseInput, ReleaseKind};
 use eframe::egui;
 
 impl App {
@@ -12,7 +12,10 @@ impl App {
             return;
         }
         let user = self.project.sheet(self.cur_sheet).map(|s| s.drawn_by.clone()).unwrap_or_default();
-        self.rev_dialog = Some((kind, String::new(), user));
+        let a = |k: &str| self.project.attributes.get(k).cloned().unwrap_or_default();
+        // the index is the user's: offered from the last release, typed over as they like
+        let input = ReleaseInput { index: self.project.suggest_index(kind), date: today(), text: String::new(), user, checked: a("Checked by"), approved: a("Approved by") };
+        self.rev_dialog = Some((kind, input));
     }
 
     /// Free comparison: list what changed since the last release, without releasing.
@@ -111,14 +114,11 @@ impl App {
     }
 
     pub(crate) fn revision_windows(&mut self, ctx: &egui::Context) {
-        if let Some((kind, mut text, mut user)) = self.rev_dialog.clone() {
+        if let Some((kind, mut input)) = self.rev_dialog.clone() {
             let mut open = true;
             let mut go = false;
-            let (v, r) = self.project.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
-            let next = match kind {
-                ReleaseKind::Project => format!("{}.0", v + 1),
-                ReleaseKind::Modification => format!("{}.{}", v.max(1), r + 1),
-            };
+            let refusal = self.project.release_refusal(kind, &input.index);
+            let mut listed_n = 0usize;
             // L7: compared only for a modification release, and once per project state
             let pending: Vec<crate::revision::Change> = if kind == ReleaseKind::Modification {
                 let key = egui::Id::unique("release_pending");
@@ -137,17 +137,28 @@ impl App {
             let title = if kind == ReleaseKind::Project { "Project Release" } else { "Modification Release" };
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
                 egui::Grid::new("relg").num_columns(2).show(ui, |ui| {
-                    ui.label("New index");
-                    ui.strong(&next);
+                    ui.label("Index");
+                    ui.add(egui::TextEdit::singleline(&mut input.index).desired_width(90.0)).on_hover_text("The release's index code, e.g. P01, C01, A or 1.1. Offered from the last release; type any other.");
                     ui.end_row();
+                    if let Some(last) = self.project.last_release() {
+                        ui.label("Last release");
+                        ui.label(egui::RichText::new(format!("{} ({})", last.index(), last.date)).weak());
+                        ui.end_row();
+                    }
                     ui.label("Modification text");
-                    ui.text_edit_singleline(&mut text);
+                    ui.text_edit_singleline(&mut input.text);
                     ui.end_row();
                     ui.label("Name");
-                    ui.text_edit_singleline(&mut user);
+                    ui.text_edit_singleline(&mut input.user);
+                    ui.end_row();
+                    ui.label("Checked by");
+                    ui.text_edit_singleline(&mut input.checked);
+                    ui.end_row();
+                    ui.label("Approved by");
+                    ui.text_edit_singleline(&mut input.approved);
                     ui.end_row();
                     ui.label("Date");
-                    ui.label(today());
+                    crate::datepick::date_edit(ui, &mut input.date, 90.0, "today");
                     ui.end_row();
                 });
                 ui.separator();
@@ -158,6 +169,7 @@ impl App {
                     ReleaseKind::Modification => {
                         let all_n = pending.len();
                         let pending: Vec<&crate::revision::Change> = self.project.listed_changes(&pending);
+                        listed_n = pending.len();
                         let mut sheets: Vec<&str> = pending.iter().filter(|c| c.sheet.is_some()).map(|c| c.sheet_name.as_str()).collect();
                         sheets.sort();
                         sheets.dedup();
@@ -186,13 +198,23 @@ impl App {
                     self.change_category_ui(ui);
                 });
                 ui.separator();
-                if ui.button(format!("Release as {next}")).clicked() {
+                // a modification release with nothing listed would be documented on no sheet
+                let empty = kind == ReleaseKind::Modification && listed_n == 0;
+                let why = refusal.clone().or_else(|| empty.then(|| "No listed change since the last release: nothing to document".to_string()));
+                if let Some(w) = &why {
+                    ui.colored_label(ui.visuals().warn_fg_color, w);
+                }
+                let label = format!("Release as {}", input.index.trim());
+                if ui.add_enabled(why.is_none(), egui::Button::new(label)).clicked() {
                     go = true;
                 }
             });
-            if go {
+            if let (true, Some(e)) = (go, self.project.release_refusal(kind, &input.index)) {
+                self.log(format!("E - {e}"));
+                self.rev_dialog = Some((kind, input));
+            } else if go {
                 self.checkpoint();
-                let (idx, n) = self.project.release(kind, &text, &user);
+                let (idx, n) = self.project.release_as(kind, &input).expect("checked just before");
                 // the modification list follows the releases
                 if kind == ReleaseKind::Modification || self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Changes)) {
                     self.refresh();
@@ -205,7 +227,7 @@ impl App {
             } else if !open {
                 self.rev_dialog = None;
             } else {
-                self.rev_dialog = Some((kind, text, user));
+                self.rev_dialog = Some((kind, input));
             }
         }
         if self.rev_clear_confirm {

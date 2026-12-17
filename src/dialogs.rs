@@ -447,12 +447,14 @@ impl App {
                     );
                     ui.add_space(4.0);
                     let mut val = h.key.get(&self.project, sheet_id);
-                    let resp = if h.key.is_multiline() || val.contains('\n') {
-                        ui.add(egui::TextEdit::multiline(&mut val).desired_width(f32::INFINITY).desired_rows(4))
+                    let typed = if h.key.is_multiline() || val.contains('\n') {
+                        ui.add(egui::TextEdit::multiline(&mut val).desired_width(f32::INFINITY).desired_rows(4)).changed()
+                    } else if crate::datepick::is_date_name(&lbl) {
+                        crate::datepick::date_edit(ui, &mut val, 160.0, "")
                     } else {
-                        ui.add(egui::TextEdit::singleline(&mut val).desired_width(f32::INFINITY))
+                        ui.add(egui::TextEdit::singleline(&mut val).desired_width(f32::INFINITY)).changed()
                     };
-                    if resp.changed() {
+                    if typed {
                         h.key.set(&mut self.project, sheet_id, val);
                         changed = true;
                     }
@@ -524,7 +526,7 @@ impl App {
                         changed |= ui.text_edit_singleline(&mut s.issue).changed();
                         ui.end_row();
                         ui.label("Date");
-                        changed |= ui.text_edit_singleline(&mut s.date).changed();
+                        changed |= crate::datepick::date_edit(ui, &mut s.date, 120.0, "");
                         ui.end_row();
                         ui.label("Drawn by");
                         changed |= ui.text_edit_singleline(&mut s.drawn_by).changed();
@@ -559,7 +561,11 @@ impl App {
                         for a in attrs.iter_mut() {
                             ui.checkbox(&mut a.show, "").on_hover_text("Print on the drawing");
                             ui.label(&a.name);
-                            ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(200.0));
+                            if crate::datepick::is_date_name(&a.name) {
+                                crate::datepick::date_edit(ui, &mut a.value, 170.0, "");
+                            } else {
+                                ui.add(egui::TextEdit::singleline(&mut a.value).desired_width(200.0));
+                            }
                             ui.end_row();
                         }
                     });
@@ -598,8 +604,12 @@ impl App {
                     {
                         ui.label(label);
                         let hint = if mixed[k] && !f.0 { "<different>" } else { "" };
-                        let r = ui.add(egui::TextEdit::singleline(&mut f.1).hint_text(hint));
-                        if r.changed() {
+                        let typed = if label == "Date" {
+                            crate::datepick::date_edit(ui, &mut f.1, 120.0, hint)
+                        } else {
+                            ui.add(egui::TextEdit::singleline(&mut f.1).hint_text(hint)).changed()
+                        };
+                        if typed {
                             f.0 = true;
                         }
                         ui.end_row();
@@ -891,12 +901,14 @@ impl App {
                             ui.label(&k);
                             let mut v = p.attributes.get(&k).cloned().unwrap_or_default();
                             let multi = v.contains('\n') || k.contains("notes") || k.contains("address");
-                            let r = if multi {
-                                ui.add(egui::TextEdit::multiline(&mut v).desired_rows(2).desired_width(260.0))
+                            let typed = if multi {
+                                ui.add(egui::TextEdit::multiline(&mut v).desired_rows(2).desired_width(260.0)).changed()
+                            } else if crate::datepick::is_date_name(&k) {
+                                crate::datepick::date_edit(ui, &mut v, 230.0, "")
                             } else {
-                                ui.add(egui::TextEdit::singleline(&mut v).desired_width(260.0))
+                                ui.add(egui::TextEdit::singleline(&mut v).desired_width(260.0)).changed()
                             };
-                            if r.changed() {
+                            if typed {
                                 p.attributes.insert(k, v);
                                 changed = true;
                             }

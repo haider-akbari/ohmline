@@ -1,15 +1,20 @@
 //! Revision management, following the reference's release workflow:
 //!
-//! * **Project release** – the project gets a new index (version + 1, revision 0), all change
+//! The index code of every release is the user's (e.g. `P01`, `C02`, `A`, `1.1`): the release
+//! dialog suggests the next one from the last ([`Project::suggest_index`]) and refuses an empty or
+//! already used code.
+//!
+//! * **Project release** – the project gets a new index (suggested: version + 1), all change
 //!   marks are removed, the release is written into every sheet's title block and the current
 //!   state is archived.
-//! * **Modification release** – the project gets a new index (revision + 1); the state is compared
+//! * **Modification release** – the project gets a new index (suggested: revision + 1); the state is compared
 //!   object by object with the last release, changed objects get change marks (a triangle with the
 //!   index), the release is written into the title block of the changed sheets only, and the
 //!   changes are listed (Modification list report sheets).
 //! * **Free comparison** – lists what changed since the last release without releasing.
 //! * **Delete modification information** – removes the change marks and the modification
-//!   releases, so the project is back at its last project release.
+//!   releases made since the last project release, so the project is back at that release
+//!   (modification releases issued before it stay in the history).
 //! * **Clear all releases** – removes every release and change mark (no revision history).
 
 use crate::model::*;
@@ -140,8 +145,13 @@ pub struct Change {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Revision {
+    /// The counters of the suggested `version.revision` scheme (kept for older files).
     pub version: u32,
     pub revision: u32,
+    /// The index code the user gave the release; empty in files saved before it was
+    /// assignable, which show `version.revision`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
     pub kind: ReleaseKind,
     pub text: String,
     pub date: String,
@@ -208,7 +218,11 @@ impl Project {
 
 impl Revision {
     pub fn index(&self) -> String {
-        format!("{}.{}", self.version, self.revision)
+        if self.code.is_empty() {
+            format!("{}.{}", self.version, self.revision)
+        } else {
+            self.code.clone()
+        }
     }
     /// A project release lists every sheet it issued; a sheet created later is not part of
     /// it (G28).
@@ -560,19 +574,113 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     out
 }
 
+/// What the user enters for a release.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReleaseInput {
+    pub index: String,
+    /// The release date as the user gives it; empty means today.
+    pub date: String,
+    pub text: String,
+    pub user: String,
+    pub checked: String,
+    pub approved: String,
+}
+
+/// The code after `s`: its last run of digits counts up keeping its width (`P01` → `P02`,
+/// `1.9` → `1.10`), else its last letter does (`A` → `B`, `Z` → `AA`); empty if it has neither.
+pub fn next_code(s: &str) -> String {
+    let s = s.trim();
+    let c: Vec<char> = s.chars().collect();
+    if let Some(end) = c.iter().rposition(|x| x.is_ascii_digit()) {
+        let start = c[..end].iter().rposition(|x| !x.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
+        let digits: String = c[start..=end].iter().collect();
+        let n: u64 = digits.parse().unwrap_or(0) + 1;
+        let head: String = c[..start].iter().collect();
+        let tail: String = c[end + 1..].iter().collect();
+        return format!("{head}{n:0w$}{tail}", w = digits.len());
+    }
+    if let Some(i) = c.iter().rposition(|x| x.is_ascii_alphabetic()) {
+        let head: String = c[..i].iter().collect();
+        let tail: String = c[i + 1..].iter().collect();
+        let next = match c[i] {
+            'z' => "aa".to_string(),
+            'Z' => "AA".to_string(),
+            l => ((l as u8 + 1) as char).to_string(),
+        };
+        return format!("{head}{next}{tail}");
+    }
+    String::new()
+}
+
+/// `v.r` read from an index of the default scheme.
+fn version_revision(s: &str) -> Option<(u32, u32)> {
+    let (v, r) = s.trim().split_once('.')?;
+    Some((v.parse().ok()?, r.parse().ok()?))
+}
+
 impl Project {
     pub fn last_release(&self) -> Option<&Revision> {
         self.revisions.last()
     }
 
-    /// Release the project. Returns the new index and the number of changes listed.
-    pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> (String, usize) {
-        let (v, r) = self.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
-        let (version, revision) = match kind {
-            ReleaseKind::Project => (v + 1, 0),
-            ReleaseKind::Modification => (v.max(1), if self.revisions.is_empty() { 0 } else { r + 1 }),
+    /// The index the release dialog offers: after a `v.r` index the next version (project
+    /// release) or revision (modification release); after a code of the user's its next code
+    /// (`P01` → `P02`); `1.0` for the first release. The user may type any other.
+    pub fn suggest_index(&self, kind: ReleaseKind) -> String {
+        let Some(last) = self.revisions.last() else { return "1.0".into() };
+        let idx = last.index();
+        let s = match (version_revision(&idx), kind) {
+            (Some((v, _)), ReleaseKind::Project) => format!("{}.0", v + 1),
+            (Some((v, r)), ReleaseKind::Modification) => format!("{v}.{}", r + 1),
+            (None, _) => next_code(&idx),
         };
-        let index = format!("{version}.{revision}");
+        if s.is_empty() || self.index_taken(&s) {
+            String::new()
+        } else {
+            s
+        }
+    }
+
+    /// Whether a release already uses this index (letter case ignored).
+    pub fn index_taken(&self, index: &str) -> bool {
+        let i = index.trim();
+        self.revisions.iter().any(|r| r.index().eq_ignore_ascii_case(i))
+    }
+
+    /// Why a release with this index cannot be made, if it cannot.
+    pub fn release_refusal(&self, kind: ReleaseKind, index: &str) -> Option<String> {
+        let i = index.trim();
+        if kind == ReleaseKind::Modification && self.revisions.is_empty() {
+            Some("A modification release needs an earlier project release".into())
+        } else if i.is_empty() {
+            Some("Enter an index for the release".into())
+        } else if self.index_taken(i) {
+            Some(format!("Index {i} is already used by an earlier release"))
+        } else {
+            None
+        }
+    }
+
+    /// Release the project under the suggested index (see [`Project::release_as`]).
+    pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> (String, usize) {
+        let a = |k: &str| self.attributes.get(k).cloned().unwrap_or_default();
+        let input = ReleaseInput { index: self.suggest_index(kind), date: today(), text: text.into(), user: user.into(), checked: a("Checked by"), approved: a("Approved by") };
+        self.release_as(kind, &input).expect("the suggested index is free")
+    }
+
+    /// Release the project under the user's index. Returns the index and the number of changes
+    /// listed, or why it was refused (nothing changes then).
+    pub fn release_as(&mut self, kind: ReleaseKind, input: &ReleaseInput) -> Result<(String, usize), String> {
+        if let Some(why) = self.release_refusal(kind, &input.index) {
+            return Err(why);
+        }
+        let index = input.index.trim().to_string();
+        // the counters follow the index where it is v.r, else count on from the last release
+        let (v, r) = self.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
+        let (version, revision) = version_revision(&index).unwrap_or(match kind {
+            ReleaseKind::Project => (v + 1, 0),
+            ReleaseKind::Modification => (v.max(1), r + 1),
+        });
         let changes = match self.revisions.last() {
             Some(last) => compare(self, &last.snapshot),
             None => vec![],
@@ -602,29 +710,36 @@ impl Project {
         let rev = Revision {
             version,
             revision,
+            code: index.clone(),
             kind,
-            text: text.to_string(),
-            date: today(),
-            user: user.to_string(),
-            checked: self.attributes.get("Checked by").cloned().unwrap_or_default(),
-            approved: self.attributes.get("Approved by").cloned().unwrap_or_default(),
+            text: input.text.trim().to_string(),
+            date: if input.date.trim().is_empty() { today() } else { input.date.trim().to_string() },
+            user: input.user.trim().to_string(),
+            checked: input.checked.trim().to_string(),
+            approved: input.approved.trim().to_string(),
             sheets: if kind == ReleaseKind::Project { self.sheets.iter().map(|s| s.id).collect() } else { sheets },
             changes,
             snapshot: Snapshot::of(self),
         };
         self.revisions.push(rev);
         self.touch();
-        (index, n)
+        Ok((index, n))
     }
 
-    /// Delete modification information: removes the change marks and every modification release,
-    /// keeping only project releases. Returns (marks removed, releases removed).
+    /// The modification releases made since the last project release (what Delete
+    /// Modification Information removes).
+    pub fn pending_modifications(&self) -> usize {
+        self.revisions.iter().rev().take_while(|r| r.kind == ReleaseKind::Modification).count()
+    }
+
+    /// Delete modification information: removes the change marks and the modification releases
+    /// made since the last project release; those issued before it stay in the history.
+    /// Returns (marks removed, releases removed).
     pub fn delete_modification_info(&mut self) -> (usize, usize) {
         let marks = self.change_marks.len();
         self.change_marks.clear();
-        let before = self.revisions.len();
-        self.revisions.retain(|r| r.kind == ReleaseKind::Project);
-        let revs = before - self.revisions.len();
+        let revs = self.pending_modifications();
+        self.revisions.truncate(self.revisions.len() - revs);
         if marks + revs > 0 {
             self.touch();
         }
