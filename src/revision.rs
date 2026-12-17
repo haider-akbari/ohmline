@@ -71,6 +71,63 @@ pub enum ReleaseKind {
     Modification,
 }
 
+/// The kinds of change Revision Management can list; the user picks which ones the
+/// Modification list, the change marks and the comparisons show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ChangeCat {
+    Sheets,
+    DeviceProps,
+    Attributes,
+    PinNumbers,
+    SymbolsPlaced,
+    SymbolsMoved,
+    Connections,
+    WireNumbers,
+    Texts,
+    Fields,
+    Graphics,
+    Cables,
+    Strips,
+    Plates,
+}
+
+impl ChangeCat {
+    pub const ALL: [ChangeCat; 14] = [
+        ChangeCat::Sheets,
+        ChangeCat::DeviceProps,
+        ChangeCat::Attributes,
+        ChangeCat::PinNumbers,
+        ChangeCat::SymbolsPlaced,
+        ChangeCat::SymbolsMoved,
+        ChangeCat::Connections,
+        ChangeCat::WireNumbers,
+        ChangeCat::Texts,
+        ChangeCat::Fields,
+        ChangeCat::Graphics,
+        ChangeCat::Cables,
+        ChangeCat::Strips,
+        ChangeCat::Plates,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            ChangeCat::Sheets => "Sheets (added, deleted, title, =, +, number)",
+            ChangeCat::DeviceProps => "Devices (designation, component, function, added, deleted)",
+            ChangeCat::Attributes => "Device attributes",
+            ChangeCat::PinNumbers => "Pin / terminal numbers and strip order",
+            ChangeCat::SymbolsPlaced => "Symbols placed or removed",
+            ChangeCat::SymbolsMoved => "Symbols moved, turned or restyled",
+            ChangeCat::Connections => "Connection lines (added, removed, colour, cross-section)",
+            ChangeCat::WireNumbers => "Wire numbers",
+            ChangeCat::Texts => "Texts",
+            ChangeCat::Fields => "Fields",
+            ChangeCat::Graphics => "Graphics and images",
+            ChangeCat::Cables => "Cables",
+            ChangeCat::Strips => "Terminal strips",
+            ChangeCat::Plates => "Mounting plates",
+        }
+    }
+}
+
 /// One change found by the object comparison.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Change {
@@ -97,6 +154,56 @@ pub struct Revision {
     pub sheets: Vec<Id>,
     pub changes: Vec<Change>,
     pub snapshot: Snapshot,
+}
+
+impl Change {
+    /// The kind of change, read from what the comparison wrote (so releases saved before the
+    /// categories existed sort too).
+    pub fn category(&self) -> ChangeCat {
+        let o = self.object.as_str();
+        let w = self.what.as_str();
+        if o.starts_with("Sheet ") {
+            ChangeCat::Sheets
+        } else if o == "Connection" {
+            ChangeCat::Connections
+        } else if o.starts_with("Wire ") {
+            ChangeCat::WireNumbers
+        } else if o == "Text" {
+            ChangeCat::Texts
+        } else if o == "Field" {
+            ChangeCat::Fields
+        } else if o == "Image" || o == "Graphic" {
+            ChangeCat::Graphics
+        } else if o.starts_with("Cable ") {
+            ChangeCat::Cables
+        } else if o.starts_with("Strip ") {
+            ChangeCat::Strips
+        } else if o.starts_with("Plate +") {
+            ChangeCat::Plates
+        } else if w == "symbol placed" || w == "symbol removed" {
+            ChangeCat::SymbolsPlaced
+        } else if w.starts_with("symbol ") {
+            ChangeCat::SymbolsMoved
+        } else if w.starts_with("attributes changed") {
+            ChangeCat::Attributes
+        } else if w.starts_with("pin/terminal") || w.starts_with("terminal strip order") {
+            ChangeCat::PinNumbers
+        } else {
+            ChangeCat::DeviceProps
+        }
+    }
+}
+
+impl Project {
+    /// Whether Revision Management lists this change (the user's choice of categories).
+    pub fn lists_change(&self, c: &Change) -> bool {
+        !self.settings.rev_hidden.contains(&c.category())
+    }
+
+    /// The changes Revision Management lists, of those given.
+    pub fn listed_changes<'a>(&self, v: &'a [Change]) -> Vec<&'a Change> {
+        v.iter().filter(|c| self.lists_change(c)).collect()
+    }
 }
 
 impl Revision {
@@ -158,34 +265,42 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     // devices: properties (marked on every placed symbol)
     for (id, d) in &p.devices {
         let Some(o) = old.devices.get(id) else { continue };
-        let mut diffs = vec![];
+        // one change per kind, so each can be listed or left out on its own
+        let mut kinds: Vec<String> = vec![];
+        let mut props = vec![];
         if o.name != d.name || o.hla != d.hla || o.loc != d.loc {
-            diffs.push(format!("designation {} → {}", p.designation(o), p.designation(d)));
+            props.push(format!("designation {} → {}", p.designation(o), p.designation(d)));
         }
         if o.component != d.component || o.comp_version != d.comp_version {
-            diffs.push(format!("component {} → {}", o.component, d.component));
+            props.push(format!("component {} → {}", o.component, d.component));
         }
         if o.function != d.function {
-            diffs.push(format!("function '{}' → '{}'", o.function, d.function));
+            props.push(format!("function '{}' → '{}'", o.function, d.function));
+        }
+        if !props.is_empty() {
+            kinds.push(props.join("; "));
         }
         if o.attributes != d.attributes {
-            diffs.push("attributes changed".into());
+            kinds.push("attributes changed".into());
         }
+        let mut pins = vec![];
         if o.pin_names != d.pin_names {
-            diffs.push("pin/terminal numbers changed".into());
+            pins.push("pin/terminal numbers changed");
         }
         if o.strip_order != d.strip_order {
-            diffs.push("terminal strip order changed".into());
+            pins.push("terminal strip order changed");
         }
-        if diffs.is_empty() {
-            continue;
+        if !pins.is_empty() {
+            kinds.push(pins.join("; "));
         }
         let placed: Vec<&GateInst> = p.gates.values().filter(|g| g.device == *id && g.sheet.is_some()).collect();
-        if placed.is_empty() {
-            push(None, p.designation(d), diffs.join("; "), None);
-        }
-        for g in placed {
-            push(g.sheet, p.designation(d), diffs.join("; "), Some([g.x, g.y]));
+        for what in kinds {
+            if placed.is_empty() {
+                push(None, p.designation(d), what.clone(), None);
+            }
+            for g in &placed {
+                push(g.sheet, p.designation(d), what.clone(), Some([g.x, g.y]));
+            }
         }
     }
     for (id, d) in &p.devices {
@@ -383,7 +498,7 @@ impl Project {
         self.revisions.last()
     }
 
-    /// Release the project. Returns the new index and the number of changes found.
+    /// Release the project. Returns the new index and the number of changes listed.
     pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> (String, usize) {
         let (v, r) = self.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
         let (version, revision) = match kind {
@@ -395,7 +510,10 @@ impl Project {
             Some(last) => compare(self, &last.snapshot),
             None => vec![],
         };
-        let mut sheets: Vec<Id> = changes.iter().filter_map(|c| c.sheet).collect();
+        // every change is archived; the marks, the sheets documented and the count follow the
+        // categories the user lists
+        let listed: Vec<Change> = changes.iter().filter(|c| self.lists_change(c)).cloned().collect();
+        let mut sheets: Vec<Id> = listed.iter().filter_map(|c| c.sheet).collect();
         sheets.sort();
         sheets.dedup();
         match kind {
@@ -404,7 +522,7 @@ impl Project {
                 // previous marks are replaced by this release's
                 self.change_marks.clear();
                 let mut marks: Vec<ChangeMark> = vec![];
-                for c in &changes {
+                for c in &listed {
                     let (Some(s), Some(at)) = (c.sheet, c.at) else { continue };
                     if marks.iter().any(|m| m.sheet == s && (m.at[0] - at[0]).abs() < 8.0 && (m.at[1] - at[1]).abs() < 8.0) {
                         continue;
@@ -414,7 +532,7 @@ impl Project {
                 self.change_marks = marks;
             }
         }
-        let n = changes.len();
+        let n = listed.len();
         let rev = Revision {
             version,
             revision,

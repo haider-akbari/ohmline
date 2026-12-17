@@ -2002,6 +2002,34 @@ mod tests {
     }
 
     #[test]
+    fn revision_management_lists_only_the_kinds_of_change_picked() {
+        use crate::revision::{ChangeCat, ReleaseKind};
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        let dev = p.gates[&gid].device;
+        // a moved symbol and a changed attribute are two kinds of change
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        p.devices.get_mut(&dev).unwrap().attributes.insert("Note".into(), "x".into());
+        let all = crate::revision::compare(&p, &p.revisions[0].snapshot);
+        let cats: BTreeSet<ChangeCat> = all.iter().map(|c| c.category()).collect();
+        assert!(cats.contains(&ChangeCat::SymbolsMoved) && cats.contains(&ChangeCat::Attributes), "{cats:?}");
+        // leave moved symbols out: no marks, not listed, still archived
+        p.settings.rev_hidden.insert(ChangeCat::SymbolsMoved);
+        let (_, n) = p.release(ReleaseKind::Modification, "Note", "QA");
+        let r = p.revisions.last().unwrap();
+        assert_eq!(r.changes.len(), all.len(), "every change is archived");
+        assert_eq!(n, all.iter().filter(|c| c.category() != ChangeCat::SymbolsMoved).count());
+        let list = crate::reports::changes(&p);
+        assert!(list.rows.iter().all(|row| row[5] != "symbol moved or turned"));
+        assert!(list.rows.iter().any(|row| row[5] == "attributes changed"));
+        // ticking it again lists it (from the archived changes)
+        p.settings.rev_hidden.clear();
+        assert!(crate::reports::changes(&p).rows.iter().any(|row| row[5] == "symbol moved or turned"));
+    }
+
+    #[test]
     fn a_node_on_two_wires_splits_both() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);

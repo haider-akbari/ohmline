@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::model::*;
-use crate::revision::{compare, ReleaseKind};
+use crate::revision::{compare, ChangeCat, ReleaseKind};
 use eframe::egui;
 
 impl App {
@@ -22,8 +22,11 @@ impl App {
             return;
         };
         let idx = last.index();
-        let changes = compare(&self.project, &last.snapshot);
-        self.log(format!("I - Free comparison with release {idx}: {} change(s)", changes.len()));
+        let all = compare(&self.project, &last.snapshot);
+        let changes = self.project.listed_changes(&all);
+        let hidden = all.len() - changes.len();
+        let note = if hidden > 0 { format!(" ({hidden} more of kinds not listed)") } else { String::new() };
+        self.log(format!("I - Free comparison with release {idx}: {} change(s){note}", changes.len()));
         for c in changes.iter().take(200) {
             let sheet = if c.sheet_name.is_empty() { String::new() } else { format!("sheet {}: ", c.sheet_name) };
             self.log(format!("    {sheet}{} – {}", c.object, c.what));
@@ -46,6 +49,41 @@ impl App {
         let n = self.project.clear_releases();
         self.refresh_change_lists();
         self.log(format!("I - All releases cleared ({n} release(s) removed); revision history reset"));
+    }
+
+    /// A tick per kind of change: ticked kinds are listed in the Modification list, get change
+    /// marks and show in the comparisons. Returns true when the choice changed.
+    pub(crate) fn change_category_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            if ui.small_button("All").clicked() && !self.project.settings.rev_hidden.is_empty() {
+                self.checkpoint();
+                self.project.settings.rev_hidden.clear();
+                changed = true;
+            }
+            if ui.small_button("None").clicked() && self.project.settings.rev_hidden.len() != ChangeCat::ALL.len() {
+                self.checkpoint();
+                self.project.settings.rev_hidden = ChangeCat::ALL.into_iter().collect();
+                changed = true;
+            }
+        });
+        for c in ChangeCat::ALL {
+            let mut on = !self.project.settings.rev_hidden.contains(&c);
+            if ui.checkbox(&mut on, c.label()).changed() {
+                self.checkpoint();
+                if on {
+                    self.project.settings.rev_hidden.remove(&c);
+                } else {
+                    self.project.settings.rev_hidden.insert(c);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.project.touch();
+            self.refresh_change_lists();
+        }
+        changed
     }
 
     /// Rebuild the Modification list sheets after the releases changed.
@@ -104,6 +142,8 @@ impl App {
                         ui.label("The project gets a new version. All change marks are removed, the release is entered in the title block of every sheet and the state is archived for later comparison.");
                     }
                     ReleaseKind::Modification => {
+                        let all_n = pending.len();
+                        let pending: Vec<&crate::revision::Change> = self.project.listed_changes(&pending);
                         let mut sheets: Vec<&str> = pending.iter().filter(|c| c.sheet.is_some()).map(|c| c.sheet_name.as_str()).collect();
                         sheets.sort();
                         sheets.dedup();
@@ -112,6 +152,9 @@ impl App {
                             pending.len(),
                             if sheets.is_empty() { "–".to_string() } else { sheets.join(", ") }
                         ));
+                        if all_n > pending.len() {
+                            ui.label(egui::RichText::new(format!("{} further change(s) of kinds not listed are archived but not marked or listed.", all_n - pending.len())).weak());
+                        }
                         egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                             egui::Grid::new("pend").striped(true).show(ui, |ui| {
                                 for c in pending.iter().take(300) {
@@ -124,6 +167,9 @@ impl App {
                         });
                     }
                 }
+                ui.collapsing("Kinds of change to list", |ui| {
+                    self.change_category_ui(ui);
+                });
                 ui.separator();
                 if ui.button(format!("Release as {next}")).clicked() {
                     go = true;
@@ -199,7 +245,7 @@ impl App {
                                 r.sheets.iter().filter_map(|s| self.project.sheet(*s)).map(|s| s.name.clone()).collect()
                             };
                             ui.label(names.join(", "));
-                            ui.label(r.changes.len().to_string());
+                            ui.label(self.project.listed_changes(&r.changes).len().to_string());
                             ui.end_row();
                         }
                     });

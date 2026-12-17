@@ -715,6 +715,10 @@ impl App {
                         self.rev_clear_confirm = true;
                     }
                     ui.separator();
+                    // which kinds of change the Modification list, marks and comparisons show
+                    ui.menu_button("List Changes", |ui| {
+                        self.change_category_ui(ui);
+                    });
                     if item(ui, "Status...", "", true) {
                         self.show_rev_status = true;
                     }
