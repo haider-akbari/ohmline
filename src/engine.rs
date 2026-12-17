@@ -151,6 +151,57 @@ pub fn pin_points(p: &Project) -> Vec<PinPoint> {
     out
 }
 
+/// The whole drawn connection a wire segment belongs to: every segment from one stop to the
+/// next, where a stop is a device pin, a junction (three or more segments, or a segment ending
+/// on another one) or an open end. An L or zig-zag run between two pins is one connection, as
+/// it carries one wire number, so selecting or deleting it takes all its segments.
+pub fn connection_of_wire(p: &Project, wid: Id) -> Vec<Id> {
+    let Some(w0) = p.wires.get(&wid) else { return vec![] };
+    let sheet = w0.sheet;
+    let pos = |n: Id| p.nodes.get(&n).map(|nd| [nd.x, nd.y]);
+    let pins: std::collections::HashSet<(Id, i64, i64)> = pin_points(p).iter().filter(|pp| pp.sheet == sheet).map(|pp| key(sheet, pp.pos)).collect();
+    let segs: Vec<&Wire> = p.wires.values().filter(|w| w.sheet == sheet).collect();
+    // segments meeting at each point (by position, so coincident nodes count as one)
+    let mut at: HashMap<(Id, i64, i64), Vec<Id>> = HashMap::new();
+    for w in &segs {
+        for n in [w.a, w.b] {
+            if let Some(q) = pos(n) {
+                at.entry(key(sheet, q)).or_default().push(w.id);
+            }
+        }
+    }
+    let stop = |q: [f32; 2]| -> bool {
+        let k = key(sheet, q);
+        if pins.contains(&k) || at.get(&k).map_or(0, |v| v.len()) != 2 {
+            return true;
+        }
+        // a T: the point lies inside another segment
+        segs.iter().any(|w| match (pos(w.a), pos(w.b)) {
+            (Some(a), Some(b)) => point_on_segment(q, a, b, 0.05),
+            _ => false,
+        })
+    };
+    let mut out = vec![wid];
+    let mut todo: Vec<[f32; 2]> = [w0.a, w0.b].into_iter().filter_map(pos).filter(|q| !stop(*q)).collect();
+    while let Some(q) = todo.pop() {
+        for &w in at.get(&key(sheet, q)).into_iter().flatten() {
+            if out.contains(&w) {
+                continue;
+            }
+            out.push(w);
+            let Some(ww) = p.wires.get(&w) else { continue };
+            for n in [ww.a, ww.b] {
+                if let Some(r) = pos(n) {
+                    if key(sheet, r) != key(sheet, q) && !stop(r) {
+                        todo.push(r);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Split the drawn connections into conductors. Connections continued by signal references
 /// (same name) form one group; the device pins of a group are chained pin to pin in drawing
 /// order, all pins of one location (+) before those of the next, terminals at the side where
@@ -1885,6 +1936,69 @@ mod tests {
         assert!(d.pin_connected[i1] && d.pin_connected[i2]);
         let wn = |i: usize| d.wirenets.iter().position(|w| w.pins.contains(&i));
         assert_ne!(wn(i1), wn(i2), "the terminal is shorted by the wire through it");
+    }
+
+    #[test]
+    fn a_connection_is_all_its_segments_from_pin_to_pin() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let sorted = |mut v: Vec<Id>| {
+            v.sort();
+            v
+        };
+        // an L and a zig-zag in free space are one connection each, from either segment
+        let l = p.add_wire_path(s2, &[[401.25, 201.25], [421.25, 201.25], [421.25, 221.25]]);
+        assert_eq!(l.len(), 2);
+        assert_eq!(sorted(connection_of_wire(&p, l[0])), sorted(l.clone()));
+        assert_eq!(sorted(connection_of_wire(&p, l[1])), sorted(l.clone()));
+        let z = p.add_wire_path(s2, &[[401.25, 251.25], [411.25, 251.25], [411.25, 261.25], [431.25, 261.25]]);
+        assert_eq!(sorted(connection_of_wire(&p, z[2])), sorted(z.clone()));
+        // a branch makes a junction: the connection ends there
+        p.add_wire_path(s2, &[[411.25, 201.25], [411.25, 191.25]]);
+        let c = connection_of_wire(&p, l[1]);
+        assert_eq!(c.len(), 2, "junction piece and the vertical leg");
+        assert!(!c.contains(&l[0]), "the leg before the junction is another connection");
+        // a device pin ends a connection, even where only two segments meet on it
+        let pin = pin_points(&p).into_iter().find(|pp| pp.sheet == s2).unwrap();
+        let (s, q) = (pin.sheet, pin.pos);
+        // free the pin first
+        let at_pin: Vec<Id> = p.nodes.values().filter(|n| n.sheet == s && key(s, [n.x, n.y]) == key(s, q)).map(|n| n.id).collect();
+        let touching: Vec<Id> = p.wires.values().filter(|w| at_pin.contains(&w.a) || at_pin.contains(&w.b)).map(|w| w.id).collect();
+        for w in touching {
+            p.delete_wire(w);
+        }
+        let a = p.add_wire_path(s, &[[q[0] - 7.25, q[1] - 7.25], [q[0] - 7.25, q[1] - 0.0], q]);
+        let b = p.add_wire_path(s, &[q, [q[0] + 0.25, q[1] + 9.25]]);
+        assert_eq!(sorted(connection_of_wire(&p, a[0])), sorted(a.clone()));
+        assert_eq!(connection_of_wire(&p, b[0]), b);
+    }
+
+    #[test]
+    fn delete_modification_information_and_clear_all_releases() {
+        use crate::revision::ReleaseKind;
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        p.release(ReleaseKind::Modification, "Moved", "QA");
+        assert!(!p.change_marks.is_empty());
+        assert_eq!(p.revisions.last().unwrap().index(), "1.1");
+        // marks and modification releases go; the project release stays
+        let (marks, revs) = p.delete_modification_info();
+        assert!(marks > 0);
+        assert_eq!(revs, 1);
+        assert!(p.change_marks.is_empty());
+        assert_eq!(p.revisions.len(), 1);
+        assert_eq!(p.revisions[0].index(), "1.0");
+        // the next modification release is 1.1 again
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        assert_eq!(p.release(ReleaseKind::Modification, "Again", "QA").0, "1.1");
+        // clear all: no release, no marks; the next project release is 1.0
+        assert_eq!(p.clear_releases(), 2);
+        assert!(p.revisions.is_empty() && p.change_marks.is_empty());
+        assert_eq!(p.release(ReleaseKind::Project, "Fresh", "QA").0, "1.0");
     }
 
     #[test]

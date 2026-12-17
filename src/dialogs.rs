@@ -25,6 +25,7 @@ impl App {
         self.lib_export_window(ctx);
         self.strip_window(ctx);
         self.make_asm_window(ctx);
+        self.sheet_props_follow_pick();
         let mut open = self.props.is_some();
         let mut changed = false;
         // remember the project as the dialog found it, so Cancel / Esc can put it back
@@ -545,12 +546,9 @@ impl App {
                 ui.separator();
                 // E³'s Sheet Info: every attribute with its entry; the tick prints it on the drawing
                 ui.label(egui::RichText::new("Attributes").strong());
-                let mut attrs = self.project.sheet_attrs.get(&id).cloned().unwrap_or_default();
-                for n in crate::model::SHEET_ATTR_NAMES {
-                    if !attrs.iter().any(|a| a.name == n) {
-                        attrs.push(SheetAttr { name: n.to_string(), ..Default::default() });
-                    }
-                }
+                // the sheet's own frame may show further sheet attributes ({sattr:Name})
+                let frame_names = crate::model::frame_sheet_attr_names(&self.project.sheet_frame(id));
+                let mut attrs = sheet_attr_rows(self.project.sheet_attrs.get(&id).map(|v| v.as_slice()).unwrap_or(&[]), &frame_names);
                 let before = attrs.clone();
                 egui::ScrollArea::vertical().id_salt("sheetp_attrs").max_height(220.0).show(ui, |ui| {
                     egui::Grid::new("sheetp_attr").num_columns(3).striped(true).show(ui, |ui| {
@@ -1720,3 +1718,20 @@ impl App {
     }
 }
 
+
+/// The rows of the Sheet Properties attribute grid in a fixed order: the standard sheet
+/// attributes in their own order, then those the sheet's frame shows, then any other stored
+/// ones in the order stored. A row keeps
+/// its place whether or not it holds a value, so typing in it never moves it.
+pub(crate) fn sheet_attr_rows(stored: &[SheetAttr], frame_names: &[String]) -> Vec<SheetAttr> {
+    let mut names: Vec<String> = crate::model::SHEET_ATTR_NAMES.iter().map(|n| n.to_string()).collect();
+    for n in frame_names.iter().chain(stored.iter().map(|a| &a.name)) {
+        if !names.contains(n) {
+            names.push(n.clone());
+        }
+    }
+    names
+        .into_iter()
+        .map(|n| stored.iter().find(|a| a.name == n).cloned().unwrap_or(SheetAttr { name: n, ..Default::default() }))
+        .collect()
+}

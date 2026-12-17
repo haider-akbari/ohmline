@@ -30,12 +30,32 @@ impl App {
         }
     }
 
+    /// Delete Modification Information: change marks and modification releases go; the project
+    /// is back at its last project release.
     pub(crate) fn delete_change_marks(&mut self) {
         self.checkpoint();
-        let n = self.project.change_marks.len();
-        self.project.change_marks.clear();
-        self.project.touch();
-        self.log(format!("I - {n} change mark(s) removed"));
+        let (marks, revs) = self.project.delete_modification_info();
+        self.refresh_change_lists();
+        let idx = self.project.last_release().map(|r| r.index()).unwrap_or_else(|| "–".into());
+        self.log(format!("I - Modification information deleted: {marks} change mark(s), {revs} modification release(s) removed; index is {idx}"));
+    }
+
+    /// Clear All Releases: every release and change mark goes (asked first).
+    pub(crate) fn clear_all_releases(&mut self) {
+        self.checkpoint();
+        let n = self.project.clear_releases();
+        self.refresh_change_lists();
+        self.log(format!("I - All releases cleared ({n} release(s) removed); revision history reset"));
+    }
+
+    /// Rebuild the Modification list sheets after the releases changed.
+    fn refresh_change_lists(&mut self) {
+        if self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Changes)) {
+            self.refresh();
+            let d = std::mem::take(&mut self.derived);
+            crate::reports::update_report_sheets(&mut self.project, &d, ReportKind::Changes);
+            self.derived = d;
+        }
     }
 
     pub(crate) fn revision_windows(&mut self, ctx: &egui::Context) {
@@ -126,6 +146,33 @@ impl App {
             } else {
                 self.rev_dialog = Some((kind, text, user));
             }
+        }
+        if self.rev_clear_confirm {
+            let mut open = true;
+            let mut go = false;
+            let mut cancel = false;
+            crate::dialog::Dialog::new("Clear All Releases").open(&mut open).show(ctx, |ui| {
+                ui.label(format!(
+                    "Remove all {} release(s) and change marks? The title blocks lose their revision rows and the Modification list is emptied. (Undo restores them.)",
+                    self.project.revisions.len()
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button("Clear all").clicked() {
+                        go = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if cancel {
+                open = false;
+            }
+            if go {
+                self.clear_all_releases();
+                open = false;
+            }
+            self.rev_clear_confirm = open;
         }
         if self.show_rev_status {
             let mut open = true;
