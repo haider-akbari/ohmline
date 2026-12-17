@@ -85,7 +85,8 @@ pub fn date_edit(ui: &mut egui::Ui, v: &mut String, width: f32, hint: &str) -> b
             let (y, m, _) = parse_date(v).map(|(y, m, d, _)| (y, m, d)).unwrap_or_else(today_ymd);
             ui.ctx().data_mut(|d| d.insert_temp(key, (y, m)));
         }
-        egui::Popup::from_toggle_button_response(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let frame = egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(10));
+        egui::Popup::from_toggle_button_response(&btn).frame(frame).gap(4.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             if let Some(picked) = month_ui(ui, key, v) {
                 *v = picked;
                 changed = true;
@@ -110,25 +111,36 @@ fn calendar_icon(ui: &egui::Ui, r: egui::Rect, c: egui::Color32) {
     }
 }
 
+/// Size of a day cell and the gap between cells.
+const CELL: egui::Vec2 = egui::vec2(32.0, 28.0);
+const GAP: f32 = 4.0;
+
 /// One month, Monday first; returns the date picked, written in the field's format.
 fn month_ui(ui: &mut egui::Ui, key: egui::Id, v: &str) -> Option<String> {
+    let width = 7.0 * CELL.x + 6.0 * GAP;
+    ui.set_width(width);
+    ui.spacing_mut().button_padding = egui::vec2(4.0, 4.0);
     let (ty, tm, td) = today_ymd();
     let cur = parse_date(v);
     let fmt = cur.map(|c| c.3).unwrap_or(DateFmt::Ymd('-'));
     let (mut y, mut m) = ui.ctx().data(|d| d.get_temp::<(i32, u32)>(key)).unwrap_or((ty, tm));
     let mut out = None;
+    // month heading between the arrows
     ui.horizontal(|ui| {
-        if ui.small_button("<").on_hover_text("Previous month").clicked() {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let nav = egui::vec2(CELL.x, CELL.y);
+        if ui.add_sized(nav, egui::Button::new(egui::RichText::new("◀").size(11.0))).on_hover_text("Previous month").clicked() {
             (y, m) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
         }
-        ui.add_sized([110.0, 18.0], egui::Label::new(egui::RichText::new(format!("{} {y}", MONTHS[m as usize - 1])).strong()));
-        if ui.small_button(">").on_hover_text("Next month").clicked() {
+        ui.add_sized([width - 2.0 * nav.x, nav.y], egui::Label::new(egui::RichText::new(format!("{} {y}", MONTHS[m as usize - 1])).size(14.0).strong()));
+        if ui.add_sized(nav, egui::Button::new(egui::RichText::new("▶").size(11.0))).on_hover_text("Next month").clicked() {
             (y, m) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
         }
     });
-    egui::Grid::new(key.with("grid")).spacing([2.0, 2.0]).show(ui, |ui| {
+    ui.add_space(4.0);
+    egui::Grid::new(key.with("grid")).spacing([GAP, GAP]).min_col_width(CELL.x).show(ui, |ui| {
         for w in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
-            ui.add_sized([24.0, 16.0], egui::Label::new(egui::RichText::new(w).weak()));
+            ui.add_sized([CELL.x, 18.0], egui::Label::new(egui::RichText::new(w).small().weak()));
         }
         ui.end_row();
         let first = weekday(y, m, 1);
@@ -137,11 +149,11 @@ fn month_ui(ui: &mut egui::Ui, key: egui::Id, v: &str) -> Option<String> {
         }
         for d in 1..=days_in_month(y, m) {
             let on = cur.map(|c| (c.0, c.1, c.2) == (y, m, d)).unwrap_or(false);
-            let mut text = egui::RichText::new(d.to_string());
+            let mut text = egui::RichText::new(d.to_string()).size(13.0);
             if (y, m, d) == (ty, tm, td) {
-                text = text.underline();
+                text = text.strong().underline();
             }
-            if ui.add_sized([24.0, 20.0], egui::Button::selectable(on, text)).clicked() {
+            if ui.add_sized(CELL, egui::Button::selectable(on, text)).clicked() {
                 out = Some(format_date(y, m, d, fmt));
             }
             if (first + d) % 7 == 0 {
@@ -149,11 +161,10 @@ fn month_ui(ui: &mut egui::Ui, key: egui::Id, v: &str) -> Option<String> {
             }
         }
     });
-    ui.horizontal(|ui| {
-        if ui.small_button("Today").clicked() {
-            out = Some(format_date(ty, tm, td, fmt));
-        }
-    });
+    ui.add_space(6.0);
+    if ui.add_sized([width, 24.0], egui::Button::new("Today")).clicked() {
+        out = Some(format_date(ty, tm, td, fmt));
+    }
     ui.ctx().data_mut(|d| d.insert_temp(key, (y, m)));
     out
 }

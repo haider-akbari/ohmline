@@ -3539,6 +3539,16 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 #[cfg(test)]
 mod tests {
     #[test]
+    fn dialog_title_text_reads_on_every_themes_accent() {
+        use crate::theme::UiTheme;
+        // the title bar is the accent: its text is what the theme itself puts on the accent
+        for t in UiTheme::ALL {
+            let p = t.palette();
+            assert_eq!(crate::dialog::on_colour(p.accent), p.accent_fg, "{}", t.label());
+        }
+    }
+
+    #[test]
     fn the_date_picker_reads_and_keeps_the_fields_format() {
         use crate::datepick::{days_in_month, format_date, is_date_name, parse_date, weekday, DateFmt};
         assert_eq!(parse_date("2026-12-17"), Some((2026, 12, 17, DateFmt::Ymd('-'))));

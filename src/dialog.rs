@@ -1,6 +1,6 @@
 //! Dialog windows finished like the reference's (native Windows 11 dialogs): a light grey
-//! #F0F0F0 body, a title bar of the same colour with the title on the left and a plain ×
-//! that turns red under the mouse, a thin grey border with a soft shadow, and a buttons row
+//! #F0F0F0 body, a title bar in the theme's accent colour with the title on the left and a
+//! plain × that shades under the mouse, a thin grey border with a soft shadow, and a buttons row
 //! (OK · Cancel · Apply · Help) in the bottom right corner with the default button outlined
 //! in blue. Same builder calls as `egui::Window`, so every dialog of the program uses it.
 
@@ -125,9 +125,12 @@ impl<'a> Dialog<'a> {
         let typing = ctx.egui_wants_keyboard_input();
         let width_key = id.with("content_w");
         let r = w.show(ctx, |ui| {
-            // ── title bar: matches theme surface, title left, × right ──
-            let font = FontId::proportional(12.5);
-            let txt_col = ui.visuals().text_color();
+            // ── title bar: the theme's accent (red, green, ochre …), title left, × right ──
+            let font = FontId::proportional(13.0);
+            let accent = ui.visuals().selection.stroke.color;
+            let txt_col = on_colour(accent);
+            // the bar is painted under the title once the body has set the dialog's width
+            let bar_bg = ui.painter().add(egui::Shape::Noop);
             let title_w = ui.ctx().fonts_mut(|f| f.layout_no_wrap(title.clone(), font.clone(), txt_col).size().x);
             let last_w: f32 = ui.data(|d| d.get_temp(width_key)).unwrap_or(0.0);
             let bar_w = if resizable { ui.available_width() } else { last_w.max(title_w + CLOSE_W + 40.0) };
@@ -136,12 +139,11 @@ impl<'a> Dialog<'a> {
             p.text(pos2(bar.min.x + 12.0, bar.center().y), Align2::LEFT_CENTER, &title, font, txt_col);
             let xr = Rect::from_min_max(pos2(bar.max.x - CLOSE_W, bar.min.y), bar.max);
             let xresp = ui.interact(xr, id.with("close"), Sense::click());
-            let x_col = if xresp.hovered() {
-                p.rect_filled(xr, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, Color32::from_rgb(196, 43, 28));
-                Color32::WHITE
-            } else {
-                txt_col
-            };
+            if xresp.hovered() {
+                let shade = if txt_col == Color32::WHITE { Color32::from_black_alpha(60) } else { Color32::from_white_alpha(70) };
+                p.rect_filled(xr, CornerRadius { nw: 0, ne: 8, sw: 0, se: 0 }, shade);
+            }
+            let x_col = txt_col;
             let c = xr.center();
             let s = 5.0;
             p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], Stroke::new(1.0, x_col));
@@ -153,7 +155,7 @@ impl<'a> Dialog<'a> {
             // lay out to their own size and scroll inside)
             let body = |ui: &mut egui::Ui| {
                 Frame::new()
-                    .inner_margin(Margin { left: 12, right: 12, top: 6, bottom: 12 })
+                    .inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 12 })
                     .show(ui, |ui| {
                         dialog_spacing(ui);
                         add_contents(ui)
@@ -181,6 +183,8 @@ impl<'a> Dialog<'a> {
             });
             let used = ui.min_rect().width();
             ui.data_mut(|d| d.insert_temp(width_key, used));
+            let full = Rect::from_min_size(bar.min, vec2(used.max(bar.width()), TITLE_H));
+            ui.painter().set(bar_bg, egui::epaint::RectShape::filled(full, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, accent));
             (inner, foot)
         });
         if !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.top_layer_id().map(|l| l.id == id).unwrap_or(false) {
@@ -192,6 +196,17 @@ impl<'a> Dialog<'a> {
             }
         }
         r.and_then(|r| r.inner)
+    }
+}
+
+/// White or near-black text, whichever reads better on `bg` (the dark-yellow theme's accent
+/// wants dark text).
+pub(crate) fn on_colour(bg: Color32) -> Color32 {
+    let l = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if l > 140.0 {
+        Color32::from_rgb(24, 21, 12)
+    } else {
+        Color32::WHITE
     }
 }
 
