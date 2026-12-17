@@ -609,11 +609,13 @@ pub fn regenerate_reports(p: &mut Project, kinds: &[ReportKind]) -> Vec<ReportKi
 pub fn changes(p: &Project) -> Table {
     let mut rows = vec![];
     for r in p.revisions.iter().rev() {
-        if r.changes.is_empty() {
+        // only the kinds of change the user lists (Revision Management ▸ List Changes)
+        let listed = p.listed_changes(&r.changes);
+        if listed.is_empty() {
             rows.push(vec![r.index(), r.date.clone(), r.user.clone(), String::new(), String::new(), if r.text.is_empty() { "release".into() } else { r.text.clone() }]);
             continue;
         }
-        for c in &r.changes {
+        for c in listed {
             rows.push(vec![r.index(), r.date.clone(), r.user.clone(), c.sheet_name.clone(), c.object.clone(), c.what.clone()]);
         }
     }

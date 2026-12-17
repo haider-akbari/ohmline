@@ -1674,13 +1674,7 @@ impl App {
     }
 
     pub(crate) fn gate_bbox(&self, g: &GateInst) -> Option<([f32; 2], [f32; 2])> {
-        let (_, _, sym) = self.project.gate_def(g)?;
-        let (lo, hi) = sym.bbox();
-        let corners = [[lo[0], lo[1]], [hi[0], lo[1]], [lo[0], hi[1]], [hi[0], hi[1]]];
-        let pts: Vec<[f32; 2]> = corners.iter().map(|c| xform(*c, g.rot, [g.x, g.y])).collect();
-        let mn = [pts.iter().map(|p| p[0]).fold(f32::MAX, f32::min), pts.iter().map(|p| p[1]).fold(f32::MAX, f32::min)];
-        let mx = [pts.iter().map(|p| p[0]).fold(f32::MIN, f32::max), pts.iter().map(|p| p[1]).fold(f32::MIN, f32::max)];
-        Some((mn, mx))
+        self.project.gate_box(g)
     }
 
     /// A movable symbol text (designation, function …) under `mm` (G2).

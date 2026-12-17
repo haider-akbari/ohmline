@@ -1163,6 +1163,14 @@ pub struct Settings {
     /// Allow inserting a symbol into an existing connection line when dropped on it (P4; G20).
     #[serde(default = "default_true")]
     pub insert_into_wire: bool,
+    /// Kinds of change Revision Management leaves out of the Modification list, the change
+    /// marks and the comparisons (they are still archived with each release).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub rev_hidden: BTreeSet<crate::revision::ChangeCat>,
+    /// A modification release clouds the changed objects on the schematics; off, only the
+    /// title blocks of the changed sheets show the release.
+    #[serde(default = "default_true")]
+    pub rev_clouds: bool,
     /// Allow loops inside a connection net without warning (P4; G20).
     #[serde(default)]
     pub allow_net_loops: bool,
@@ -1340,6 +1348,8 @@ impl Default for Settings {
             sep_pin: ":".into(),
             reconnect_after_delete: true,
             insert_into_wire: true,
+            rev_hidden: BTreeSet::new(),
+            rev_clouds: true,
             allow_net_loops: false,
             shorten_designation: true,
             use_sheet_area: true,
