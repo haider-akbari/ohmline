@@ -2030,6 +2030,55 @@ mod tests {
     }
 
     #[test]
+    fn a_modification_release_clouds_the_changed_symbol() {
+        use crate::revision::ReleaseKind;
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        p.release(ReleaseKind::Modification, "Moved", "QA");
+        let (glo, ghi) = p.gate_box(&p.gates[&gid]).unwrap();
+        // one cloud on the sheet goes round the whole moved symbol
+        let m = p.change_marks.iter().find(|m| {
+            let (lo, hi) = m.cloud_box();
+            m.sheet == s2 && lo[0] <= glo[0] && lo[1] <= glo[1] && hi[0] >= ghi[0] && hi[1] >= ghi[1]
+        });
+        assert!(m.is_some(), "{:?} vs {:?}", p.change_marks, (glo, ghi));
+        // clouds on a sheet never overlap: touching ones are joined
+        let ms: Vec<_> = p.change_marks.iter().filter(|m| m.sheet == s2).map(|m| m.cloud_box()).collect();
+        for i in 0..ms.len() {
+            for j in i + 1..ms.len() {
+                let ((a, b), (c, d)) = (ms[i], ms[j]);
+                assert!(b[0] < c[0] || d[0] < a[0] || b[1] < c[1] || d[1] < a[1], "clouds {i} and {j} overlap");
+            }
+        }
+        // clouds off: the sheet is still documented in the release (title block), nothing drawn
+        p.settings.rev_clouds = false;
+        struct Count(usize);
+        impl crate::render::Pen for Count {
+            fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: crate::render::Rgb) {}
+            fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: crate::render::Rgb, _: Option<crate::render::Rgb>) {}
+            fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: crate::render::Rgb, _: Option<crate::render::Rgb>) {}
+            fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, c: crate::render::Rgb, _: Option<crate::render::Rgb>) {
+                if c == crate::render::MARK_INK {
+                    self.0 += 1;
+                }
+            }
+            fn text(&mut self, _: [f32; 2], _: f32, _: &str, _: Align, _: bool, _: crate::render::Rgb, _: bool) {}
+        }
+        let d = compute(&p);
+        let mut pen = Count(0);
+        crate::render::draw_sheet(&p, &d, s2, &mut pen);
+        assert_eq!(pen.0, 0);
+        assert!(p.revisions.last().unwrap().applies_to(s2));
+        p.settings.rev_clouds = true;
+        let mut pen = Count(0);
+        crate::render::draw_sheet(&p, &d, s2, &mut pen);
+        assert!(pen.0 >= 2, "a cloud and its index triangle");
+    }
+
+    #[test]
     fn a_node_on_two_wires_splits_both() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);

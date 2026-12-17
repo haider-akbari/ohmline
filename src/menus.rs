@@ -719,6 +719,7 @@ impl App {
                     ui.menu_button("List Changes", |ui| {
                         self.change_category_ui(ui);
                     });
+                    self.rev_clouds_ui(ui);
                     if item(ui, "Status...", "", true) {
                         self.show_rev_status = true;
                     }

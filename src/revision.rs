@@ -223,6 +223,73 @@ pub struct ChangeMark {
     pub sheet: Id,
     pub at: [f32; 2],
     pub index: String,
+    /// The box the revision cloud goes round (the changed objects); marks saved before clouds
+    /// get a small box round `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<([f32; 2], [f32; 2])>,
+}
+
+impl ChangeMark {
+    pub fn cloud_box(&self) -> ([f32; 2], [f32; 2]) {
+        self.area.unwrap_or(([self.at[0] - 5.0, self.at[1] - 4.0], [self.at[0] + 5.0, self.at[1] + 4.0]))
+    }
+}
+
+/// The box a change covers on its sheet: the symbol, connection line, field or graphic it is
+/// about (found now or in the release compared with), else a small box round its point.
+fn change_area(p: &Project, old: &Snapshot, c: &Change) -> Option<([f32; 2], [f32; 2])> {
+    let (s, at) = (c.sheet?, c.at?);
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.05 && (a[1] - b[1]).abs() < 0.05;
+    let pad = |(lo, hi): ([f32; 2], [f32; 2]), d: f32| ([lo[0] - d, lo[1] - d], [hi[0] + d, hi[1] + d]);
+    // a symbol (placed now, or removed since)
+    for g in p.gates.values().chain(old.gates.values()).filter(|g| g.sheet == Some(s) && near([g.x, g.y], at)) {
+        if let Some(b) = p.gate_box(g) {
+            return Some(pad(b, 1.0));
+        }
+    }
+    // a connection line by its middle
+    for (nodes, wires) in [(&p.nodes, &p.wires), (&old.nodes, &old.wires)] {
+        for w in wires.values().filter(|w| w.sheet == s) {
+            let (Some(a), Some(b)) = (nodes.get(&w.a), nodes.get(&w.b)) else { continue };
+            if near([(a.x + b.x) / 2.0, (a.y + b.y) / 2.0], at) {
+                return Some(pad(([a.x.min(b.x), a.y.min(b.y)], [a.x.max(b.x), a.y.max(b.y)]), 1.5));
+            }
+        }
+    }
+    if c.object == "Field" {
+        if let Some(f) = p.fields.values().chain(old.fields.values()).find(|f| f.sheet == s && near(f.lo, at)) {
+            return Some(pad((f.lo, f.hi), 1.0));
+        }
+    }
+    if c.object == "Graphic" {
+        if let Some(g) = p.shapes.values().chain(old.shapes.values()).find(|g| g.sheet == s && g.pts.first().map(|q| near(*q, at)).unwrap_or(false)) {
+            return Some(pad(crate::shapes::bbox(&g.pts), 1.0));
+        }
+    }
+    Some(([at[0] - 5.0, at[1] - 4.0], [at[0] + 5.0, at[1] + 4.0]))
+}
+
+/// Clouds that touch or overlap are joined into one round both.
+fn merge_clouds(marks: Vec<ChangeMark>) -> Vec<ChangeMark> {
+    let mut out: Vec<ChangeMark> = vec![];
+    for m in marks {
+        out.push(m);
+        // join the newest with any it touches, until none touch
+        loop {
+            let last = out.len() - 1;
+            let (lo, hi) = out[last].cloud_box();
+            let hit = (0..last).find(|&i| {
+                let (a, b) = out[i].cloud_box();
+                out[i].sheet == out[last].sheet && a[0] <= hi[0] + 2.0 && lo[0] <= b[0] + 2.0 && a[1] <= hi[1] + 2.0 && lo[1] <= b[1] + 2.0
+            });
+            let Some(i) = hit else { break };
+            let o = out.remove(i);
+            let (a, b) = o.cloud_box();
+            let l = out.len() - 1;
+            out[l].area = Some(([lo[0].min(a[0]), lo[1].min(a[1])], [hi[0].max(b[0]), hi[1].max(b[1])]));
+        }
+    }
+    out
 }
 
 fn designation_in(devs: &BTreeMap<Id, Device>, p: &Project, id: Id) -> String {
@@ -522,14 +589,13 @@ impl Project {
                 // previous marks are replaced by this release's
                 self.change_marks.clear();
                 let mut marks: Vec<ChangeMark> = vec![];
-                for c in &listed {
-                    let (Some(s), Some(at)) = (c.sheet, c.at) else { continue };
-                    if marks.iter().any(|m| m.sheet == s && (m.at[0] - at[0]).abs() < 8.0 && (m.at[1] - at[1]).abs() < 8.0) {
-                        continue;
+                if let Some(last) = self.revisions.last() {
+                    for c in &listed {
+                        let (Some(s), Some(at)) = (c.sheet, c.at) else { continue };
+                        marks.push(ChangeMark { sheet: s, at, index: index.clone(), area: change_area(self, &last.snapshot, c) });
                     }
-                    marks.push(ChangeMark { sheet: s, at, index: index.clone() });
                 }
-                self.change_marks = marks;
+                self.change_marks = merge_clouds(marks);
             }
         }
         let n = listed.len();

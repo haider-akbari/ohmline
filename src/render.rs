@@ -1863,11 +1863,17 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         }
         set_text_width(before);
     }
-    // change marks of the last modification release: a triangle with the index
-    for m in p.change_marks.iter().filter(|m| m.sheet == sheet_id) {
-        let c = [m.at[0] - 5.0, m.at[1] - 5.0];
+    // change marks of the last modification release: a revision cloud round the changed
+    // objects with the index in a triangle at its corner (unless the project leaves clouds off
+    // the schematics; the title block still shows the release)
+    let marks = if p.settings.rev_clouds { p.change_marks.as_slice() } else { &[] };
+    for m in marks.iter().filter(|m| m.sheet == sheet_id) {
+        let (lo, hi) = m.cloud_box();
+        let rect = [[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]];
+        pen.poly(&crate::shapes::cloud(&rect, 0.3), true, 0.3, MARK_INK, None);
+        let c = [lo[0] - 1.5, lo[1] - 1.5];
         let tri = [[c[0], c[1] - 2.6], [c[0] - 3.0, c[1] + 2.2], [c[0] + 3.0, c[1] + 2.2]];
-        pen.poly(&tri, true, 0.3, MARK_INK, None);
+        pen.poly(&tri, true, 0.3, MARK_INK, Some([255, 255, 255]));
         pen.text([c[0], c[1] + 0.6], 1.6, &m.index, Align::Center, false, MARK_INK, false);
     }
 }

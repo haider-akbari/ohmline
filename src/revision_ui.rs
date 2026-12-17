@@ -86,6 +86,20 @@ impl App {
         changed
     }
 
+    /// Whether modification releases cloud the changed objects on the schematics.
+    pub(crate) fn rev_clouds_ui(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.project.settings.rev_clouds;
+        if ui
+            .checkbox(&mut on, "Revision clouds on schematics")
+            .on_hover_text("Off: changed sheets are marked only by the release in their title block")
+            .changed()
+        {
+            self.checkpoint();
+            self.project.settings.rev_clouds = on;
+            self.project.touch();
+        }
+    }
+
     /// Rebuild the Modification list sheets after the releases changed.
     fn refresh_change_lists(&mut self) {
         if self.project.sheets.iter().any(|s| s.report == Some(ReportKind::Changes)) {
@@ -148,7 +162,7 @@ impl App {
                         sheets.sort();
                         sheets.dedup();
                         ui.label(format!(
-                            "{} change(s) since the last release, on sheet(s) {}. Changed objects get change marks, the release is entered in the title block of these sheets and listed in the Modification list.",
+                            "{} change(s) since the last release, on sheet(s) {}. Changed objects get revision clouds (if ticked below), the release is entered in the title block of these sheets and listed in the Modification list.",
                             pending.len(),
                             if sheets.is_empty() { "–".to_string() } else { sheets.join(", ") }
                         ));
@@ -167,6 +181,7 @@ impl App {
                         });
                     }
                 }
+                self.rev_clouds_ui(ui);
                 ui.collapsing("Kinds of change to list", |ui| {
                     self.change_category_ui(ui);
                 });
