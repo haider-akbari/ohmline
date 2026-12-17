@@ -5555,15 +5555,9 @@ pub fn new_guid() -> String {
     format!("{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}", a >> 32, (a >> 16) & 0xffff, a & 0xfff, 0x8000 | (b >> 48) & 0x3fff, b & 0xffff_ffff_ffff)
 }
 
-pub fn today() -> String {
-    // Civil date from the system clock (UTC), no external crates.
-    #[cfg(not(target_arch = "wasm32"))]
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
-    #[cfg(target_arch = "wasm32")]
-    let secs = crate::web::now_secs();
+/// Civil date (year, month 1–12, day) of a clock reading (seconds since the epoch, UTC).
+#[allow(dead_code)] // only the platforms without a local clock need it
+fn civil_ymd(secs: i64) -> (i64, i64, i64) {
     let z = secs / 86400 + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -5574,6 +5568,58 @@ pub fn today() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+/// Today's civil date (year, month 1–12, day) in the machine's own time zone: a release is
+/// dated the day its author saw. Where no local clock is available it falls back to the civil
+/// date of the system clock (UTC).
+#[cfg(all(unix, target_pointer_width = "64"))]
+fn local_ymd() -> (i64, i64, i64) {
+    // struct tm: the first nine fields are int in POSIX order on Linux and macOS alike
+    #[repr(C, align(8))]
+    struct Tm([std::os::raw::c_int; 40]);
+    extern "C" {
+        fn localtime_r(time: *const i64, result: *mut std::os::raw::c_int) -> *mut std::os::raw::c_int;
+    }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    let mut tm = Tm([0; 40]);
+    if !unsafe { localtime_r(&secs, tm.0.as_mut_ptr()) }.is_null() {
+        (tm.0[6] as i64 + 1900, tm.0[5] as i64 + 1, tm.0[4] as i64)
+    } else {
+        civil_ymd(secs)
+    }
+}
+
+#[cfg(windows)]
+fn local_ymd() -> (i64, i64, i64) {
+    #[repr(C)]
+    struct SystemTime {
+        year: u16, month: u16, day_of_week: u16, day: u16,
+        hour: u16, minute: u16, second: u16, milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocalTime(t: *mut SystemTime);
+    }
+    let mut st = SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 };
+    unsafe { GetLocalTime(&mut st) };
+    (st.year as i64, st.month as i64, st.day as i64)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn local_ymd() -> (i64, i64, i64) {
+    crate::web::local_ymd()
+}
+
+#[cfg(not(any(all(unix, target_pointer_width = "64"), windows, target_arch = "wasm32")))]
+fn local_ymd() -> (i64, i64, i64) {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    civil_ymd(secs)
+}
+
+pub fn today() -> String {
+    let (y, m, d) = local_ymd();
     format!("{y:04}-{m:02}-{d:02}")
 }
 

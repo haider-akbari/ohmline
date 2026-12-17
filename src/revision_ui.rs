@@ -119,6 +119,7 @@ impl App {
             let mut go = false;
             let refusal = self.project.release_refusal(kind, &input.index);
             let mut listed_n = 0usize;
+            let mut all_changes_n = 0usize;
             // L7: compared only for a modification release, and once per project state
             let pending: Vec<crate::revision::Change> = if kind == ReleaseKind::Modification {
                 let key = egui::Id::unique("release_pending");
@@ -167,14 +168,15 @@ impl App {
                         ui.label("The project gets a new version. All change marks are removed, the release is entered in the title block of every sheet and the state is archived for later comparison.");
                     }
                     ReleaseKind::Modification => {
-                        let all_n = pending.len();
+                        all_changes_n = pending.len();
+                        let all_n = all_changes_n;
                         let pending: Vec<&crate::revision::Change> = self.project.listed_changes(&pending);
                         listed_n = pending.len();
                         let mut sheets: Vec<&str> = pending.iter().filter(|c| c.sheet.is_some()).map(|c| c.sheet_name.as_str()).collect();
                         sheets.sort();
                         sheets.dedup();
                         ui.label(format!(
-                            "{} change(s) since the last release, on sheet(s) {}. Changed objects get revision clouds (if ticked below), the release is entered in the title block of these sheets and listed in the Modification list.",
+                            "{} listed change(s) since the last release, on sheet(s) {}. Changed objects get revision clouds (if ticked below), the release is entered in the title block of these sheets and listed in the Modification list.",
                             pending.len(),
                             if sheets.is_empty() { "–".to_string() } else { sheets.join(", ") }
                         ));
@@ -198,9 +200,10 @@ impl App {
                     self.change_category_ui(ui);
                 });
                 ui.separator();
-                // a modification release with nothing listed would be documented on no sheet
-                let empty = kind == ReleaseKind::Modification && listed_n == 0;
-                let why = refusal.clone().or_else(|| empty.then(|| "No listed change since the last release: nothing to document".to_string()));
+                // a modification release with nothing changed at all would archive nothing
+                // (changes of kinds not listed do get archived: documented on no sheet)
+                let empty = kind == ReleaseKind::Modification && listed_n == 0 && all_changes_n == 0;
+                let why = refusal.clone().or_else(|| empty.then(|| "No change since the last release: nothing to release".to_string()));
                 if let Some(w) = &why {
                     ui.colored_label(ui.visuals().warn_fg_color, w);
                 }

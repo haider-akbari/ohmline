@@ -2222,7 +2222,7 @@ RATED: 400 V AC, 50 Hz, 24 V DC CONTROL"),
         crate::reports::update_report_sheets(&mut p, &d, k);
     }
     // first project release (revision management): the title blocks show index 1.0
-    p.release(crate::revision::ReleaseKind::Project, "For Manuf.", "Engineer");
+    p.release(crate::revision::ReleaseKind::Project, "For Manuf.", "Engineer").unwrap();
     // generated last, so the lists (contents with the release index) start up to date
     crate::reports::regenerate_reports(&mut p, &[]);
     p.touch();
@@ -2326,7 +2326,7 @@ pub fn starters_project(lib: &Library) -> Project {
     // one page serial through the schematics and their parts lists and terminal plans
     let schematics: Vec<Id> = p.sheets.iter().filter(|s| s.doc_type == DocType::Schematic).map(|s| s.id).collect();
     let _ = p.renumber_sheets(&schematics, 1);
-    p.release(crate::revision::ReleaseKind::Project, "For Info.", "Engineer");
+    p.release(crate::revision::ReleaseKind::Project, "For Info.", "Engineer").unwrap();
     crate::reports::regenerate_reports(&mut p, &[]);
     p.touch();
     p

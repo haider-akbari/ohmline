@@ -10,12 +10,17 @@
 //! * **Modification release** – the project gets a new index (suggested: revision + 1); the state is compared
 //!   object by object with the last release, changed objects get change marks (a triangle with the
 //!   index), the release is written into the title block of the changed sheets only, and the
-//!   changes are listed (Modification list report sheets).
+//!   changes are listed (Modification list report sheets). The marks are those of the latest
+//!   modification release: a further round replaces them (its title-block row keeps earlier
+//!   rounds visible, and the Modification list keeps every round).
 //! * **Free comparison** – lists what changed since the last release without releasing.
 //! * **Delete modification information** – removes the change marks and the modification
 //!   releases made since the last project release, so the project is back at that release
 //!   (modification releases issued before it stay in the history).
 //! * **Clear all releases** – removes every release and change mark (no revision history).
+//!
+//! Connections are compared by geometry rounded to 0.1 mm: one segment split by a new junction
+//! (or two collinear segments merged) reads as one removed and one added, not as a modification.
 
 use crate::model::*;
 use serde::{Deserialize, Serialize};
@@ -168,11 +173,27 @@ pub struct Revision {
 
 impl Change {
     /// The kind of change, read from what the comparison wrote (so releases saved before the
-    /// categories existed sort too).
+    /// categories existed sort too). What only a device change says is matched first: a
+    /// signal's designation is its bare name and can be anything — even "Text" or "Sheet 5".
     pub fn category(&self) -> ChangeCat {
         let o = self.object.as_str();
         let w = self.what.as_str();
-        if o.starts_with("Sheet ") {
+        if w == "symbol placed" || w == "symbol removed" {
+            ChangeCat::SymbolsPlaced
+        } else if w.starts_with("symbol ") {
+            ChangeCat::SymbolsMoved
+        } else if w.starts_with("attributes changed") {
+            ChangeCat::Attributes
+        } else if w.starts_with("pin/terminal") || w.starts_with("terminal strip order") {
+            ChangeCat::PinNumbers
+        } else if w.starts_with("designation ")
+            || w.starts_with("component ")
+            || w.starts_with("function ")
+            || w.starts_with("device added")
+            || w.starts_with("device deleted")
+        {
+            ChangeCat::DeviceProps
+        } else if o.starts_with("Sheet ") {
             ChangeCat::Sheets
         } else if o == "Connection" {
             ChangeCat::Connections
@@ -190,14 +211,6 @@ impl Change {
             ChangeCat::Strips
         } else if o.starts_with("Plate +") {
             ChangeCat::Plates
-        } else if w == "symbol placed" || w == "symbol removed" {
-            ChangeCat::SymbolsPlaced
-        } else if w.starts_with("symbol ") {
-            ChangeCat::SymbolsMoved
-        } else if w.starts_with("attributes changed") {
-            ChangeCat::Attributes
-        } else if w.starts_with("pin/terminal") || w.starts_with("terminal strip order") {
-            ChangeCat::PinNumbers
         } else {
             ChangeCat::DeviceProps
         }
@@ -253,7 +266,9 @@ impl ChangeMark {
 /// about (found now or in the release compared with), else a small box round its point.
 fn change_area(p: &Project, old: &Snapshot, c: &Change) -> Option<([f32; 2], [f32; 2])> {
     let (s, at) = (c.sheet?, c.at?);
-    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.05 && (a[1] - b[1]).abs() < 0.05;
+    // the key of a connection rounds to 0.1 mm, so its marked middle can sit 0.05 mm off the
+    // wire's real middle (plus float noise): allow a little more than one rounding step
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.06 && (a[1] - b[1]).abs() < 0.06;
     let pad = |(lo, hi): ([f32; 2], [f32; 2]), d: f32| ([lo[0] - d, lo[1] - d], [hi[0] + d, hi[1] + d]);
     // a symbol (placed now, or removed since)
     for g in p.gates.values().chain(old.gates.values()).filter(|g| g.sheet == Some(s) && near([g.x, g.y], at)) {
@@ -352,8 +367,11 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
         if o.name != d.name || o.hla != d.hla || o.loc != d.loc {
             props.push(format!("designation {} → {}", p.designation(o), p.designation(d)));
         }
-        if o.component != d.component || o.comp_version != d.comp_version {
+        if o.component != d.component {
             props.push(format!("component {} → {}", o.component, d.component));
+        }
+        if o.comp_version != d.comp_version {
+            props.push(format!("component version {} → {}", o.comp_version, d.comp_version));
         }
         if o.function != d.function {
             props.push(format!("function '{}' → '{}'", o.function, d.function));
@@ -361,7 +379,7 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
         if !props.is_empty() {
             kinds.push(props.join("; "));
         }
-        if o.attributes != d.attributes {
+        if o.attributes != d.attributes || o.attr_order != d.attr_order {
             kinds.push("attributes changed".into());
         }
         let mut pins = vec![];
@@ -384,14 +402,21 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
             }
         }
     }
+    // devices added or deleted: always a device change of its own (the symbols below are
+    // marked on the sheets; this row keeps the device itself in the list even when the
+    // symbol rows are left out)
     for (id, d) in &p.devices {
-        if !old.devices.contains_key(id) && !p.gates.values().any(|g| g.device == *id && g.sheet.is_some()) {
-            push(None, p.designation(d), "device added (not placed)".into(), None);
+        if !old.devices.contains_key(id) {
+            let placed = p.gates.values().any(|g| g.device == *id && g.sheet.is_some());
+            let what = if placed { "device added" } else { "device added (not placed)" };
+            push(None, p.designation(d), what.into(), None);
         }
     }
     for (id, o) in &old.devices {
-        if !p.devices.contains_key(id) && !old.gates.values().any(|g| g.device == *id && g.sheet.is_some()) {
-            push(None, p.designation(o), "device deleted".into(), None);
+        if !p.devices.contains_key(id) {
+            let placed = old.gates.values().any(|g| g.device == *id && g.sheet.is_some());
+            let what = if placed { "device deleted" } else { "device deleted (not placed)" };
+            push(None, p.designation(o), what.into(), None);
         }
     }
     // symbols: placed, moved, removed
@@ -417,49 +442,90 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
             }
         }
     }
-    // connections, by geometry per sheet
+    // connections, by geometry per sheet. The key rounds the endpoints to 0.1 mm, so several
+    // wires may share one (drawn on top of each other): compare them as counts per key. Note
+    // that one segment split by a new junction (or two collinear segments merged) changes the
+    // keys and reads as one removed and one added rather than one modification.
     let mut sheets: BTreeSet<Id> = p.wires.values().map(|w| w.sheet).collect();
     sheets.extend(old.wires.values().map(|w| w.sheet));
     for sid in sheets {
         if p.sheet(sid).is_none() {
             continue;
         }
-        let now: BTreeMap<_, &Wire> = p.wires.values().filter(|w| w.sheet == sid).filter_map(|w| Some((seg_key(&p.nodes, w)?, w))).collect();
-        let was: BTreeMap<_, &Wire> = old.wires.values().filter(|w| w.sheet == sid).filter_map(|w| Some((seg_key(&old.nodes, w)?, w))).collect();
+        let mut now: BTreeMap<(i64, i64, i64, i64), Vec<&Wire>> = BTreeMap::new();
+        for w in p.wires.values().filter(|w| w.sheet == sid) {
+            if let Some(k) = seg_key(&p.nodes, w) {
+                now.entry(k).or_default().push(w);
+            }
+        }
+        let mut was: BTreeMap<(i64, i64, i64, i64), Vec<&Wire>> = BTreeMap::new();
+        for w in old.wires.values().filter(|w| w.sheet == sid) {
+            if let Some(k) = seg_key(&old.nodes, w) {
+                was.entry(k).or_default().push(w);
+            }
+        }
         let mid = |k: &(i64, i64, i64, i64)| [(k.0 + k.2) as f32 / 20.0, (k.1 + k.3) as f32 / 20.0];
-        for (k, w) in &now {
-            match was.get(k) {
-                None => push(Some(sid), "Connection".into(), "connection line added".into(), Some(mid(k))),
-                Some(o) => {
-                    let mut diffs = vec![];
-                    if o.color != w.color {
-                        diffs.push(format!("colour {} → {}", o.color, w.color));
-                    }
-                    if o.section != w.section {
-                        diffs.push(format!("cross-section {} → {}", o.section, w.section));
-                    }
-                    if !diffs.is_empty() {
-                        push(Some(sid), "Connection".into(), diffs.join("; "), Some(mid(k)));
-                    }
+        for (k, ws) in &now {
+            let os = was.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
+            for _ in os.len()..ws.len() {
+                push(Some(sid), "Connection".into(), "connection line added".into(), Some(mid(k)));
+            }
+            for _ in ws.len()..os.len() {
+                push(Some(sid), "Connection".into(), "connection line removed".into(), Some(mid(k)));
+            }
+            if let (Some(w), Some(o)) = (ws.first(), os.first()) {
+                let mut diffs = vec![];
+                if o.color != w.color {
+                    diffs.push(format!("colour {} → {}", o.color, w.color));
+                }
+                if o.section != w.section {
+                    diffs.push(format!("cross-section {} → {}", o.section, w.section));
+                }
+                if !diffs.is_empty() {
+                    push(Some(sid), "Connection".into(), diffs.join("; "), Some(mid(k)));
                 }
             }
         }
-        for k in was.keys() {
+        for (k, os) in &was {
             if !now.contains_key(k) {
-                push(Some(sid), "Connection".into(), "connection line removed".into(), Some(mid(k)));
+                for _ in os {
+                    push(Some(sid), "Connection".into(), "connection line removed".into(), Some(mid(k)));
+                }
             }
         }
     }
     // wire numbers, per conductor; marked where its first end is drawn (M19: a release of
     // wire numbers alone is documented on those sheets)
+    fn by_pin<'a>(p: &Project, gates: &'a BTreeMap<Id, GateInst>, id: Id, pin: u32) -> Option<&'a GateInst> {
+        gates.values().find(|g| {
+            g.device == id
+                && g.sheet.is_some()
+                && p.gate_def(g).map(|(_, gd, _)| gd.map.iter().any(|&(_, q)| q == pin)).unwrap_or(false)
+        })
+    }
+    fn any_placed<'a>(gates: &'a BTreeMap<Id, GateInst>, id: Id) -> Option<&'a GateInst> {
+        gates.values().find(|g| g.device == id && g.sheet.is_some())
+    }
     let end_at = |ends: &[WireEnd; 2]| -> (Option<Id>, Option<[f32; 2]>) {
         for (id, pin) in ends {
             if *pin == u32::MAX {
-                if let Some((w, n)) = p.wires.get(id).and_then(|w| Some((w, p.nodes.get(&w.a)?))) {
-                    return (Some(w.sheet), Some([n.x, n.y]));
+                // id is the first wire segment of a connection with no device at all; when it
+                // is gone already, the release compared with still has it
+                for (nodes, wires) in [(&p.nodes, &p.wires), (&old.nodes, &old.wires)] {
+                    if let Some((w, n)) = wires.get(id).and_then(|w| Some((w, nodes.get(&w.a)?))) {
+                        return (Some(w.sheet), Some([n.x, n.y]));
+                    }
                 }
-            } else if let Some(g) = p.gates.values().find(|g| g.device == *id && g.sheet.is_some()) {
-                return (g.sheet, Some([g.x, g.y]));
+            } else {
+                // the gate whose definition maps this pin: on a multi-gate device the pin's own
+                // gate (possibly on another sheet), not the device's first placed one
+                if let Some(g) = by_pin(p, &p.gates, *id, *pin)
+                    .or_else(|| by_pin(p, &old.gates, *id, *pin))
+                    .or_else(|| any_placed(&p.gates, *id))
+                    .or_else(|| any_placed(&old.gates, *id))
+                {
+                    return (g.sheet, Some([g.x, g.y]));
+                }
             }
         }
         (None, None)
@@ -484,7 +550,17 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     for t in p.texts.values() {
         match old.texts.get(&t.id) {
             None => push(Some(t.sheet), "Text".into(), format!("text '{}' added", t.text), Some([t.x, t.y])),
-            Some(o) if o != t => push(Some(t.sheet), "Text".into(), format!("text '{}' → '{}'", o.text, t.text), Some([t.x, t.y])),
+            Some(o) if o != t => {
+                // say what changed: the words, the place, or just the style
+                let what = if o.text != t.text {
+                    format!("text '{}' → '{}'", o.text, t.text)
+                } else if o.x != t.x || o.y != t.y {
+                    "text moved".into()
+                } else {
+                    "text style changed".into()
+                };
+                push(Some(t.sheet), "Text".into(), what, Some([t.x, t.y]))
+            }
             _ => {}
         }
     }
@@ -496,7 +572,16 @@ pub fn compare(p: &Project, old: &Snapshot) -> Vec<Change> {
     for f in p.fields.values() {
         match old.fields.get(&f.id) {
             None => push(Some(f.sheet), "Field".into(), format!("field ={} +{} added", f.hla, f.loc), Some(f.lo)),
-            Some(o) if o != f => push(Some(f.sheet), "Field".into(), format!("field changed to ={} +{}", f.hla, f.loc), Some(f.lo)),
+            Some(o) if o != f => {
+                let what = if o.hla != f.hla || o.loc != f.loc {
+                    format!("field changed to ={} +{}", f.hla, f.loc)
+                } else if o.text != f.text {
+                    format!("field text '{}' → '{}'", o.text, f.text)
+                } else {
+                    "field moved or restyled".into()
+                };
+                push(Some(f.sheet), "Field".into(), what, Some(f.lo))
+            }
             _ => {}
         }
     }
@@ -587,27 +672,48 @@ pub struct ReleaseInput {
 }
 
 /// The code after `s`: its last run of digits counts up keeping its width (`P01` → `P02`,
-/// `1.9` → `1.10`), else its last letter does (`A` → `B`, `Z` → `AA`); empty if it has neither.
+/// `1.9` → `1.10`), else its trailing letters count up in alphabetical order (`A` → `B`,
+/// `Z` → `AA`, `AZ` → `BA`, `Rev-Z` → `Rev-AA`, keeping their case); empty if it has neither
+/// or the digit counter would overflow its width.
 pub fn next_code(s: &str) -> String {
     let s = s.trim();
     let c: Vec<char> = s.chars().collect();
     if let Some(end) = c.iter().rposition(|x| x.is_ascii_digit()) {
         let start = c[..end].iter().rposition(|x| !x.is_ascii_digit()).map(|i| i + 1).unwrap_or(0);
         let digits: String = c[start..=end].iter().collect();
-        let n: u64 = digits.parse().unwrap_or(0) + 1;
+        // more digits than u64 holds: no suggestion rather than one that wraps round
+        let Some(n) = digits.parse::<u64>().ok().and_then(|n| n.checked_add(1)) else {
+            return String::new();
+        };
         let head: String = c[..start].iter().collect();
         let tail: String = c[end + 1..].iter().collect();
         return format!("{head}{n:0w$}{tail}", w = digits.len());
     }
     if let Some(i) = c.iter().rposition(|x| x.is_ascii_alphabetic()) {
-        let head: String = c[..i].iter().collect();
+        // the run of letters ending at the last one counts up as one: A..Z, then AA, AB, …
+        let start = c[..i].iter().rposition(|x| !x.is_ascii_alphabetic()).map(|j| j + 1).unwrap_or(0);
+        let lower = c[start..=i].iter().any(|x| x.is_ascii_lowercase());
+        let mut run: Vec<char> = c[start..=i].iter().map(|x| x.to_ascii_uppercase()).collect();
+        let mut carry = true;
+        for x in run.iter_mut().rev() {
+            if !carry {
+                break;
+            }
+            if *x == 'Z' {
+                *x = 'A';
+            } else {
+                *x = (*x as u8 + 1) as char;
+                carry = false;
+            }
+        }
+        if carry {
+            run.insert(0, 'A');
+        }
+        let head: String = c[..start].iter().collect();
         let tail: String = c[i + 1..].iter().collect();
-        let next = match c[i] {
-            'z' => "aa".to_string(),
-            'Z' => "AA".to_string(),
-            l => ((l as u8 + 1) as char).to_string(),
-        };
-        return format!("{head}{next}{tail}");
+        let letters: String = run.iter().collect();
+        let letters = if lower { letters.to_ascii_lowercase() } else { letters };
+        return format!("{head}{letters}{tail}");
     }
     String::new()
 }
@@ -661,11 +767,13 @@ impl Project {
         }
     }
 
-    /// Release the project under the suggested index (see [`Project::release_as`]).
-    pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> (String, usize) {
+    /// Release the project under the suggested index (see [`Project::release_as`]). The
+    /// suggestion can be empty or taken (the user's codes need not run in order), which
+    /// `release_as` refuses — nothing changes then.
+    pub fn release(&mut self, kind: ReleaseKind, text: &str, user: &str) -> Result<(String, usize), String> {
         let a = |k: &str| self.attributes.get(k).cloned().unwrap_or_default();
         let input = ReleaseInput { index: self.suggest_index(kind), date: today(), text: text.into(), user: user.into(), checked: a("Checked by"), approved: a("Approved by") };
-        self.release_as(kind, &input).expect("the suggested index is free")
+        self.release_as(kind, &input)
     }
 
     /// Release the project under the user's index. Returns the index and the number of changes
