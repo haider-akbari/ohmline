@@ -706,8 +706,13 @@ impl App {
                     if item(ui, "Free Comparison", "", !self.project.revisions.is_empty()) {
                         self.free_comparison();
                     }
-                    if item(ui, "Delete Modification Information", "", !self.project.change_marks.is_empty()) {
+                    let has_mods = !self.project.change_marks.is_empty()
+                        || self.project.revisions.iter().any(|r| r.kind == crate::revision::ReleaseKind::Modification);
+                    if item(ui, "Delete Modification Information", "", has_mods) {
                         self.delete_change_marks();
+                    }
+                    if item(ui, "Clear All Releases...", "", !self.project.revisions.is_empty() || !self.project.change_marks.is_empty()) {
+                        self.rev_clear_confirm = true;
                     }
                     ui.separator();
                     if item(ui, "Status...", "", true) {

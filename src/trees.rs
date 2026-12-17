@@ -635,7 +635,7 @@ impl App {
                         if item(ui, "Project Properties...", "", true) {
                             cmd = Some(SheetCmd::ProjectProps);
                         }
-                        let prop_sheet = if self.cur_sheet != 0 { Some(self.cur_sheet) } else { first_sheet };
+                        let prop_sheet = if self.picked_sheet() != 0 { Some(self.picked_sheet()) } else { first_sheet };
                         if item(ui, "Sheet Properties...", "", n_sel > 1 || prop_sheet.is_some()) {
                             cmd = if n_sel > 1 { Some(SheetCmd::MultiProps) } else { prop_sheet.map(SheetCmd::Props) };
                         }

@@ -216,8 +216,8 @@ impl App {
                 ui.add_space(6.0);
                 // attribute grid: component values as defaults, device entries override
                 ui.strong("Attributes");
-                let mut keys: BTreeSet<String> = comp.attributes.keys().cloned().collect();
-                keys.extend(d.attributes.keys().cloned());
+                let keys = device_attr_keys(d, &comp.attributes);
+                let mut delete: Option<String> = None;
                 egui::Grid::new("devp_attr").striped(true).num_columns(2).min_col_width(140.0).show(ui, |ui| {
                     ui.strong("Show  Name").on_hover_text("Ticked attributes are drawn on the schematic");
                     ui.strong("Entry");
@@ -236,20 +236,35 @@ impl App {
                             }
                             ui.label(&k);
                         });
+                        let in_comp = comp.attributes.contains_key(&k);
                         let default = comp.attributes.get(&k).cloned().unwrap_or_default();
                         let mut v = d.attributes.get(&k).cloned().unwrap_or_else(|| default.clone());
-                        // a defined attribute: its own kind of input, its unit, its rule
-                        if crate::dialogs::attr_value_ui(ui, attr_defs.iter().find(|a| a.name == k), &mut v, 240.0) {
-                            if v == default {
-                                d.attributes.remove(&k);
-                            } else {
-                                d.attributes.insert(k.clone(), v);
+                        ui.horizontal(|ui| {
+                            // a defined attribute: its own kind of input, its unit, its rule
+                            if crate::dialogs::attr_value_ui(ui, attr_defs.iter().find(|a| a.name == k), &mut v, 240.0) {
+                                // a component attribute set back to its default drops the
+                                // override; the device's own attribute stays (even empty), so
+                                // its row does not vanish or move while it is typed in
+                                if in_comp && v == default {
+                                    d.attributes.remove(&k);
+                                } else {
+                                    d.attributes.insert(k.clone(), v);
+                                }
+                                changed = true;
                             }
-                            changed = true;
-                        }
+                            if !in_comp && ui.small_button("✕").on_hover_text("Delete this attribute").clicked() {
+                                delete = Some(k.clone());
+                            }
+                        });
                         ui.end_row();
                     }
                 });
+                if let Some(k) = delete {
+                    d.attributes.remove(&k);
+                    d.attr_order.retain(|x| *x != k);
+                    d.shown_attrs.remove(&k);
+                    changed = true;
+                }
                 let key_id = ui.make_persistent_id(("devp_newattr", id));
                 let mut new_attr: (String, String) = ui.data_mut(|m| m.get_temp(key_id).unwrap_or_default());
                 ui.horizontal(|ui| {
@@ -265,7 +280,12 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut new_attr.0).hint_text("new attribute").desired_width(140.0));
                     ui.add(egui::TextEdit::singleline(&mut new_attr.1).hint_text("value").desired_width(160.0));
                     if ui.button("Add").clicked() && !new_attr.0.trim().is_empty() {
-                        d.attributes.insert(new_attr.0.trim().to_string(), new_attr.1.clone());
+                        let name = new_attr.0.trim().to_string();
+                        d.attributes.insert(name.clone(), new_attr.1.clone());
+                        // added attributes go to the end of the list, not into alphabetic order
+                        if !comp.attributes.contains_key(&name) && !d.attr_order.contains(&name) {
+                            d.attr_order.push(name);
+                        }
                         new_attr = Default::default();
                         changed = true;
                     }
@@ -915,4 +935,22 @@ impl App {
         }
         changed
     }
+}
+
+/// The attribute rows of the Device Properties dialog, in a fixed order: the component's
+/// attributes, then the device's own ones the user added earlier without an order (by name),
+/// then those in `attr_order` (in the order they were added). Editing a value never moves a row.
+pub(crate) fn device_attr_keys(d: &Device, comp: &std::collections::BTreeMap<String, String>) -> Vec<String> {
+    let mut keys: Vec<String> = comp.keys().cloned().collect();
+    for k in d.attributes.keys().filter(|k| !d.attr_order.contains(k)) {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    for k in &d.attr_order {
+        if d.attributes.contains_key(k) && !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    keys
 }

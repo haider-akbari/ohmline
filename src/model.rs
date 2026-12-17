@@ -2264,6 +2264,10 @@ pub struct Device {
     /// U4: attributes whose value is drawn next to the device's symbols on the schematic.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub shown_attrs: BTreeSet<String>,
+    /// The order the Device Properties dialog lists the attributes in (first the ones the user
+    /// added, in the order added); keys not listed follow the component's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attr_order: Vec<String>,
     /// G39: project option this device belongs to (empty = always fitted).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub option: String,
@@ -3916,6 +3920,7 @@ impl Project {
             hide_hla: false,
             hide_loc: false,
             shown_attrs: BTreeSet::new(),
+            attr_order: Vec::new(),
             option: String::new(),
             channels: BTreeMap::new(),
             sig_auto: comp.kind == CompKind::SignalRef,
@@ -5443,11 +5448,20 @@ impl ComponentDef {
 
 /// The attribute names a frame shows (`{attr:Name}` in its cells, texts and cover sheet), in order, each once.
 pub fn frame_attr_names(f: &FrameDef) -> Vec<String> {
+    frame_placeholder_names(f, "{attr:")
+}
+
+/// The sheet attributes a plot frame shows (`{sattr:Name}`), in the order the frame has them.
+pub fn frame_sheet_attr_names(f: &FrameDef) -> Vec<String> {
+    frame_placeholder_names(f, "{sattr:")
+}
+
+fn frame_placeholder_names(f: &FrameDef, tag: &str) -> Vec<String> {
     let json = serde_json::to_string(f).unwrap_or_default();
     let mut out: Vec<String> = Vec::new();
     let mut rest = json.as_str();
-    while let Some(i) = rest.find("{attr:") {
-        rest = &rest[i + 6..];
+    while let Some(i) = rest.find(tag) {
+        rest = &rest[i + tag.len()..];
         let Some(j) = rest.find('}') else { break };
         let name = rest[..j].to_string();
         if !name.is_empty() && !name.contains('"') && !out.contains(&name) {

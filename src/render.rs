@@ -958,16 +958,12 @@ fn draw_contents(p: &Project, sheet: &Sheet, heads: &[String], releases: bool, r
     }
 }
 
-// Shared neutral engineering table palette (achromatic fills use sat < 24 so dark paper inverts cleanly).
+// Shared report palette: lines and text only, no fills, bands or zebra rows, so a monochrome
+// print shows no black or grey bands.
 const RPT_DARK: Rgb = [32, 36, 42];
-const RPT_HEAD_BG: Rgb = [232, 235, 239];
-const RPT_BAND_BG: Rgb = [218, 222, 228];
-const RPT_SUB_BG: Rgb = [242, 244, 247];
-const RPT_ZEBRA: Rgb = [244, 246, 248];
 const RPT_LINE: Rgb = [188, 194, 202];
 const RPT_VLINE: Rgb = [210, 215, 222];
 const RPT_MUTED: Rgb = [92, 98, 108];
-const RPT_TERM_BG: Rgb = [236, 239, 243];
 const RPT_JUMPER: Rgb = [196, 44, 32];
 const RPT_PE_G: Rgb = [0, 148, 68];
 const RPT_PE_Y: Rgb = [232, 196, 20];
@@ -1101,7 +1097,7 @@ fn draw_bom(
     // ── 1. Top Title Strip (Clean Neutral Engineering Header) ──
     let ban_h = 13.0;
     let ban_y1 = y0 + ban_h;
-    pen.rect([x0, y0], [x1, ban_y1], 0.30, RPT_DARK, Some(RPT_HEAD_BG));
+    pen.rect([x0, y0], [x1, ban_y1], 0.30, RPT_DARK, None);
 
     pen.text_bold([x0 + 4.0, y0 + 3.6], 1.9, "BILL OF MATERIALS", Align::Left, false, RPT_MUTED);
     let heading = if page_hla.is_empty() {
@@ -1149,7 +1145,7 @@ fn draw_bom(
     *xs.last_mut().unwrap() = x1;
 
     // Header band
-    pen.rect([x0, top], [x1, body_top], 0.25, RPT_DARK, Some(RPT_HEAD_BG));
+    pen.rect([x0, top], [x1, body_top], 0.25, RPT_DARK, None);
     for (i, h) in heads.iter().enumerate() {
         let align = if i <= 1 { Align::Center } else { Align::Left };
         let tx = if i <= 1 { (xs[i] + xs[i + 1]) * 0.5 } else { xs[i] + 2.0 };
@@ -1171,11 +1167,6 @@ fn draw_bom(
         let row_opt = page_rows.get(r);
         let is_group = row_opt.map(|row| row.len() == 2 && row[0] == "#").unwrap_or(false);
 
-        if is_group {
-            pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_BAND_BG, Some(RPT_BAND_BG));
-        } else if r % 2 == 1 {
-            pen.rect([x0, ry0], [x1, ry1], 0.0, RPT_ZEBRA, Some(RPT_ZEBRA));
-        }
         pen.line([x0, ry1], [x1, ry1], if is_group { 0.24 } else { 0.12 }, if is_group { RPT_DARK } else { RPT_LINE });
 
         let Some(row) = row_opt else { continue };
@@ -1236,7 +1227,7 @@ fn draw_bom(
     }
 
     // ── 3. Summary Footer Bar ──
-    pen.rect([x0, body_bot], [x1, ftr_bot], 0.25, RPT_DARK, Some(RPT_SUB_BG));
+    pen.rect([x0, body_bot], [x1, ftr_bot], 0.25, RPT_DARK, None);
     pen.line([x0, body_bot], [x1, body_bot], 0.3, RPT_DARK);
     let fy = (body_bot + ftr_bot) * 0.5;
     pen.text(
@@ -1280,7 +1271,7 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
     // ── 1. Top Strip Header (Clean Neutral Engineering Title Bar) ──
     let ban_h = 13.0;
     let ban_y1 = y0 + ban_h;
-    pen.rect([x0, y0], [x1, ban_y1], 0.30, RPT_DARK, Some(RPT_HEAD_BG));
+    pen.rect([x0, y0], [x1, ban_y1], 0.30, RPT_DARK, None);
 
     pen.text_bold([x0 + 4.0, y0 + 3.4], 1.9, "TERMINAL PLAN  —  INTERNAL / EXTERNAL WIRING & FERRULES", Align::Left, false, RPT_MUTED);
     let mut strip_title = format!("STRIP  {}", tp.strip);
@@ -1329,17 +1320,17 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
         let body_y0 = tbl_y0 + hdr_h;
 
         // Tier 1: Group Banner (INTERNAL | TERMINAL | EXTERNAL) — clean neutral engineering bands
-        pen.rect([xs[0], tbl_y0], [xs[4], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_HEAD_BG));
+        pen.rect([xs[0], tbl_y0], [xs[4], tbl_y0 + tier1_h], 0.18, RPT_DARK, None);
         pen.text_bold([(xs[0] + xs[4]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "INTERNAL (PANEL SIDE)", Align::Center, false, RPT_DARK);
 
-        pen.rect([xs[4], tbl_y0], [xs[7], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_BAND_BG));
+        pen.rect([xs[4], tbl_y0], [xs[7], tbl_y0 + tier1_h], 0.18, RPT_DARK, None);
         pen.text_bold([(xs[4] + xs[7]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "TERMINAL", Align::Center, false, RPT_DARK);
 
-        pen.rect([xs[7], tbl_y0], [xs[11], tbl_y0 + tier1_h], 0.18, RPT_DARK, Some(RPT_HEAD_BG));
+        pen.rect([xs[7], tbl_y0], [xs[11], tbl_y0 + tier1_h], 0.18, RPT_DARK, None);
         pen.text_bold([(xs[7] + xs[11]) * 0.5, tbl_y0 + tier1_h * 0.5], 2.0, "EXTERNAL (FIELD SIDE)", Align::Center, false, RPT_DARK);
 
         // Tier 2: Column Headers
-        pen.rect([tx0, tbl_y0 + tier1_h], [tx1, body_y0], 0.18, RPT_DARK, Some(RPT_SUB_BG));
+        pen.rect([tx0, tbl_y0 + tier1_h], [tx1, body_y0], 0.18, RPT_DARK, None);
         let h_cy = tbl_y0 + tier1_h + tier2_h * 0.5;
         let hdr_th = (1.75 * (tw / 185.0).clamp(0.76, 1.05)).clamp(1.35, 1.85);
         for (ci, h) in heads.iter().enumerate() {
@@ -1355,11 +1346,6 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
             let ry1 = ry0 + rh;
             let ym = (ry0 + ry1) * 0.5;
 
-            if r % 2 == 1 {
-                pen.rect([tx0, ry0], [tx1, ry1], 0.0, RPT_ZEBRA, Some(RPT_ZEBRA));
-            }
-            // Subtle center terminal spine shading on Term column
-            pen.rect([xs[5], ry0], [xs[6], ry1], 0.0, RPT_TERM_BG, Some(RPT_TERM_BG));
 
             if let Some(t) = tp.cols.get(global_i) {
                 let th = (rh * 0.23).clamp(1.55, 2.05);
@@ -1507,7 +1493,7 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
     let fy0 = tbl_y1 + 2.0;
     let fy1 = y1;
     let fmid = (fy0 + fy1) * 0.5;
-    pen.rect([x0, fy0], [x1, fy1], 0.25, RPT_DARK, Some(RPT_SUB_BG));
+    pen.rect([x0, fy0], [x1, fy1], 0.25, RPT_DARK, None);
 
     let x_cables = x0 + w * 0.38;
     let x_legend = x0 + w * 0.78;

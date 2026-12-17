@@ -296,6 +296,8 @@ pub struct App {
     /// Revision management: release dialog (kind, text, name) and the status window
     pub(crate) rev_dialog: Option<(crate::revision::ReleaseKind, String, String)>,
     pub(crate) show_rev_status: bool,
+    /// Revision Management → Clear All Releases asks first
+    pub(crate) rev_clear_confirm: bool,
     pub(crate) frame_cp: bool,
     pub(crate) report_tab: usize,
     pub(crate) props: Option<Props>,
@@ -407,6 +409,9 @@ pub struct App {
     pub(crate) tree_pick: Option<TreePick>,
     /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
     pub(crate) props_base: Option<(Props, Project)>,
+    /// The sheet the user last picked (tree selection or active sheet) while Sheet Properties
+    /// is open; picking another one shows that sheet's properties.
+    pub(crate) props_sheet_seen: Option<Id>,
     /// Length of the undo stack when the Properties dialog took `props_base`: Cancel drops
     /// the steps its fields took since.
     pub(crate) props_undo_len: usize,
@@ -606,6 +611,7 @@ impl App {
             frame_ed: crate::framedit::FrameEditorState::default(),
             rev_dialog: None,
             show_rev_status: false,
+            rev_clear_confirm: false,
             frame_cp: false,
             report_tab: 0,
             props: None,
@@ -686,6 +692,7 @@ impl App {
             folder_edit: None,
             tree_pick: None,
             props_base: None,
+            props_sheet_seen: None,
             props_undo_len: 0,
             place_queue: Default::default(),
             devprop_tab: 0,
@@ -1919,7 +1926,14 @@ impl App {
                     self.project.shapes.remove(&sid);
                 }
             }
+            // a connection is deleted whole: all its segments from pin to pin
+            let mut whole: Vec<Id> = vec![];
             for wid in extra_w {
+                if Some(Sel::Wire(wid)) != self.sel && !whole.contains(&wid) {
+                    whole.extend(crate::engine::connection_of_wire(&self.project, wid));
+                }
+            }
+            for wid in whole {
                 if Some(Sel::Wire(wid)) != self.sel {
                     self.project.delete_wire(wid);
                 }
@@ -1989,7 +2003,12 @@ impl App {
                     }
                 }
             }
-            Sel::Wire(wid) => self.project.delete_wire(wid),
+            // the whole connection between its pins, not just the clicked segment
+            Sel::Wire(wid) => {
+                for w in crate::engine::connection_of_wire(&self.project, wid) {
+                    self.project.delete_wire(w);
+                }
+            }
             Sel::Text(tid) => {
                 self.project.texts.remove(&tid);
             }
@@ -2072,6 +2091,32 @@ impl App {
     }
 
     /// Open the shared properties dialog for the selected sheets (prefilled from the first one).
+    /// The sheet the user is pointing at: the one sheet picked in the Sheets tree, else the
+    /// active sheet.
+    pub(crate) fn picked_sheet(&self) -> Id {
+        match self.sheet_sel.iter().next() {
+            Some(&id) if self.sheet_sel.len() == 1 && self.project.sheet(id).is_some() => id,
+            _ => self.cur_sheet,
+        }
+    }
+
+    /// Sheet Properties follows the sheet clicked on: while it is open, picking another sheet in
+    /// the tree (or activating one) keeps the edits so far (as Apply) and shows that sheet.
+    pub(crate) fn sheet_props_follow_pick(&mut self) {
+        let Some(Props::Sheet(sid)) = self.props else {
+            self.props_sheet_seen = None;
+            return;
+        };
+        let pick = self.picked_sheet();
+        if let Some(prev) = self.props_sheet_seen {
+            if prev != pick && pick != sid && self.project.sheet(pick).is_some() {
+                self.sheet_area_follow(Props::Sheet(sid));
+                self.props = Some(Props::Sheet(pick));
+            }
+        }
+        self.props_sheet_seen = Some(pick);
+    }
+
     pub(crate) fn open_multi_sheet_props(&mut self) {
         self.sheet_sel.retain(|id| self.project.sheet(*id).is_some());
         if self.sheet_sel.is_empty() && self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() {
@@ -2490,8 +2535,11 @@ impl App {
                 }
             }
             Some(Sel::Wire(w)) => {
-                if let Some((a, b)) = self.project.wires.get(&w).and_then(|wr| Some((self.project.nodes.get(&wr.a)?, self.project.nodes.get(&wr.b)?))) {
-                    pen.line([a.x, a.y], [b.x, b.y], 0.6, SEL);
+                // the whole connection shows selected; the clicked segment a little bolder
+                for cw in crate::engine::connection_of_wire(&self.project, w) {
+                    if let Some((a, b)) = self.project.wires.get(&cw).and_then(|wr| Some((self.project.nodes.get(&wr.a)?, self.project.nodes.get(&wr.b)?))) {
+                        pen.line([a.x, a.y], [b.x, b.y], if cw == w { 0.6 } else { 0.45 }, SEL);
+                    }
                 }
             }
             Some(Sel::Text(t)) => {
@@ -3496,6 +3544,35 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attribute_rows_keep_their_place_while_edited() {
+        use crate::model::SheetAttr;
+        // sheet: standard order, whether a row holds a value or not, frame ones after
+        let empty = crate::dialogs::sheet_attr_rows(&[], &["Panel ref".to_string()]);
+        let filled = crate::dialogs::sheet_attr_rows(
+            &[SheetAttr { name: "Extra".into(), value: "x".into(), show: false }, SheetAttr { name: "Subject".into(), value: "s".into(), show: false }],
+            &["Panel ref".to_string()],
+        );
+        let names = |v: &[SheetAttr]| v.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&filled)[..empty.len()], names(&empty)[..]);
+        assert_eq!(names(&filled).last().unwrap(), "Extra");
+        assert_eq!(names(&empty).last().unwrap(), "Panel ref");
+        // device: component attributes first, then added ones in the order added (not by name)
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let mut d = p.devices.values().next().unwrap().clone();
+        let comp: std::collections::BTreeMap<String, String> = [("B".to_string(), "1".to_string())].into_iter().collect();
+        d.attributes.clear();
+        for k in ["Zeta", "Alpha"] {
+            d.attributes.insert(k.into(), String::new());
+            d.attr_order.push(k.into());
+        }
+        assert_eq!(crate::devprops::device_attr_keys(&d, &comp), ["B", "Zeta", "Alpha"]);
+        // an emptied value keeps its row
+        d.attributes.insert("Zeta".into(), String::new());
+        assert_eq!(crate::devprops::device_attr_keys(&d, &comp), ["B", "Zeta", "Alpha"]);
+    }
+
     #[test]
     fn a_refused_edit_leaves_undo_and_redo_as_they_were() {
         let ctx = eframe::egui::Context::default();

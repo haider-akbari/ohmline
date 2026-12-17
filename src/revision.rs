@@ -8,7 +8,9 @@
 //!   index), the release is written into the title block of the changed sheets only, and the
 //!   changes are listed (Modification list report sheets).
 //! * **Free comparison** – lists what changed since the last release without releasing.
-//! * **Delete modification information** – removes the change marks.
+//! * **Delete modification information** – removes the change marks and the modification
+//!   releases, so the project is back at its last project release.
+//! * **Clear all releases** – removes every release and change mark (no revision history).
 
 use crate::model::*;
 use serde::{Deserialize, Serialize};
@@ -429,6 +431,29 @@ impl Project {
         self.revisions.push(rev);
         self.touch();
         (index, n)
+    }
+
+    /// Delete modification information: removes the change marks and every modification release,
+    /// keeping only project releases. Returns (marks removed, releases removed).
+    pub fn delete_modification_info(&mut self) -> (usize, usize) {
+        let marks = self.change_marks.len();
+        self.change_marks.clear();
+        let before = self.revisions.len();
+        self.revisions.retain(|r| r.kind == ReleaseKind::Project);
+        let revs = before - self.revisions.len();
+        if marks + revs > 0 {
+            self.touch();
+        }
+        (marks, revs)
+    }
+
+    /// Clear all releases: removes every release and change mark. Returns the releases removed.
+    pub fn clear_releases(&mut self) -> usize {
+        let n = self.revisions.len();
+        self.revisions.clear();
+        self.change_marks.clear();
+        self.touch();
+        n
     }
 
     /// Releases documented on a sheet, newest first, ending with the sheet's original issue.
