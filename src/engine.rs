@@ -2002,6 +2002,58 @@ mod tests {
     }
 
     #[test]
+    fn the_release_index_is_the_users_code() {
+        use crate::revision::{next_code, ReleaseInput, ReleaseKind};
+        assert_eq!(next_code("P01"), "P02");
+        assert_eq!(next_code("C09"), "C10");
+        assert_eq!(next_code("1.9"), "1.10");
+        assert_eq!(next_code("A"), "B");
+        assert_eq!(next_code("Z"), "AA");
+        assert_eq!(next_code("P01-draft"), "P02-draft");
+        assert_eq!(next_code("-"), "");
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.clear_releases();
+        let input = |i: &str| ReleaseInput { index: i.into(), text: "For comment".into(), user: "HA".into(), checked: "JB".into(), approved: "KC".into() };
+        // no project release yet: a modification release is refused
+        assert!(p.release_as(ReleaseKind::Modification, &input("P01")).is_err());
+        assert_eq!(p.release_as(ReleaseKind::Project, &input(" P01 ")).unwrap().0, "P01");
+        let r = p.last_release().unwrap();
+        assert_eq!((r.index().as_str(), r.checked.as_str(), r.approved.as_str()), ("P01", "JB", "KC"));
+        // the dialog offers the next code; an empty or used index is refused and changes nothing
+        assert_eq!(p.suggest_index(ReleaseKind::Modification), "P02");
+        let before = p.revisions.len();
+        assert!(p.release_as(ReleaseKind::Modification, &input("")).is_err());
+        assert!(p.release_as(ReleaseKind::Modification, &input("p01")).is_err());
+        assert_eq!(p.revisions.len(), before);
+        // a modification release on sheet 2 under the user's code
+        let s1 = p.sheets[sh(&p, "1")].clone();
+        let s2 = p.sheets[sh(&p, "2")].clone();
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2.id)).unwrap().id;
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        assert_eq!(p.release_as(ReleaseKind::Modification, &input("P01a")).unwrap().0, "P01a");
+        assert!(p.change_marks.iter().all(|m| m.index == "P01a"));
+        assert_eq!(p.sheet_history(&s2)[0][0], "P01a");
+        // {revision} in a title block is the sheet's own newest release, not the project's
+        assert_eq!(crate::render::expand_frame_text(&p, &s2, "{revision}"), "P01a");
+        assert_eq!(crate::render::expand_frame_text(&p, &s1, "{revision}"), "P01");
+        assert_eq!(crate::reports::changes(&p).rows[0][0], "P01a");
+        // the next construction issue, then a modification after it
+        assert_eq!(p.release_as(ReleaseKind::Project, &input("C01")).unwrap().0, "C01");
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        p.release_as(ReleaseKind::Modification, &input("C02")).unwrap();
+        // Delete Modification Information takes back only C02: P01a was issued before C01
+        assert_eq!(p.pending_modifications(), 1);
+        assert_eq!(p.delete_modification_info().1, 1);
+        let idx: Vec<String> = p.revisions.iter().map(|r| r.index()).collect();
+        assert_eq!(idx, ["P01", "P01a", "C01"]);
+        // an older file without codes still shows version.revision
+        let mut old = p.revisions[0].clone();
+        old.code.clear();
+        assert_eq!(old.index(), format!("{}.{}", old.version, old.revision));
+    }
+
+    #[test]
     fn revision_management_lists_only_the_kinds_of_change_picked() {
         use crate::revision::{ChangeCat, ReleaseKind};
         let lib = crate::seed::library();

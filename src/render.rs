@@ -504,7 +504,9 @@ fn expand_depth(p: &Project, sheet: &Sheet, s: &str, depth: u8) -> String {
                 };
                 h.get(n.saturating_sub(1)).map(|r| r[i].clone()).unwrap_or_default()
             }
-            "revision" => p.revisions.last().map(|r| r.index()).unwrap_or_else(|| sheet.issue.clone()),
+            // the newest release documented on this sheet (a modification release that did not
+            // touch it leaves it at its earlier index), else its own issue
+            "revision" => p.sheet_history(sheet).first().map(|r| r[0].clone()).unwrap_or_else(|| sheet.issue.clone()),
             k => format!("{{{k}}}"),
         };
         out += &v;

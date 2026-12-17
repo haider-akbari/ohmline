@@ -706,8 +706,7 @@ impl App {
                     if item(ui, "Free Comparison", "", !self.project.revisions.is_empty()) {
                         self.free_comparison();
                     }
-                    let has_mods = !self.project.change_marks.is_empty()
-                        || self.project.revisions.iter().any(|r| r.kind == crate::revision::ReleaseKind::Modification);
+                    let has_mods = !self.project.change_marks.is_empty() || self.project.pending_modifications() > 0;
                     if item(ui, "Delete Modification Information", "", has_mods) {
                         self.delete_change_marks();
                     }

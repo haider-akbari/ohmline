@@ -293,8 +293,8 @@ pub struct App {
     pub(crate) show_reports: bool,
     pub(crate) show_frame_editor: bool,
     pub(crate) frame_ed: crate::framedit::FrameEditorState,
-    /// Revision management: release dialog (kind, text, name) and the status window
-    pub(crate) rev_dialog: Option<(crate::revision::ReleaseKind, String, String)>,
+    /// Revision management: release dialog (kind, what the user entered) and the status window
+    pub(crate) rev_dialog: Option<(crate::revision::ReleaseKind, crate::revision::ReleaseInput)>,
     pub(crate) show_rev_status: bool,
     /// Revision Management → Clear All Releases asks first
     pub(crate) rev_clear_confirm: bool,
