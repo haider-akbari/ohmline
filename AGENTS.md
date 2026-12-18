@@ -20,6 +20,7 @@ live in `docs/` (start with [`docs/README.md`](docs/README.md) and
   user asks. Do not force-push.
 - No stray files in the repository root; screenshots and scratch files go outside the repo.
 - Arial is the default drawing font.
+- Use this link to understand and take idea on functions and feature implementation. https://www.zuken.com/doc/e3/series/en/Content/reference/welcome/welcome_help.htm
 
 ## Build, run, test
 
