@@ -2107,11 +2107,11 @@ impl App {
 
     pub(crate) fn reorient_selected_with(&mut self, f: impl Fn(u8) -> u8) {
         let selection = self.selection_snapshot();
-        let gates = selection.gates;
         if !selection.gates_only() {
             self.log("W - Rotate / Mirror requires a selection of symbols only");
             return;
         }
+        let gates = selection.gates;
         let attachments: Vec<(Id, Vec<(Id, u32)>)> = gates.iter().map(|gid| (*gid, self.attached_nodes(*gid))).collect();
         self.checkpoint();
         let mut moved = vec![];
@@ -5896,6 +5896,7 @@ mod tests {
 
     #[test]
     fn g79_single_commands_ignore_a_stale_primary_id() {
+        use crate::model::CompKind;
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let first = app.project.gates.values().find(|g| g.sheet.is_some()).unwrap().clone();
@@ -5932,6 +5933,7 @@ mod tests {
 
     #[test]
     fn g79_copy_and_cut_keep_primary_clipboard_order() {
+        use crate::model::GateInst;
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let sheet = app.project.gates.values().find_map(|g| g.sheet).unwrap();
