@@ -201,7 +201,11 @@ impl App {
                             }
                             ui.end_row();
                             for (ri, r) in t.rows.iter().enumerate() {
-                                if let Some((sdes, dev_id, idx, len)) = row_meta.get(ri).cloned() {
+                                if let Some(meta) = row_meta.get(ri) {
+                                    let sdes = meta.0.clone();
+                                    let dev_id = meta.1;
+                                    let idx = meta.2;
+                                    let len = meta.3;
                                     let whole_row_strip = scoped_ids.as_ref().map(|ids| self.project.strip_terminals_by_designation(&sdes).iter().all(|id| ids.contains(id))).unwrap_or(true);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;

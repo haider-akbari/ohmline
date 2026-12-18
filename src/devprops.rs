@@ -763,7 +763,7 @@ impl App {
                 if let Some(s) = &scope {
                     ui.horizontal(|ui| {
                         ui.label(format!("Scope: {}", s.description(&self.project)));
-                        ui.label(egui::RichText::new("Partial terminal-strip rows are read-only; hidden terminals are never edited.").small());
+                        ui.label(egui::RichText::new("Partial terminal-strip cells are read-only; batch actions affect shown terminals only.").small());
                         if ui.link("Show all devices").clicked() {
                             self.devtable_scope = None;
                         }
@@ -935,7 +935,7 @@ impl App {
                 if strip_fully_in_scope(&self.project, scoped_ids.as_ref(), id) {
                     true
                 } else {
-                    self.log("W - A partial terminal-strip row is read-only; show the whole strip to edit it");
+                    self.log("W - Partial terminal-strip cells are read-only; show the whole strip to edit them");
                     false
                 }
             });

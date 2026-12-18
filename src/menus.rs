@@ -6,6 +6,7 @@ use crate::app::*;
 use crate::engine;
 use crate::geom::{mirror_x, mirror_y};
 use crate::model::*;
+use crate::reports;
 use eframe::egui;
 
 /// One menu entry; returns true when clicked (and closes the menu).
