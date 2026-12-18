@@ -52,6 +52,10 @@ enum SheetCmd {
     Sort(Vec<Id>),
     /// Sheet Properties for a folder's sheets
     PropsOf(Vec<Id>),
+    /// U23: a new sheet at the end of this sheet's group (AC3 after AC1, AC2)
+    NewInGroup(Id),
+    /// F2 / Rename: edit the sheet's name in the tree
+    Rename(Id),
 }
 
 /// Where sheets dragged in the Sheets tree are dropped.
@@ -88,6 +92,10 @@ enum DevCmd {
     ToggleDev(Id),
     /// start dragging this device (with the other selected ones)
     DragDevs(Id),
+    /// F2 / Rename: edit the device's name in the tree
+    Rename(Id),
+    /// the in-place name editor closed: the new name (None: Esc)
+    RenameDone(Id, Option<String>),
     /// Properties of a =/+ folder: change the = / + of every device in it
     FolderProps(String, Option<String>),
     /// Strip Properties: the strip's designation and its own part
@@ -247,8 +255,8 @@ fn header(ui: &mut egui::Ui, cols: &[&str]) {
 
 /// Sheets of one sheet code (document, G58) under an =HLA in the Sheets tree.
 pub(crate) struct SheetGroup {
-    /// kind of document and document number
-    pub key: (String, String),
+    /// the sheet code (document number, U23: whatever kind each sheet says)
+    pub key: String,
     /// folder text: the document number (empty: the sheets sit right under the =HLA)
     pub label: String,
     pub sheets: Vec<Id>,
@@ -269,11 +277,11 @@ pub(crate) fn sheet_groups(p: &Project) -> Vec<(String, Vec<SheetGroup>)> {
     };
     for s in &p.sheets {
         let i = hla(&s.hla, &mut out);
-        let key = (s.kind_of_document(), s.document_no());
+        let key = s.document_no();
         let groups = &mut out[i].1;
         match groups.iter_mut().find(|g| g.key == key) {
             Some(g) => g.sheets.push(s.id),
-            None => groups.push(SheetGroup { label: key.1.clone(), key, sheets: vec![s.id] }),
+            None => groups.push(SheetGroup { label: key.clone(), key, sheets: vec![s.id] }),
         }
     }
     for d in p.devices.values().filter(|d| !d.hla.is_empty() && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)) {
@@ -286,8 +294,8 @@ pub(crate) fn sheet_groups(p: &Project) -> Vec<(String, Vec<SheetGroup>)> {
 }
 
 /// Persistent key of a sheet-code folder.
-fn doc_folder_key(hla: &str, key: &(String, String)) -> String {
-    format!("h{hla}d{}|{}", key.0, key.1)
+fn doc_folder_key(hla: &str, code: &str) -> String {
+    format!("h{hla}d|{code}")
 }
 
 fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
@@ -296,6 +304,35 @@ fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
     // code (document) starts open, so its sheets show once its =HLA is opened
     let open = ui.data_mut(|d| *d.get_temp_mut_or(id, key.contains('|')));
     (id, open)
+}
+
+/// The sheet code of a sheet-group folder key (None for an =HLA folder).
+fn folder_code(key: &str) -> Option<&str> {
+    key.split_once("d|").map(|(_, c)| c)
+}
+
+const RENAME_BUF: &str = "tree_rename_buf";
+
+/// The in-place name editor of a tree row (F2): Some(Some(name)) on Enter or a click
+/// elsewhere, Some(None) on Esc, None while it is being edited.
+fn rename_box(ui: &mut egui::Ui, r: Rect, t: TreeRename, name: &str) -> Option<Option<String>> {
+    let id = egui::Id::unique(RENAME_BUF);
+    let (_, mut s, first): (TreeRename, String, bool) = ui.data(|d| d.get_temp(id)).filter(|x: &(TreeRename, String, bool)| x.0 == t).unwrap_or((t, name.to_string(), true));
+    // floated over the row, so the tree's rows keep their places
+    let resp = egui::Area::new(egui::Id::unique("tree_rename_area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(r.min)
+        .show(ui.ctx(), |ui| ui.add(egui::TextEdit::singleline(&mut s).id_salt("tree_rename").font(FontId::proportional(12.0)).margin(egui::Margin::symmetric(2, 1)).desired_width(r.width())))
+        .inner;
+    if first {
+        resp.request_focus();
+    }
+    if resp.lost_focus() {
+        ui.data_mut(|d| d.remove::<(TreeRename, String, bool)>(id));
+        return Some(if ui.input(|i| i.key_pressed(egui::Key::Escape)) { None } else { Some(s) });
+    }
+    ui.data_mut(|d| d.insert_temp(id, (t, s, false)));
+    None
 }
 
 impl App {
@@ -314,7 +351,7 @@ impl App {
         // Ctrl+click on an empty part of a sheet: open the folders the sheet is in
         let reveal = self.reveal_sheet.take();
         if let Some(s) = reveal.and_then(|id| self.project.sheet(id)) {
-            let keys = vec![format!("h{}", s.hla), doc_folder_key(&s.hla, &(s.kind_of_document(), s.document_no()))];
+            let keys = vec![format!("h{}", s.hla), doc_folder_key(&s.hla, &s.document_no())];
             for k in keys {
                 let id = ui.make_persistent_id(("ptree", format!("st3{k}").as_str()));
                 ui.data_mut(|m| m.insert_temp(id, true));
@@ -454,6 +491,9 @@ impl App {
         let visible: Vec<Id> = nodes.iter().filter_map(|n| if let K::Sheet(id) = n.kind { Some(id) } else { None }).collect();
         let mut drop_at: Option<(SheetDrop, Rect)> = None;
         let mut start_drag: Option<Id> = None;
+        // U23: a sheet-group folder dragged: all its sheets
+        let mut start_group_drag: Option<Vec<Id>> = None;
+        let mut rename_done: Option<(TreeRename, Option<String>)> = None;
         for n in &nodes {
             let (rect, resp) = ui.allocate_exact_size(vec2(w.max(200.0), ROW), Sense::click_and_drag());
             let p = ui.painter().clone();
@@ -607,7 +647,18 @@ impl App {
             if let Some((bg, _)) = highlight {
                 p.rect_filled(Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max), 2.0, bg);
             }
-            p.text(pos2(tx, cy), Align2::LEFT_CENTER, &n.text, font, color);
+            match n.kind {
+                K::Sheet(id) if self.tree_rename == Some(TreeRename::Sheet(id)) => {
+                    let r = Rect::from_min_max(pos2(tx - 3.0, cy - 9.0), pos2((tx + 160.0).min(rect.max.x), rect.max.y));
+                    let name = sheets.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                    if let Some(res) = rename_box(ui, r, TreeRename::Sheet(id), &name) {
+                        rename_done = Some((TreeRename::Sheet(id), res));
+                    }
+                }
+                _ => {
+                    p.text(pos2(tx, cy), Align2::LEFT_CENTER, &n.text, font, color);
+                }
+            }
 
             // interaction
             let hit = resp.interact_pointer_pos();
@@ -720,6 +771,15 @@ impl App {
                         }
                     }
                     let first = *first;
+                    let code = folder_code(key);
+                    if resp.drag_started() && code.is_some() {
+                        start_group_drag = members_of.get(key).cloned();
+                    }
+                    // a sheet group's new sheet takes the group's next number (AC3 after AC2)
+                    let mut new_sheet = match (code, first) {
+                        (Some(_), Some(f)) => Some(SheetCmd::NewInGroup(f)),
+                        _ => Some(SheetCmd::NewSheet(first)),
+                    };
                     // the folder's sheets, plus any sheets selected with Ctrl (guide p. 3406)
                     let mut members: Vec<Id> = members_of.get(key).cloned().unwrap_or_default();
                     let with_sel: Vec<Id> = sheets.iter().map(|s| s.id).filter(|id| members.contains(id) || self.sheet_sel.contains(id)).collect();
@@ -728,12 +788,12 @@ impl App {
                     resp.context_menu(|ui| {
                         ui.menu_button("New Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
-                                cmd = Some(SheetCmd::NewSheet(first));
+                                cmd = new_sheet.take();
                             }
                         });
                         ui.menu_button("New Sub-Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
-                                cmd = Some(SheetCmd::NewSheet(first));
+                                cmd = new_sheet.take();
                             }
                         });
                         ui.separator();
@@ -860,8 +920,8 @@ impl App {
                             cmd = Some(SheetCmd::Delete);
                         }
                         crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
-                        if item(ui, "Rename", "", true) {
-                            cmd = Some(SheetCmd::Props(id));
+                        if item(ui, "Rename", "F2", true) {
+                            cmd = Some(SheetCmd::Rename(id));
                         }
                         ui.add_enabled_ui(false, |ui| {
                             ui.menu_button("Jump", |_ui| {});
@@ -894,6 +954,14 @@ impl App {
         if let Some(id) = start_drag {
             let ids: Vec<Id> = if self.sheet_sel.contains(&id) && self.sheet_sel.len() > 1 { visible.iter().copied().filter(|s| self.sheet_sel.contains(s)).collect() } else { vec![id] };
             self.sheet_drag = Some(ids);
+            self.sheet_drag_group = false;
+        }
+        if let Some(ids) = start_group_drag.filter(|v| !v.is_empty()) {
+            self.sheet_drag = Some(ids);
+            self.sheet_drag_group = true;
+        }
+        if let Some((t, res)) = rename_done {
+            self.finish_tree_rename(t, res);
         }
         if let Some(ids) = self.sheet_drag.clone() {
             let drop_col = pal.accent;
@@ -907,8 +975,11 @@ impl App {
                     }
                 }
             }
+            let group = self.sheet_drag_group;
             let what = match &drop_at {
+                Some((SheetDrop::Sheet(t), _)) if group => format!("in front of sheet group {}", self.project.sheet(*t).map(|s| if s.document_no().is_empty() { s.name.clone() } else { s.document_no() }).unwrap_or_default()),
                 Some((SheetDrop::Sheet(t), _)) => format!("in front of sheet {}", self.project.sheet(*t).map(|s| s.name.clone()).unwrap_or_default()),
+                Some((SheetDrop::Folder(k), _)) if folder_code(k).is_some() => format!("{} sheet group {}", if group { "in front of" } else { "into" }, folder_code(k).unwrap_or_default()),
                 Some((SheetDrop::Folder(k), _)) => match areas.get(k) {
                     Some((h, Some(l))) if h.is_empty() => format!("into +{l}"),
                     Some((h, Some(l))) if l.is_empty() => format!("into ={h}"),
@@ -926,7 +997,16 @@ impl App {
             if ui.input(|i| i.pointer.any_released()) {
                 self.sheet_drag = None;
                 if let Some((t, _)) = drop_at {
-                    self.drop_sheets(ids, t, &areas);
+                    if group {
+                        let t = match t {
+                            // in front of the group's first sheet
+                            SheetDrop::Folder(k) if folder_code(&k).is_some() => members_of.get(&k).and_then(|m| m.first()).map(|f| SheetDrop::Sheet(*f)).unwrap_or(SheetDrop::Folder(k)),
+                            t => t,
+                        };
+                        self.drop_sheet_group(ids, t, &areas);
+                    } else {
+                        self.drop_sheets(ids, t, &areas);
+                    }
                 }
             }
         }
@@ -982,6 +1062,19 @@ impl App {
         }
         match cmd {
             Some(SheetCmd::NewSheet(at)) => self.open_new_sheet_dialog(at),
+            Some(SheetCmd::NewInGroup(member)) => {
+                self.checkpoint();
+                match self.project.add_group_sheet(member) {
+                    Some(id) => {
+                        let (name, code) = self.project.sheet(id).map(|s| (s.name.clone(), s.document_no())).unwrap_or_default();
+                        self.goto_sheet(id);
+                        self.sheet_sel = [id].into_iter().collect();
+                        self.log(format!("I - Sheet {name} added to sheet group {code}"));
+                    }
+                    None => self.cancel_checkpoint(),
+                }
+            }
+            Some(SheetCmd::Rename(id)) => self.tree_rename = Some(TreeRename::Sheet(id)),
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
@@ -1343,6 +1436,14 @@ impl App {
             tip += if dev.no_bom { "\nPart of its assembly (comes with it)" } else { "\nPart of its assembly (ordered on its own)" };
         }
         let r = row(ui, ind, Some(open), Icon::Device, name, if parts.is_empty() { "" } else { "assembly" }, "", sel_here).on_hover_text(tip);
+        if self.tree_rename == Some(TreeRename::Device(id)) {
+            // F2: the name edited in place over the row's text
+            let x = r.rect.min.x + ind + 33.0;
+            let rr = Rect::from_min_max(pos2(x, r.rect.center().y - 9.0), pos2((x + 160.0).min(r.rect.max.x), r.rect.max.y - 1.0));
+            if let Some(res) = rename_box(ui, rr, TreeRename::Device(id), &dev.name) {
+                *cmd = Some(DevCmd::RenameDone(id, res));
+            }
+        }
         if self.reveal_dev == Some(id) {
             r.scroll_to_me(Some(egui::Align::Center));
         }
@@ -1471,8 +1572,30 @@ impl App {
             SheetDrop::Sheet(target) => {
                 let (h, l) = self.project.sheet(*target).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
                 area(&mut self.project, &h, Some(&l));
+                // U23: in among the sheets of another group: they join it (its next numbers)
+                let code = self.project.sheet(*target).map(|s| s.document_no()).unwrap_or_default();
+                if !code.is_empty() {
+                    for id in &ids {
+                        if self.project.sheet(*id).map(|s| s.document_no() != code).unwrap_or(false) {
+                            self.project.join_sheet_group(*id, &code);
+                        }
+                    }
+                }
                 self.project.move_sheets(&ids, Some(*target));
                 format!("in front of sheet {}", self.project.sheet(*target).map(|s| s.name.clone()).unwrap_or_default())
+            }
+            SheetDrop::Folder(k) if folder_code(k).is_some() => {
+                let Some((h, _)) = areas.get(k).cloned() else {
+                    self.cancel_checkpoint();
+                    return;
+                };
+                area(&mut self.project, &h, None);
+                // U23: into a sheet group: each takes its next number, behind its last sheet
+                let code = folder_code(k).unwrap_or_default().to_string();
+                for id in &ids {
+                    self.project.join_sheet_group(*id, &code);
+                }
+                format!("into sheet group {code}")
             }
             SheetDrop::Folder(k) => {
                 let Some((h, l)) = areas.get(k).cloned() else {
@@ -1497,8 +1620,86 @@ impl App {
                 "to the end".into()
             }
         };
+        // a sheet group stays together
+        self.project.regroup_sheets();
         self.sheet_sel = ids.iter().copied().collect();
         self.log(format!("I - {} sheet(s) moved {place}; {moved_devs} device(s) moved along", ids.len()));
+    }
+
+    /// U23: a sheet group dragged in the Sheets tree. In front of a sheet (or a group's
+    /// folder): the group goes in front of that sheet's group and takes its =; on an =HLA folder
+    /// or the project as single sheets do. The group keeps its names.
+    pub(crate) fn drop_sheet_group(&mut self, ids: Vec<Id>, t: SheetDrop, areas: &std::collections::HashMap<String, (String, Option<String>)>) {
+        let SheetDrop::Sheet(target) = t else {
+            self.drop_sheets(ids, t, areas);
+            return;
+        };
+        if ids.is_empty() || ids.contains(&target) {
+            return;
+        }
+        let Some(h) = self.project.sheet(target).map(|s| s.hla.clone()) else { return };
+        let before = self.project.group_members(target).first().copied().unwrap_or(target);
+        self.checkpoint();
+        let mut moved_devs = 0;
+        for id in &ids {
+            let keep = self.project.sheet(*id).map(|s| s.loc.clone()).unwrap_or_default();
+            moved_devs += self.project.set_sheet_area(*id, &h, &keep);
+        }
+        self.project.move_sheets(&ids, Some(before));
+        self.project.regroup_sheets();
+        let code = self.project.sheet(ids[0]).map(|s| s.document_no()).unwrap_or_default();
+        let at = self.project.sheet(before).map(|s| if s.document_no().is_empty() { format!("sheet {}", s.name) } else { format!("sheet group {}", s.document_no()) }).unwrap_or_default();
+        self.sheet_sel = ids.iter().copied().collect();
+        self.log(format!("I - Sheet group {code} ({} sheet(s)) moved in front of {at}; {moved_devs} device(s) moved along", ids.len()));
+    }
+
+    /// F2 with the tree clicked last: rename the sheet or device picked there. False when the
+    /// tree shows nothing to rename (F2 then opens the properties as before).
+    pub(crate) fn start_tree_rename(&mut self, ctx: &egui::Context) -> bool {
+        // a rename left half-done on another item starts afresh
+        ctx.data_mut(|d| d.remove::<(TreeRename, String, bool)>(egui::Id::unique(RENAME_BUF)));
+        let t = match self.left_tab {
+            LeftTab::Sheet => {
+                let id = self.picked_sheet();
+                self.project.sheet(id).map(|_| TreeRename::Sheet(id))
+            }
+            LeftTab::Devices => match self.tree_pick {
+                Some(TreePick::Device(id)) => Some(TreeRename::Device(id)),
+                Some(TreePick::Gate(g)) => self.project.gates.get(&g).map(|g| TreeRename::Device(g.device)),
+                _ if self.dev_sel.len() == 1 => self.dev_sel.iter().next().map(|id| TreeRename::Device(*id)),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.tree_rename = t.or(self.tree_rename);
+        t.is_some()
+    }
+
+    /// Enter (or a click elsewhere) in the in-place name editor: the new name, unless another
+    /// sheet or device has it; Esc leaves the name as it was.
+    pub(crate) fn finish_tree_rename(&mut self, t: TreeRename, name: Option<String>) {
+        self.tree_rename = None;
+        let Some(name) = name.map(|n| n.trim().to_string()) else { return };
+        let old = match t {
+            TreeRename::Sheet(id) => self.project.sheet(id).map(|s| s.name.clone()),
+            TreeRename::Device(id) => self.project.devices.get(&id).map(|d| d.name.clone()),
+        };
+        if old.as_deref() == Some(name.as_str()) || old.is_none() {
+            return;
+        }
+        let old = old.unwrap_or_default();
+        self.checkpoint();
+        let res = match t {
+            TreeRename::Sheet(id) => self.project.rename_sheet(id, &name).map(|_| format!("I - Sheet {old} renamed to {name}")),
+            TreeRename::Device(id) => self.project.rename_device(id, &name).map(|_| format!("I - Device -{old} renamed to -{name}")),
+        };
+        match res {
+            Ok(m) => self.log(m),
+            Err(e) => {
+                self.cancel_checkpoint();
+                self.log(format!("E - Not renamed: {e}"));
+            }
+        }
     }
 
     /// Properties of a =/+ folder in the Devices tree: a new = (and + for a location folder)
@@ -1646,8 +1847,8 @@ impl App {
                 *cmd = Some(DevCmd::Delete(id));
             }
             crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
-            if item(ui, "Rename", "", true) {
-                *cmd = Some(DevCmd::Props(id));
+            if item(ui, "Rename", "F2", true) {
+                *cmd = Some(DevCmd::Rename(id));
             }
             let placed: Vec<&GateInst> = gates.iter().filter(|g| g.sheet.is_some()).collect();
             ui.add_enabled_ui(!placed.is_empty(), |ui| {
@@ -1871,6 +2072,8 @@ impl App {
     fn apply_dev_cmd(&mut self, cmd: Option<DevCmd>) {
         let Some(cmd) = cmd else { return };
         match cmd {
+            DevCmd::Rename(id) => self.tree_rename = Some(TreeRename::Device(id)),
+            DevCmd::RenameDone(id, name) => self.finish_tree_rename(TreeRename::Device(id), name),
             DevCmd::StripProps(n, h, l) => {
                 self.project.sync_strips();
                 if let Some(st) = self.project.strip_at(&n, &h, &l).cloned() {

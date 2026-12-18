@@ -45,6 +45,7 @@ impl App {
         if let Some(pos) = press {
             let on_canvas = self.canvas_rect.contains(pos) && ctx.layer_id_at(pos).map(|l| l.order == egui::Order::Background).unwrap_or(true);
             self.canvas_focus = on_canvas;
+            self.tree_focus = self.tree_rect.contains(pos);
         }
         if dlg_open && !self.canvas_focus {
             return;
@@ -186,6 +187,8 @@ impl App {
                 self.checkpoint();
                 self.props = Some(Props::Project);
             }
+            // F2 in the Sheets or Devices tree: rename the picked item there
+            Cmd::Properties if self.tree_focus && self.start_tree_rename(ctx) => {}
             Cmd::Properties if has_sheet => self.open_props_for_sel(),
             Cmd::Search => self.show_search = true,
             Cmd::ResetHighlight => {

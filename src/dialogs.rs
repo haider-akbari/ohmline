@@ -522,9 +522,9 @@ impl App {
                         let kind_hint = s.report.map(|k| k.doc_kind()).unwrap_or("A, B, S, T, U, V, X");
                         changed |= ui.add(egui::TextEdit::singleline(&mut s.doc_kind).hint_text(kind_hint).desired_width(60.0)).on_hover_text("A cover / list of documents, B explanations, S circuit diagram, T list, U arrangement, V terminal diagram, X interconnection").changed();
                         ui.end_row();
-                        ui.label("Document number");
+                        ui.label("Sheet code (document)");
                         let name_doc = Sheet { document: String::new(), ..s.clone() }.document_no();
-                        changed |= ui.add(egui::TextEdit::singleline(&mut s.document).hint_text(name_doc)).on_hover_text("Sheets of one kind with the same number make one document. Empty: the sheet number without its running number (RA1 … RA5 are document RA)").changed();
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.document).hint_text(name_doc)).on_hover_text("The sheet group (document) the sheet belongs to, e.g. AC. On OK / Apply the sheet joins that group under its = : it takes the group's next number (AC3 after AC1, AC2) and moves behind the group's last sheet. Empty: the sheet number without its running number (RA1 … RA5 are group RA)").changed();
                         ui.end_row();
                         ui.label("Higher level assignment (=)");
                         changed |= ui.text_edit_singleline(&mut s.hla).changed();

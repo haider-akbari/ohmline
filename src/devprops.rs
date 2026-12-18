@@ -585,8 +585,13 @@ impl App {
         let at = at.or(cur).or_else(|| self.project.sheets.last().map(|s| s.id));
         let base = at.and_then(|a| self.project.sheet(a)).cloned();
         let n = self.project.sheets.iter().filter_map(|s| s.name.parse::<u32>().ok()).max().map(|m| m + 1).unwrap_or(1);
+        // U23: next to a sheet of a sheet group the new sheet takes the group's next number
+        let name = match base.as_ref().and_then(|s| s.group_code()) {
+            Some(code) => self.project.next_group_name(&code, None),
+            None => n.to_string(),
+        };
         self.new_sheet = Some(NewSheetDraft {
-            name: n.to_string(),
+            name,
             title: "Circuit diagram".into(),
             hla: base.as_ref().map(|s| s.hla.clone()).unwrap_or_default(),
             loc: base.as_ref().map(|s| s.loc.clone()).unwrap_or_default(),
@@ -705,6 +710,13 @@ impl App {
                 s.paper = d.paper;
                 s.frame_name = d.frame_name.clone();
                 s.characteristic = d.characteristic.clone();
+                // U23: named in the group of the sheet it goes next to: it belongs to that group
+                if let Some(b) = d.at.and_then(|a| self.project.sheet(a)) {
+                    if b.group_code().is_some() && s.group_code() == b.group_code() {
+                        s.document = b.document.clone();
+                        s.doc_kind = if b.report.is_some() { String::new() } else { b.doc_kind.clone() };
+                    }
+                }
                 let idx = d.at.map(|a| self.project.sheet_index(a)).filter(|i| *i != usize::MAX).map(|i| if d.before { i } else { i + 1 }).unwrap_or(self.project.sheets.len());
                 self.project.sheets.insert(idx.min(self.project.sheets.len()), s);
                 self.project.touch();
