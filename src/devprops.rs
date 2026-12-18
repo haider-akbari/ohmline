@@ -105,26 +105,36 @@ impl App {
         }
     }
 
-    /// Device Table: rename a terminal strip (all its terminals); refused when the name is
-    /// already used at that =/+.
-    fn rename_strip_row(&mut self, ids: &[Id], name: &str) {
-        let Some(d) = ids.first().and_then(|i| self.project.devices.get(i)).cloned() else { return };
+    /// Rename the whole terminal strip `term` belongs to: the strip and every terminal of it,
+    /// in the Device Table, the Devices tree (F2) and wherever else a strip is renamed.
+    /// Refused when the name is already used at that =/+ (by a strip or a device).
+    pub(crate) fn rename_whole_strip(&mut self, term: Id, name: &str) {
+        self.project.sync_strips();
+        let Some(d) = self.project.devices.get(&term).cloned() else { return };
+        let Some(sid) = d.parent.filter(|s| self.project.strips.contains_key(s)) else { return };
         if name.is_empty() || name == d.name {
             return;
         }
-        let taken = self.project.devices.values().any(|o| !ids.contains(&o.id) && o.name == name && o.hla == d.hla && o.loc == d.loc);
-        if taken {
+        let device_there = self.project.devices.values().any(|o| o.parent != Some(sid) && o.name == name && o.hla == d.hla && o.loc == d.loc);
+        let strip_there = self.project.strips.values().any(|o| o.id != sid && o.name == name && o.hla == d.hla && o.loc == d.loc);
+        if device_there || strip_there {
             self.log(format!("W - -{name} is already used there; strip -{} not renamed", d.name));
             return;
         }
-        for i in ids {
-            if let Some(dm) = self.project.devices.get_mut(i) {
-                dm.name = name.to_string();
-            }
-        }
-        self.project.sync_strips();
+        self.checkpoint();
+        self.project.rename_strip(sid, name, &d.hla, &d.loc);
         self.project.touch();
-        self.log(format!("I - Terminal strip -{} renamed to -{name}", d.name));
+        let n = self.project.devices.values().filter(|o| o.parent == Some(sid)).count();
+        self.log(format!("I - Terminal strip -{} renamed to -{name} ({n} terminal(s))", d.name));
+    }
+
+    /// Every terminal of the strip `term` belongs to.
+    pub(crate) fn strip_terminals_of(&mut self, term: Id) -> Vec<Id> {
+        self.project.sync_strips();
+        let Some(sid) = self.project.devices.get(&term).and_then(|d| d.parent) else { return vec![term] };
+        let mut v: Vec<Id> = self.project.devices.values().filter(|o| o.parent == Some(sid)).map(|o| o.id).collect();
+        v.sort();
+        v
     }
 
     pub(crate) fn device_props_ui(&mut self, ui: &mut egui::Ui, id: Id) -> bool {
@@ -899,8 +909,10 @@ impl App {
                 }
                 let id = ids[0];
                 let is_strip = self.project.devices.get(&id).map(|d| self.project.is_terminal(d)).unwrap_or(false);
+                // a strip's row stands for the whole strip, also terminals the table does not show
+                let ids = if is_strip { self.strip_terminals_of(id) } else { ids };
                 match col {
-                    0 if is_strip => self.rename_strip_row(&ids, s.trim()),
+                    0 if is_strip => self.rename_whole_strip(id, s.trim()),
                     0 => {
                         if let Some(d) = self.project.devices.get(&id).cloned() {
                             let s = s.trim().to_string();

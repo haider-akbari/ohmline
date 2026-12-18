@@ -4585,7 +4585,7 @@ mod layer_tests {
     fn setup() -> (Project, Id, Id, Id) {
         let mut p = Project::new("t");
         let sh = p.add_sheet("1", "x", DocType::Schematic);
-        let mut rect = |p: &mut Project, red: u8| {
+        let rect = |p: &mut Project, red: u8| {
             let id = p.alloc();
             let style = ShapeStyle { fill: Some([red, 0, 0]), ..Default::default() };
             p.shapes.insert(id, SheetShape { id, sheet: sh, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });

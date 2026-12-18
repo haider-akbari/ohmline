@@ -435,6 +435,8 @@ pub struct App {
     pub(crate) folder_edit: Option<(String, Option<String>, String, String)>,
     /// last item clicked in the Sheets/Devices tree, shown in the Preview window
     pub(crate) tree_pick: Option<TreePick>,
+    /// The Devices tree's pick is a terminal strip's row (its first terminal in `tree_pick`).
+    pub(crate) tree_pick_strip: bool,
     /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
     pub(crate) props_base: Option<(Props, Project)>,
     /// The sheet the user last picked (tree selection or active sheet) while Sheet Properties
@@ -727,6 +729,7 @@ impl App {
             dev_drag: None,
             folder_edit: None,
             tree_pick: None,
+            tree_pick_strip: false,
             props_base: None,
             props_sheet_seen: None,
             props_undo_len: 0,
@@ -4923,6 +4926,36 @@ mod tests {
         let t = rows.iter().find(|r| r.len() == 6 && r[2] == "OL-TB25-GY").expect("template terminal row");
         assert!(!t[5].contains(':'), "{t:?}");
         assert_eq!(t[1], n_gy.to_string());
+    }
+
+    #[test]
+    fn renaming_a_strip_renames_every_terminal_and_f2_renames_a_device() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let x1: Vec<u64> = app.project.devices.values().filter(|d| d.name == "X1" && d.hla.is_empty() && app.project.is_terminal(d)).map(|d| d.id).collect();
+        assert!(x1.len() >= 2);
+        // one terminal of -X1 not placed: still part of the strip
+        let unplaced = x1[x1.len() - 1];
+        for g in app.project.gates.values_mut().filter(|g| g.device == unplaced) {
+            g.sheet = None;
+        }
+        app.rename_whole_strip(x1[0], "X7");
+        assert!(x1.iter().all(|i| app.project.devices[i].name == "X7"), "every terminal follows");
+        assert!(app.project.strips.values().any(|s| s.name == "X7") && !app.project.strips.values().any(|s| s.name == "X1" && s.hla.is_empty() && s.loc == app.project.devices[&x1[0]].loc));
+        // a name already used there is refused
+        let other = app.project.devices.values().find(|d| !app.project.is_terminal(d) && d.hla == app.project.devices[&x1[0]].hla && d.loc == app.project.devices[&x1[0]].loc).map(|d| d.name.clone());
+        if let Some(n) = other {
+            app.rename_whole_strip(x1[0], &n);
+            assert!(x1.iter().all(|i| app.project.devices[i].name == "X7"));
+        }
+        // F2 in the Devices tree on a device
+        let k = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        app.finish_tree_rename(super::TreeRename::Device(k), Some("K9".into()));
+        assert_eq!(app.project.devices[&k].name, "K9");
+        app.do_undo();
+        assert_eq!(app.project.devices[&k].name, "K1", "one undo step");
     }
 
     #[test]
