@@ -15,6 +15,7 @@ impl App {
         self.save_template_window(ctx);
         self.tree_props_window(ctx);
         self.tree_delete_window(ctx);
+        self.struct_window(ctx);
         self.macros_window(ctx);
         self.options_window(ctx);
         self.plc_window(ctx);

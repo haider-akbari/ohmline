@@ -113,7 +113,7 @@ Two audits against the E³ help on 2026-12-18 form one register:
 - [18_E3_MENU_CONTEXT_GAP_LOG.md](18_E3_MENU_CONTEXT_GAP_LOG.md) (G75–G136): every main menu and context menu, with dispositions (connect, implement, hide) and a generated source appendix (`tools/generate_menu_audit.py --check`).
 - [19_PROJECT_TREE_AUDIT.md](19_PROJECT_TREE_AUDIT.md) (B8, G137–G149): the Sheets, Devices and Signals trees, Tree Control Properties, and sheet and =HLA / +LOC management. Its first version used G75–G96; its mapping table gives the new IDs.
 
-The one ordered work list is doc 18 §7. **B8, G138, G139, G140, G142 and the folder Rename / Highlight part of G117 are fixed** (2026-12-18); the rest are open.
+The one ordered work list is doc 18 §7. **Fixed:** B8, G138, G139, G140, G142 and the folder part of G117 (2026-12-18); G75–G81, G83, G103 (PR #68) and G137 plus the Structure Node Properties part of G114 (2026-12-19). The rest are open.
 
 ## Full bug and dead-code audit (C, H, M, L items)
 
