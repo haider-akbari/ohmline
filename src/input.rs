@@ -49,6 +49,16 @@ impl App {
         if dlg_open && !self.canvas_focus {
             return;
         }
+        // F2 in the Devices tree: rename the picked device or terminal strip in place
+        if !self.canvas_focus && self.left_tab == LeftTab::Devices && ctx.input(|i| i.key_pressed(Key::F2) && !i.modifiers.any()) {
+            if let Some(TreePick::Device(d)) = self.tree_pick {
+                let term = self.project.devices.get(&d).map(|x| self.project.is_terminal(x)).unwrap_or(false);
+                self.dev_rename = Some((term, d));
+                // its folders open, so the name box shows
+                self.reveal_dev = Some(d);
+                return;
+            }
+        }
         let m = ctx.input(|i| i.modifiers);
         let plain = !m.command && !m.shift && !m.alt;
         let p = |key: Key| ctx.input(|i| i.key_pressed(key));

@@ -100,6 +100,38 @@ enum DevCmd {
     Dissolve(Id),
     /// store the assembly in its component and save it to the library
     SaveAssembly(Id),
+    /// a strip's row picked (by its first terminal)
+    PickStrip(Id),
+    /// F2 rename typed in place: (strip?, device or first terminal, new name); None cancels
+    Rename(bool, Id, Option<String>),
+}
+
+/// F2 in the Devices tree: a text box over the row's name. Returns Some(Some(name)) when
+/// confirmed (Enter or a click elsewhere), Some(None) when cancelled (Esc).
+fn inline_rename(ui: &mut egui::Ui, row: Rect, ind: f32, salt: (bool, Id), init: &str) -> Option<Option<String>> {
+    let id = ui.make_persistent_id(("dev_rename", salt));
+    let te_id = id.with("te");
+    let first = ui.data(|d| d.get_temp::<String>(id).is_none());
+    let mut s: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| init.to_string());
+    let rect = Rect::from_min_max(pos2(row.min.x + ind + 34.0, row.min.y + 1.0), pos2((row.min.x + ind + 200.0).min(row.max.x - 2.0), row.max.y - 1.0));
+    let resp = ui.put(rect, egui::TextEdit::singleline(&mut s).id(te_id).margin(vec2(3.0, 1.0)));
+    if first {
+        resp.request_focus();
+        // the whole name selected, ready to be typed over
+        let mut st = egui::text_edit::TextEditState::load(ui.ctx(), te_id).unwrap_or_default();
+        let n = s.chars().count();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(n))));
+        st.store(ui.ctx(), te_id);
+    }
+    if resp.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return Some(None);
+        }
+        return Some(Some(s.trim().to_string()));
+    }
+    ui.data_mut(|d| d.insert_temp(id, s));
+    None
 }
 
 /// The Ctrl / Shift state at the moment of this frame's click (the button events carry it),
@@ -1309,6 +1341,11 @@ impl App {
         if self.reveal_dev == Some(id) {
             r.scroll_to_me(Some(egui::Align::Center));
         }
+        if self.dev_rename == Some((false, id)) {
+            if let Some(res) = inline_rename(ui, r.rect, ind, (false, id), &dev.name) {
+                *cmd = Some(DevCmd::Rename(false, id, res));
+            }
+        }
         // as in the original: the +/- box or a double-click opens/closes the device, a click on
         // the name selects it (the Preview window shows its symbol)
         let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
@@ -1677,17 +1714,23 @@ impl App {
         let (key, open) = open_state(ui, &format!("strip{hla}|{loc}|{strip}"));
         let part = terms.first().and_then(|t| self.project.devices.get(&t.1)).and_then(|d| self.project.device_comp(d)).map(|c| c.part_number.clone()).unwrap_or_default();
         let first = terms.first().map(|t| t.1);
-        let picked = first.is_some() && self.tree_pick == first.map(TreePick::Device);
+        let picked = first.is_some() && self.tree_pick_strip && self.tree_pick == first.map(TreePick::Device);
         let r = row(ui, ind, Some(open), Icon::Strip, &format!("{}{}", sep.sep_dev, strip), "", "", picked)
             .on_hover_text({
                 let own = self.project.strip_at(strip, hla, loc).filter(|s| !s.part_number.is_empty()).map(|s| format!("\nStrip part: {} {}", s.part_number, s.description)).unwrap_or_default();
                 format!("Terminal strip, {} terminals ({part}) – drag onto the sheet to place new terminals with the next number{own}", terms.len())
             });
         let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 14.0).unwrap_or(false);
+        // F2 on the strip or one of its terminals renames the whole strip
+        if let Some((true, x)) = self.dev_rename.filter(|(_, x)| terms.iter().any(|t| t.1 == *x)) {
+            if let Some(res) = inline_rename(ui, r.rect, ind, (true, x), strip) {
+                *cmd = Some(DevCmd::Rename(true, x, res));
+            }
+        }
         if r.double_clicked() || (r.clicked() && exp_hit) {
             ui.data_mut(|d| d.insert_temp(key, !open));
         } else if r.clicked() {
-            *cmd = first.map(|f| DevCmd::Pick(TreePick::Device(f)));
+            *cmd = first.map(DevCmd::PickStrip);
         }
         if r.drag_started() {
             if let Some(f) = first {
@@ -1748,7 +1791,7 @@ impl App {
             let gates: Vec<GateInst> = self.project.device_gates(*id).into_iter().cloned().collect();
             let Some(g) = gates.first().cloned() else { continue };
             let (tkey, topen) = open_state(ui, &format!("dev{id}"));
-            let picked = self.tree_pick == Some(TreePick::Device(*id)) || self.sel == Some(Sel::Gate(g.id));
+            let picked = (!self.tree_pick_strip && self.tree_pick == Some(TreePick::Device(*id))) || self.sel == Some(Sel::Gate(g.id));
             let r = row(ui, ind + 16.0, Some(topen), Icon::Terminal, no, "", "", picked);
             if self.reveal_dev == Some(*id) {
                 r.scroll_to_me(Some(egui::Align::Center));
@@ -1890,7 +1933,22 @@ impl App {
                 let new_l = l.clone().unwrap_or_default();
                 self.folder_edit = Some((h.clone(), l, h, new_l));
             }
+            DevCmd::PickStrip(f) => {
+                self.apply_dev_cmd(Some(DevCmd::Pick(TreePick::Device(f))));
+                self.tree_pick_strip = true;
+            }
+            DevCmd::Rename(strip, id, name) => {
+                self.dev_rename = None;
+                if let Some(name) = name {
+                    if strip {
+                        self.rename_whole_strip(id, &name);
+                    } else {
+                        self.rename_device_in_tree(id, &name);
+                    }
+                }
+            }
             DevCmd::Pick(p) => {
+                self.tree_pick_strip = false;
                 self.dev_sel = match p {
                     TreePick::Device(d) => [d].into_iter().collect(),
                     _ => Default::default(),
