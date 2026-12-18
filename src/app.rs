@@ -180,10 +180,14 @@ pub(crate) enum TreePick {
 }
 
 /// A tree item whose name is being edited in place (F2 or Rename in the Sheets / Devices tree).
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum TreeRename {
     Sheet(Id),
     Device(Id),
+    /// an =HLA folder (its =)
+    Hla(String),
+    /// a +LOC folder: its = and +
+    Loc(String, String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -332,6 +336,8 @@ pub struct App {
     pub(crate) sheet_drag_group: bool,
     /// F2 / Rename: the tree item whose name is edited in place
     pub(crate) tree_rename: Option<TreeRename>,
+    /// the =HLA (and +LOC) folder clicked last in a tree, when no sheet or device was picked after it
+    pub(crate) tree_folder: Option<(LeftTab, String, Option<String>)>,
     /// the left tree pane was clicked last (F2 renames there instead of opening properties)
     pub(crate) tree_focus: bool,
     /// where the left tree pane was drawn last
@@ -654,6 +660,7 @@ impl App {
             sheet_drag: None,
             sheet_drag_group: false,
             tree_rename: None,
+            tree_folder: None,
             tree_focus: false,
             tree_rect: Rect::NOTHING,
             renumber: None,
@@ -5094,6 +5101,46 @@ mod tests {
         assert_eq!(app.tree_rename, Some(TreeRename::Device(dev)));
         app.finish_tree_rename(TreeRename::Device(dev), Some("K99".into()));
         assert_eq!(app.project.devices[&dev].name, "K99");
+    }
+
+    #[test]
+    fn f2_on_an_hla_folder_renames_only_what_has_exactly_that_hla() {
+        use super::{LeftTab, TreeRename};
+        use crate::model::{DocType, Field};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let p = &mut app.project;
+        let s1 = p.add_sheet("1", "x", DocType::Schematic);
+        let s2 = p.add_sheet("2", "x", DocType::Schematic);
+        p.sheets.iter_mut().for_each(|s| if s.id == s1 || s.id == s2 { s.hla = if s.id == s1 { "A1".into() } else { "B1".into() }; s.loc = "CAB".into() });
+        let ids: Vec<crate::model::Id> = p.devices.keys().copied().take(3).collect();
+        let (own, field_dev, other) = (ids[0], ids[1], ids[2]);
+        for (id, h) in [(own, "A1"), (field_dev, "F9"), (other, "B1")] {
+            let d = p.devices.get_mut(&id).unwrap();
+            d.hla = h.into();
+            d.loc = "CAB".into();
+        }
+        let f = p.alloc();
+        let fld: Field = serde_json::from_str(&format!("{{\"id\":{f},\"sheet\":{s1},\"lo\":[0,0],\"hi\":[10,10],\"hla\":\"F9\",\"loc\":\"CAB\"}}")).unwrap();
+        p.fields.insert(f, fld);
+        // F2 on the =A1 folder of the Sheets tree
+        app.tree_focus = true;
+        app.left_tab = LeftTab::Sheet;
+        app.tree_folder = Some((LeftTab::Sheet, "A1".into(), None));
+        assert!(app.start_tree_rename(&ctx));
+        assert_eq!(app.tree_rename, Some(TreeRename::Hla("A1".into())));
+        app.finish_tree_rename(TreeRename::Hla("A1".into()), Some("A2".into()));
+        let p = &app.project;
+        assert_eq!(p.sheet(s1).unwrap().hla, "A2");
+        assert_eq!(p.devices[&own].hla, "A2", "a device with exactly =A1 follows");
+        assert_eq!(p.devices[&field_dev].hla, "F9", "a device with an = of its own (a field's) keeps it");
+        assert_eq!((p.sheet(s2).unwrap().hla.as_str(), p.devices[&other].hla.as_str()), ("B1", "B1"));
+        assert_eq!(p.fields[&f].hla, "F9");
+        // +LOC folder of the Devices tree: only =A2 +CAB takes the new +
+        app.finish_tree_rename(TreeRename::Loc("A2".into(), "CAB".into()), Some("CAB2".into()));
+        let p = &app.project;
+        assert_eq!((p.sheet(s1).unwrap().loc.as_str(), p.devices[&own].loc.as_str()), ("CAB2", "CAB2"));
+        assert_eq!((p.devices[&field_dev].loc.as_str(), p.devices[&other].loc.as_str()), ("CAB", "CAB"));
     }
 
     #[test]

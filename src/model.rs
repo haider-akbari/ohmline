@@ -3811,6 +3811,68 @@ impl Project {
         }
     }
 
+    /// F2 on an =HLA folder: the sheets, devices, fields, cables and terminal strips whose =
+    /// is exactly `old` take `new`. Anything with an = of its own keeps it, also a device drawn
+    /// on such a sheet (in a field, or from another =HLA). Returns the sheets and devices
+    /// renamed; refused when a device would take a designation another one has there.
+    pub fn rename_hla(&mut self, old: &str, new: &str) -> Result<(usize, usize), String> {
+        let new = new.trim().to_string();
+        if new.is_empty() {
+            return Err("an =HLA needs a name".into());
+        }
+        self.rename_area(&|h, _| h == old, &|_, l| (new.clone(), l.to_string()))
+    }
+
+    /// F2 on a +LOC folder (under its =HLA): what has exactly that = and + takes the new +.
+    pub fn rename_loc(&mut self, hla: &str, old: &str, new: &str) -> Result<(usize, usize), String> {
+        let new = new.trim().to_string();
+        if new.is_empty() {
+            return Err("a +location needs a name".into());
+        }
+        let n = self.rename_area(&|h, l| h == hla && l == old, &|h, _| (h.to_string(), new.clone()))?;
+        // the location's mounting plate, once nothing is at the old + any more
+        if !self.devices.values().any(|d| d.loc == old) {
+            for pl in self.plates.iter_mut().filter(|pl| pl.loc == old) {
+                pl.loc = new.clone();
+            }
+        }
+        Ok(n)
+    }
+
+    fn rename_area(&mut self, hit: &dyn Fn(&str, &str) -> bool, to: &dyn Fn(&str, &str) -> (String, String)) -> Result<(usize, usize), String> {
+        let moving: Vec<Id> = self.devices.values().filter(|d| hit(&d.hla, &d.loc)).map(|d| d.id).collect();
+        for id in &moving {
+            let d = &self.devices[id];
+            let (h, l) = to(&d.hla, &d.loc);
+            let term = self.is_terminal(d);
+            if let Some(o) = self.devices.values().find(|o| !moving.contains(&o.id) && o.name == d.name && o.hla == h && o.loc == l && !(term && self.is_terminal(o))) {
+                return Err(format!("{} is already used there", self.designation(o)));
+            }
+        }
+        let mut sheets = 0;
+        for s in self.sheets.iter_mut().filter(|s| hit(&s.hla, &s.loc)) {
+            (s.hla, s.loc) = to(&s.hla, &s.loc);
+            sheets += 1;
+        }
+        for id in &moving {
+            if let Some(d) = self.devices.get_mut(id) {
+                (d.hla, d.loc) = to(&d.hla, &d.loc);
+            }
+        }
+        for f in self.fields.values_mut().filter(|f| hit(&f.hla, &f.loc)) {
+            (f.hla, f.loc) = to(&f.hla, &f.loc);
+        }
+        for c in self.cables.values_mut().filter(|c| hit(&c.hla, &c.loc)) {
+            (c.hla, c.loc) = to(&c.hla, &c.loc);
+        }
+        for st in self.strips.values_mut().filter(|st| hit(&st.hla, &st.loc)) {
+            (st.hla, st.loc) = to(&st.hla, &st.loc);
+        }
+        self.sync_strips();
+        self.touch();
+        Ok((sheets, moving.len()))
+    }
+
     /// Rename a sheet (F2 in the Sheets tree). Refused when the name is empty or another sheet
     /// has it.
     pub fn rename_sheet(&mut self, id: Id, name: &str) -> Result<(), String> {

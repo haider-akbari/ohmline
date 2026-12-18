@@ -96,6 +96,12 @@ enum DevCmd {
     Rename(Id),
     /// the in-place name editor closed: the new name (None: Esc)
     RenameDone(Id, Option<String>),
+    /// F2 / Rename on an =HLA (+LOC) folder
+    RenameFolder(String, Option<String>),
+    /// a folder's in-place name editor closed
+    FolderRenameDone(TreeRename, Option<String>),
+    /// a =HLA (+LOC) folder clicked: F2 renames it
+    PickFolder(String, Option<String>),
     /// Properties of a =/+ folder: change the = / + of every device in it
     FolderProps(String, Option<String>),
     /// Strip Properties: the strip's designation and its own part
@@ -137,6 +143,9 @@ fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Optio
     r.context_menu(|ui| {
         if item(ui, "Device Table...", "", true) {
             *cmd = Some(DevCmd::Table);
+        }
+        if item(ui, "Rename", "F2", true) {
+            *cmd = Some(DevCmd::RenameFolder(hla.to_string(), loc.map(str::to_string)));
         }
         ui.separator();
         // the guide: change = and + of all devices in a folder through its Properties
@@ -317,7 +326,7 @@ const RENAME_BUF: &str = "tree_rename_buf";
 /// elsewhere, Some(None) on Esc, None while it is being edited.
 fn rename_box(ui: &mut egui::Ui, r: Rect, t: TreeRename, name: &str) -> Option<Option<String>> {
     let id = egui::Id::unique(RENAME_BUF);
-    let (_, mut s, first): (TreeRename, String, bool) = ui.data(|d| d.get_temp(id)).filter(|x: &(TreeRename, String, bool)| x.0 == t).unwrap_or((t, name.to_string(), true));
+    let (_, mut s, first): (TreeRename, String, bool) = ui.data(|d| d.get_temp(id)).filter(|x: &(TreeRename, String, bool)| x.0 == t).unwrap_or((t.clone(), name.to_string(), true));
     // floated over the row, so the tree's rows keep their places
     let resp = egui::Area::new(egui::Id::unique("tree_rename_area"))
         .order(egui::Order::Foreground)
@@ -494,6 +503,10 @@ impl App {
         // U23: a sheet-group folder dragged: all its sheets
         let mut start_group_drag: Option<Vec<Id>> = None;
         let mut rename_done: Option<(TreeRename, Option<String>)> = None;
+        let renaming_hla = match &self.tree_rename {
+            Some(TreeRename::Hla(h)) => Some(h.clone()),
+            _ => None,
+        };
         for n in &nodes {
             let (rect, resp) = ui.allocate_exact_size(vec2(w.max(200.0), ROW), Sense::click_and_drag());
             let p = ui.painter().clone();
@@ -647,8 +660,15 @@ impl App {
             if let Some((bg, _)) = highlight {
                 p.rect_filled(Rect::from_min_max(pos2(tx - 3.0, rect.min.y), rect.max), 2.0, bg);
             }
-            match n.kind {
-                K::Sheet(id) if self.tree_rename == Some(TreeRename::Sheet(id)) => {
+            match &n.kind {
+                K::Folder(key, _) if renaming_hla.as_ref().map(|h| format!("h{h}") == *key).unwrap_or(false) => {
+                    let h = renaming_hla.clone().unwrap_or_default();
+                    let r = Rect::from_min_max(pos2(tx - 3.0, cy - 9.0), pos2((tx + 160.0).min(rect.max.x), rect.max.y));
+                    if let Some(res) = rename_box(ui, r, TreeRename::Hla(h.clone()), &h) {
+                        rename_done = Some((TreeRename::Hla(h), res));
+                    }
+                }
+                &K::Sheet(id) if self.tree_rename == Some(TreeRename::Sheet(id)) => {
                     let r = Rect::from_min_max(pos2(tx - 3.0, cy - 9.0), pos2((tx + 160.0).min(rect.max.x), rect.max.y));
                     let name = sheets.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
                     if let Some(res) = rename_box(ui, r, TreeRename::Sheet(id), &name) {
@@ -1013,6 +1033,10 @@ impl App {
         if select_all {
             self.sheet_sel = self.project.sheets.iter().map(|s| s.id).collect();
         }
+        if let Some(f) = &new_folder_sel {
+            // an =HLA folder picked: F2 renames it
+            self.tree_folder = f.as_ref().filter(|k| folder_code(k).is_none()).and_then(|k| areas.get(k)).map(|(h, _)| (LeftTab::Sheet, h.clone(), None));
+        }
         if let Some(f) = new_folder_sel {
             ui.data_mut(|d| {
                 if let Some(k) = f {
@@ -1039,6 +1063,7 @@ impl App {
             }
         }
         if let Some(id) = clicked {
+            self.tree_folder = None;
             // the Preview window shows the clicked sheet
             self.tree_pick = Some(TreePick::Sheet(id));
             self.lib_sel = None;
@@ -1219,9 +1244,19 @@ impl App {
             let (key, open) = open_state(ui, &format!("h{hla}"));
             let t = if hla == "{FFFF}" { "Unassigned".to_string() } else { format!("{}{}", sep.sep_hla, hla) };
             let h = if hla == "{FFFF}" { String::new() } else { hla.clone() };
-            let r = row(ui, 16.0, Some(open), Icon::Folder, &t, "", "", false);
+            let picked = self.tree_folder.as_ref().map(|f| f.0 == LeftTab::Devices && f.1 == h && f.2.is_none()).unwrap_or(false);
+            let r = row(ui, 16.0, Some(open), Icon::Folder, &t, "", "", picked);
             if r.clicked() {
+                // a click opens / closes it and picks it (F2 renames it)
                 ui.data_mut(|d| d.insert_temp(key, !open));
+                cmd = Some(DevCmd::PickFolder(h.clone(), None));
+            }
+            if self.tree_rename == Some(TreeRename::Hla(h.clone())) {
+                let x = r.rect.min.x + 16.0 + 33.0;
+                let rr = Rect::from_min_max(pos2(x, r.rect.center().y - 9.0), pos2((x + 160.0).min(r.rect.max.x), r.rect.max.y - 1.0));
+                if let Some(res) = rename_box(ui, rr, TreeRename::Hla(h.clone()), &h) {
+                    cmd = Some(DevCmd::FolderRenameDone(TreeRename::Hla(h.clone()), res));
+                }
             }
             targets.push((r.rect, h.clone(), None));
             folder_menu(&r, &h, None, &mut cmd);
@@ -1235,9 +1270,19 @@ impl App {
                 let (devs, strips) = locs.get_mut(&loc).unwrap();
                 let (key, open) = open_state(ui, &format!("h{hla}l{loc}"));
                 let t = if loc.is_empty() { "<Location>".to_string() } else { format!("{}{}", sep.sep_loc, loc) };
-                let r = row(ui, 32.0, Some(open), Icon::Folder, &t, "", "", false);
+                let picked = self.tree_folder.as_ref().map(|f| f.0 == LeftTab::Devices && f.1 == h && f.2.as_deref() == Some(loc.as_str())).unwrap_or(false);
+                let r = row(ui, 32.0, Some(open), Icon::Folder, &t, "", "", picked);
                 if r.clicked() {
                     ui.data_mut(|d| d.insert_temp(key, !open));
+                    cmd = Some(DevCmd::PickFolder(h.clone(), Some(loc.clone())));
+                }
+                let lt = TreeRename::Loc(h.clone(), loc.clone());
+                if self.tree_rename.as_ref() == Some(&lt) {
+                    let x = r.rect.min.x + 32.0 + 33.0;
+                    let rr = Rect::from_min_max(pos2(x, r.rect.center().y - 9.0), pos2((x + 160.0).min(r.rect.max.x), r.rect.max.y - 1.0));
+                    if let Some(res) = rename_box(ui, rr, lt.clone(), &loc) {
+                        cmd = Some(DevCmd::FolderRenameDone(lt, res));
+                    }
                 }
                 targets.push((r.rect, h.clone(), Some(loc.clone())));
                 folder_menu(&r, &h, Some(&loc), &mut cmd);
@@ -1658,7 +1703,12 @@ impl App {
     pub(crate) fn start_tree_rename(&mut self, ctx: &egui::Context) -> bool {
         // a rename left half-done on another item starts afresh
         ctx.data_mut(|d| d.remove::<(TreeRename, String, bool)>(egui::Id::unique(RENAME_BUF)));
+        let folder = self.tree_folder.clone().filter(|f| f.0 == self.left_tab).map(|f| match f.2 {
+            Some(l) => TreeRename::Loc(f.1, l),
+            None => TreeRename::Hla(f.1),
+        });
         let t = match self.left_tab {
+            _ if folder.is_some() => folder,
             LeftTab::Sheet => {
                 let id = self.picked_sheet();
                 self.project.sheet(id).map(|_| TreeRename::Sheet(id))
@@ -1671,8 +1721,11 @@ impl App {
             },
             _ => None,
         };
-        self.tree_rename = t.or(self.tree_rename);
-        t.is_some()
+        let started = t.is_some();
+        if started {
+            self.tree_rename = t;
+        }
+        started
     }
 
     /// Enter (or a click elsewhere) in the in-place name editor: the new name, unless another
@@ -1680,9 +1733,11 @@ impl App {
     pub(crate) fn finish_tree_rename(&mut self, t: TreeRename, name: Option<String>) {
         self.tree_rename = None;
         let Some(name) = name.map(|n| n.trim().to_string()) else { return };
-        let old = match t {
-            TreeRename::Sheet(id) => self.project.sheet(id).map(|s| s.name.clone()),
-            TreeRename::Device(id) => self.project.devices.get(&id).map(|d| d.name.clone()),
+        let old = match &t {
+            TreeRename::Sheet(id) => self.project.sheet(*id).map(|s| s.name.clone()),
+            TreeRename::Device(id) => self.project.devices.get(id).map(|d| d.name.clone()),
+            TreeRename::Hla(h) => Some(h.clone()),
+            TreeRename::Loc(_, l) => Some(l.clone()),
         };
         if old.as_deref() == Some(name.as_str()) || old.is_none() {
             return;
@@ -1692,6 +1747,15 @@ impl App {
         let res = match t {
             TreeRename::Sheet(id) => self.project.rename_sheet(id, &name).map(|_| format!("I - Sheet {old} renamed to {name}")),
             TreeRename::Device(id) => self.project.rename_device(id, &name).map(|_| format!("I - Device -{old} renamed to -{name}")),
+            // only what has exactly this = (+) changes; a device with an = of its own keeps it
+            TreeRename::Hla(h) => self.project.rename_hla(&h, &name).map(|(s, d)| {
+                self.tree_folder = Some((self.left_tab, name.clone(), None));
+                format!("I - ={h} renamed to ={name}: {s} sheet(s), {d} device(s)")
+            }),
+            TreeRename::Loc(h, l) => self.project.rename_loc(&h, &l, &name).map(|(s, d)| {
+                self.tree_folder = Some((self.left_tab, h.clone(), Some(name.clone())));
+                format!("I - ={h} +{l} renamed to +{name}: {s} sheet(s), {d} device(s)")
+            }),
         };
         match res {
             Ok(m) => self.log(m),
@@ -2073,6 +2137,14 @@ impl App {
         let Some(cmd) = cmd else { return };
         match cmd {
             DevCmd::Rename(id) => self.tree_rename = Some(TreeRename::Device(id)),
+            DevCmd::RenameFolder(h, l) => {
+                self.tree_rename = Some(match l {
+                    Some(l) => TreeRename::Loc(h, l),
+                    None => TreeRename::Hla(h),
+                })
+            }
+            DevCmd::FolderRenameDone(t, name) => self.finish_tree_rename(t, name),
+            DevCmd::PickFolder(h, l) => self.tree_folder = Some((LeftTab::Devices, h, l)),
             DevCmd::RenameDone(id, name) => self.finish_tree_rename(TreeRename::Device(id), name),
             DevCmd::StripProps(n, h, l) => {
                 self.project.sync_strips();
@@ -2132,6 +2204,7 @@ impl App {
                 self.folder_edit = Some((h.clone(), l, h, new_l));
             }
             DevCmd::Pick(p) => {
+                self.tree_folder = None;
                 self.dev_sel = match p {
                     TreePick::Device(d) => [d].into_iter().collect(),
                     _ => Default::default(),
