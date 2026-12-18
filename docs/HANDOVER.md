@@ -4,9 +4,9 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
-- PR #68 (`arena/a1fc39dd-ohmline`, head `5a3d2a9`) contains the G75–G83 / G103 menu and selection corrections. It is **not merged**; do not treat this branch as verified `main`.
+- PR #68 (`arena/a1fc39dd-ohmline`, head `1ef3137`) contains the G75–G83 / G103 menu and selection corrections. It is **not merged**; do not treat this branch as verified `main`.
 - Latest local checks are Rust parser-only validation, `git diff --check`, and menu-audit generation / `--check`. This environment has no Cargo compiler or browser, so those checks are not a substitute for tests or a web interaction check.
-- CI run `50375511515` for `5a3d2a9` was still in progress when this note was written. Collect its final native-test and web-build result before marking the slice fixed. The preceding `24de64f` run was cancelled during native compilation; it supplied no native test result, although its web build passed.
+- CI run `50376870625` for `1ef3137` passed both native tests and the web build. The main binary reported 229 passed / 0 failed / 4 ignored; the example suites also passed. The G81 app, tree, and partial-strip regressions passed, including global/tree PDF ranges, empty-scope warnings, and stale scoped-report tabs. Earlier cancelled runs supplied no native result.
 - G81 now separates global File PDF/print ranges from captured tree scopes. Global defaults remain All for zero/one selected sheet and Selected for multiple sheets; tree invocations retain their invoking object scope. Empty scopes warn and do not widen to the project.
 - Sheet context menus still lack Terminal Table (project/folder/strip/terminal menus have it). That pre-existing gap and the requested desktop/web interaction matrix remain open; shared Rust tests and a web build are not separate frontend interaction tests.
 - Paste keeps its existing active-sheet placement behavior. Sheet/folder tree Copy/Paste remains G117/G132; no whole-sheet paste semantics were added under G81.
@@ -26,7 +26,7 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 | #65 | U27: user-defined hierarchy for the Sheets, Devices and Signals trees (Tree Control Properties ▸ Sort by, up to five keys, presets, Devices info column and placed filter; saved in `settings.trees`; code in `src/treecfg.rs`) |
 | #65 | Two audits against the E³ help, merged into one register: doc 18 (menus and context menus, G75–G136) and doc 19 (project window, B8 and G137–G149) |
 | #65 | Fixes: B8 (Delete / Ctrl+C / X / V in a focused tree no longer hit the drawing), G140 (delete query with "Don't show again"), G142 (device Delete for unplaced devices), G138 (folder Open / Close all its sheets), G117 folder part (Rename on =HLA folders, Highlight, Reset Highlight), G139 (new sheet number per =HLA / +LOC) |
-| #68 (open WIP) | G75–G83 / G103 menu and selection corrections; invoked-object scoping and empty-scope warnings under G81. Final CI and frontend verification pending. |
+| #68 (open WIP) | G75–G83 / G103 menu and selection corrections; invoked-object scoping and empty-scope warnings under G81. Native/web CI green at `1ef3137`; interactive frontend verification pending. |
 
 ## Where the status lives
 
