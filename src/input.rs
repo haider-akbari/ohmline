@@ -711,6 +711,8 @@ impl App {
         let mut first = None;
         let mut names = vec![];
         let mut placed: Vec<Id> = vec![];
+        // (source strip, its =/+, landing =/+) → the new strip its pasted terminals go onto
+        let mut new_strips: std::collections::HashMap<(String, String, String, String, String), String> = Default::default();
         for it in items {
             // a cut symbol still off the sheet: put the same symbol back
             if let Some(cg) = it.cut_gate {
@@ -742,9 +744,29 @@ impl App {
                     if let Some(dv) = self.project.devices.get_mut(&d) {
                         dv.function = it.function.clone();
                     }
-                    // pasted devices take the assignment/location of where they land
+                    // a pasted device is a new device: it takes the assignment/location of the
+                    // field or sheet where it lands and a designation unused in that =HLA
                     let (hla, loc) = self.project.area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
-                    self.project.init_area(d, &hla, &loc);
+                    let is_term = self.project.devices.get(&d).and_then(|dv| self.project.device_comp(dv)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
+                    if is_term {
+                        // terminals copied from one strip go onto one new strip, numbered on
+                        let src = self.project.devices.get(&it.dev_key).map(|o| o.name.clone()).unwrap_or_default();
+                        let key = (src, it.hla.clone(), it.loc.clone(), hla.clone(), loc.clone());
+                        match new_strips.get(&key) {
+                            Some(strip) => {
+                                if let Some(dv) = self.project.devices.get_mut(&d) {
+                                    dv.name = strip.clone();
+                                }
+                                self.project.init_area(d, &hla, &loc);
+                            }
+                            None => {
+                                self.project.init_new_device(d, &hla, &loc);
+                                new_strips.insert(key, self.project.devices[&d].name.clone());
+                            }
+                        }
+                    } else {
+                        self.project.init_new_device(d, &hla, &loc);
+                    }
                     map.insert(it.dev_key, d);
                     names.push(self.project.designation(&self.project.devices[&d]));
                     d

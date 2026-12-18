@@ -4624,6 +4624,57 @@ mod tests {
         assert!(new.scale == 2.0 && new.hidden.contains(&0), "{:?} {}", new.hidden, new.scale);
     }
     #[test]
+    fn pasted_devices_and_terminals_are_new_devices_in_the_area_where_they_land() {
+        use crate::model::{CompKind, DocType};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        fn term(p: &crate::model::Project, d: &crate::model::Device) -> bool {
+            p.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false)
+        }
+        let p = &app.project;
+        // a device and two terminals of -X1 drawn on the same sheet
+        let on = |sheet: u64, f: &dyn Fn(&crate::model::Device) -> bool| -> Vec<u64> {
+            p.gates.values().filter(|g| g.sheet == Some(sheet) && p.devices.get(&g.device).map(|d| f(d)).unwrap_or(false)).map(|g| g.id).collect()
+        };
+        let sheet = p.sheets.iter().map(|s| s.id).find(|s| on(*s, &|d| d.name == "X1" && term(p, d)).len() >= 2 && on(*s, &|d| d.name.starts_with('K') && !term(p, d)).len() >= 1).expect("a sheet with -K and two -X1 terminals");
+        let gk = on(sheet, &|d| d.name.starts_with('K') && !term(p, d))[0];
+        let gt: Vec<u64> = on(sheet, &|d| d.name == "X1" && term(p, d)).into_iter().take(2).collect();
+        app.cur_sheet = sheet;
+        app.sel = Some(super::Sel::Gate(gk));
+        app.extra_sel = gt.clone();
+        assert!(app.copy_selection());
+        let items = app.clipboard.clone();
+        assert_eq!(items.len(), 3);
+        // paste onto a new sheet with its own = and +
+        let s = app.project.add_sheet("77", "Paste target", DocType::Schematic);
+        let i = app.project.sheets.iter().position(|x| x.id == s).unwrap();
+        app.project.sheets[i].hla = "P9".into();
+        app.project.sheets[i].loc = "CAB9".into();
+        app.cur_sheet = s;
+        let before: Vec<u64> = app.project.devices.keys().copied().collect();
+        app.paste_at([200.0, 150.0], &items);
+        let new: Vec<crate::model::Device> = app.project.devices.values().filter(|d| !before.contains(&d.id)).cloned().collect();
+        assert_eq!(new.len(), 3, "three new devices");
+        assert!(new.iter().all(|d| d.hla == "P9" && d.loc == "CAB9"));
+        let p = &app.project;
+        let kn: Vec<String> = new.iter().filter(|d| !term(p, d)).map(|d| p.designation(d)).collect();
+        assert_eq!(kn, vec!["=P9+CAB9-K1".to_string()]);
+        // the two terminals go onto one new strip, numbered 1 and 2
+        let mut tn: Vec<String> = new.iter().filter(|d| term(p, d)).map(|d| format!("{}:{}", p.designation(d), p.pin_name(d, 1))).collect();
+        tn.sort();
+        assert_eq!(tn, vec!["=P9+CAB9-X1:1".to_string(), "=P9+CAB9-X1:2".to_string()]);
+        // pasted again on the same sheet: new designations, not repeats
+        let before: Vec<u64> = app.project.devices.keys().copied().collect();
+        app.paste_at([300.0, 150.0], &items);
+        let p = &app.project;
+        let mut again: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id)).map(|d| if term(p, d) { format!("{}:{}", p.designation(d), p.pin_name(d, 1)) } else { p.designation(d) }).collect();
+        again.sort();
+        assert_eq!(again, vec!["=P9+CAB9-K2".to_string(), "=P9+CAB9-X2:1".to_string(), "=P9+CAB9-X2:2".to_string()]);
+    }
+
+    #[test]
     fn signal_references_take_the_signal_and_connect_to_each_other() {
         use crate::engine::{self, SigDir};
         use crate::model::DocType;
