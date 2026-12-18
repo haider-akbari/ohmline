@@ -2521,6 +2521,11 @@ pub struct Device {
     /// Per-device pin name overrides (terminal numbers).
     #[serde(default)]
     pub pin_names: BTreeMap<u32, String>,
+    /// Explicit signal names assigned to device pins (G76).  Unlike a derived potential
+    /// name, these assignments survive removing the graphical connection.  Signal-reference
+    /// devices continue to use their designation (`name`) as the reference's signal name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_signals: BTreeMap<u32, String>,
     /// Optional explicit sort position on a terminal strip (G33); None uses natural terminal number order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_order: Option<u32>,
@@ -3146,6 +3151,15 @@ pub struct Project {
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
+}
+
+/// How Edit → Unconnect treats the signal assignments on the selected pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnconnectMode {
+    /// Remove the graphical connection but retain the selected pins' signal identity.
+    KeepSignals,
+    /// Remove the graphical connection and the selected pins' explicit signal assignments.
+    DeleteSignals,
 }
 
 impl Project {
@@ -4527,6 +4541,7 @@ impl Project {
             function: String::new(),
             attributes: BTreeMap::new(),
             pin_names: BTreeMap::new(),
+            pin_signals: BTreeMap::new(),
             strip_order: None,
             hide_name: false,
             hide_hla: false,
@@ -5452,17 +5467,126 @@ impl Project {
         made
     }
 
-    /// Edit → Unconnect: remove the connection lines attached to the pins of these symbols.
-    /// (Signals in Ohmline follow the connections, so a removed line takes its signal with it.)
+    /// Edit → Unconnect with the historical Delete Signals behavior.
     pub fn unconnect(&mut self, gates: &[Id]) -> usize {
+        self.unconnect_with_mode(gates, UnconnectMode::DeleteSignals)
+    }
+
+    /// Remove the connection lines attached to the pins of these symbols.
+    ///
+    /// Signal names in Ohmline are normally derived from the potential.  Keep Signals turns
+    /// the name on each affected selected pin into an explicit assignment before that
+    /// potential can disappear; Delete Signals removes only those selected assignments.
+    /// Other pins and references on the remaining schematic connections are not cleared.
+    pub fn unconnect_with_mode(&mut self, gates: &[Id], mode: UnconnectMode) -> usize {
         let pins: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| gates.contains(&p.gate)).collect();
+        if pins.is_empty() {
+            return 0;
+        }
+        let before = crate::engine::compute(self);
+        let selected: BTreeSet<(Id, u32)> = pins.iter().map(|p| (p.device, p.pin_no)).collect();
+        let mut affected_potentials = BTreeSet::new();
+        for (index, pp) in before.pins.iter().enumerate() {
+            if !selected.contains(&(pp.device, pp.pin_no)) || !before.pin_connected.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let potential = &before.potentials[before.pot_of_pin[index]];
+            if potential.user && !potential.signal.is_empty() {
+                affected_potentials.insert(before.pot_of_pin[index]);
+            }
+        }
+        let mut members: BTreeMap<usize, BTreeSet<(Id, u32)>> = BTreeMap::new();
+        let mut retained: BTreeMap<(Id, u32), String> = BTreeMap::new();
+        let mut affected = BTreeSet::new();
+        let mut refs_to_clear = BTreeSet::new();
+        for (index, pp) in before.pins.iter().enumerate() {
+            let potential_index = before.pot_of_pin[index];
+            if !affected_potentials.contains(&potential_index) {
+                continue;
+            }
+            let key = (pp.device, pp.pin_no);
+            members.entry(potential_index).or_default().insert(key);
+            if !selected.contains(&key) {
+                continue;
+            }
+            affected.insert(key);
+            retained.insert(key, before.potentials[potential_index].signal.clone());
+            let is_ref = self.devices.get(&pp.device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+            if is_ref {
+                refs_to_clear.insert(pp.device);
+            }
+        }
+
         let mut n = 0;
-        for pp in pins {
+        for pp in &pins {
             if let Some(node) = self.node_at(pp.sheet, pp.pos) {
                 let ws: Vec<Id> = self.wires.values().filter(|w| w.a == node || w.b == node).map(|w| w.id).collect();
                 for w in ws {
                     self.delete_wire(w);
                     n += 1;
+                }
+            }
+        }
+        // Direct pin-on-pin contact is not a graphical connection this command can remove.
+        // Do not turn a no-op into a signal edit or an undo step.
+        if n == 0 {
+            return 0;
+        }
+
+        // Preserve the old name on untouched members before changing the selected ones.
+        // Otherwise deleting the only explicit assignment would also erase the signal from
+        // a remaining wire between two other pins (the E3.schematic behavior, not E3.cable).
+        for (potential_index, potential_members) in &members {
+            let signal = &before.potentials[*potential_index].signal;
+            for (device, pin) in potential_members {
+                if selected.contains(&(*device, *pin)) {
+                    continue;
+                }
+                let is_ref = self.devices.get(device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                if !is_ref {
+                    if let Some(d) = self.devices.get_mut(device) {
+                        d.pin_signals.entry(*pin).or_insert_with(|| signal.clone());
+                    }
+                }
+            }
+        }
+
+        match mode {
+            UnconnectMode::KeepSignals => {
+                for ((device, pin), signal) in retained {
+                    let is_ref = self.devices.get(&device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                    // A reference's designation is already its persisted signal assignment.
+                    if !is_ref {
+                        if let Some(d) = self.devices.get_mut(&device) {
+                            d.pin_signals.entry(pin).or_insert(signal);
+                        }
+                    }
+                }
+            }
+            UnconnectMode::DeleteSignals => {
+                for (device, pin) in affected {
+                    let is_ref = self.devices.get(&device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                    if !is_ref {
+                        if let Some(d) = self.devices.get_mut(&device) {
+                            d.pin_signals.remove(&pin);
+                        }
+                    }
+                }
+                // A reference can have several placements.  Clear its device-level name only
+                // when none of its pins remains physically connected; otherwise the remaining
+                // schematic connection must keep the reference and its signal.
+                let after = crate::engine::compute(self);
+                for device in refs_to_clear {
+                    let still_connected = after.pins.iter().enumerate().any(|(index, pp)| pp.device == device && after.pin_connected.get(index).copied().unwrap_or(false));
+                    if !still_connected {
+                        if let Some(d) = self.devices.get_mut(&device) {
+                            d.name.clear();
+                            d.sig_link = None;
+                            // Do not let automatic reference synchronization recreate the
+                            // assignment that Delete Signals just removed.
+                            d.sig_auto = false;
+                        }
+                    }
                 }
             }
         }

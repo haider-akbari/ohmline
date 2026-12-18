@@ -206,8 +206,9 @@ impl App {
                 if item(ui, "Unconnect Keep Signals", "", gates_only) {
                     self.unconnect_selected();
                 }
-                // not built yet: it did the same as "Keep Signals"
-                planned(ui, "Unconnect Delete Signals", "");
+                if item(ui, "Unconnect Delete Signals", "", gates_only) {
+                    self.unconnect_delete_selected();
+                }
                 planned(ui, "Unconnect Conductors/Hoses/Tubes", "");
                 if show_planned() {
                     ui.menu_button("Node", |ui| {
@@ -973,7 +974,7 @@ impl App {
                 self.unconnect_selected();
             }
             if item(ui, "Unconnect Delete Signal", "", gates_only) {
-                self.unconnect_selected();
+                self.unconnect_delete_selected();
             }
             let route_both = self.project.has_autoconnect_candidates(self.cur_sheet, true, true);
             let route_vertical = self.project.has_autoconnect_candidates(self.cur_sheet, true, false);

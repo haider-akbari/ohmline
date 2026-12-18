@@ -772,14 +772,41 @@ impl App {
         }
     }
 
+    /// Unconnect the selected symbols while retaining their pin signal assignments (G76).
     pub(crate) fn unconnect_selected(&mut self) {
-        let gates = self.selected_gates();
+        self.unconnect_selected_with_mode(UnconnectMode::KeepSignals);
+    }
+
+    /// Unconnect the selected symbols and clear only their explicit pin assignments (G76).
+    pub(crate) fn unconnect_delete_selected(&mut self) {
+        self.unconnect_selected_with_mode(UnconnectMode::DeleteSignals);
+    }
+
+    fn unconnect_selected_with_mode(&mut self, mode: UnconnectMode) {
+        let selection = self.selection_snapshot();
+        if !selection.gates_only() {
+            self.log("I - Unconnect requires a selection of symbols only");
+            return;
+        }
+        let gates = selection.gates;
         if gates.is_empty() {
             return;
         }
         self.checkpoint();
-        let n = self.project.unconnect(&gates);
-        self.log(format!("Unconnect: {n} connection segment(s) removed"));
+        let n = self.project.unconnect_with_mode(&gates, mode);
+        if n == 0 {
+            self.cancel_checkpoint();
+            self.log("I - No graphical connection to unconnect");
+            return;
+        }
+        // Recompute potentials and automatic references immediately; the next draw must not
+        // show the pre-unconnect signal identities (G76).
+        self.refresh();
+        let action = match mode {
+            UnconnectMode::KeepSignals => "Unconnect Keep Signals",
+            UnconnectMode::DeleteSignals => "Unconnect Delete Signals",
+        };
+        self.log(format!("{action}: {n} connection segment(s) removed"));
     }
 
     /// Zoom to every selected object, else to everything drawn on the sheet (J/G79).

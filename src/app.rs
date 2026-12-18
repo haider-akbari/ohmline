@@ -5725,7 +5725,7 @@ mod tests {
 
     #[test]
     fn g79_g77_selection_scoped_rotation_zoom_align_and_distribute() {
-        use crate::model::{AlignMode, DocType, FreeText};
+        use crate::model::{AlignMode, DocType, FreeText, Id};
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let sheet = app.project.add_sheet("A1", "Align Test", DocType::Schematic);

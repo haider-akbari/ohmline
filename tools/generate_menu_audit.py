@@ -27,17 +27,17 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
-    "src/menus.rs": (70, 66),
+    "src/menus.rs": (69, 65),
     "src/trees.rs": (71, 24),
     "src/panels.rs": (4, 4),
 }
-EXPECTED_TOTAL = (145, 87)
+EXPECTED_TOTAL = (144, 86)
 EXPECTED_EMPTY = (0, 0)
-EXPECTED_ACTIVE = 54
-EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 30, "src/trees.rs": 23, "src/panels.rs": 1}
+EXPECTED_ACTIVE = 55
+EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 1}
 EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
-    ("src/menus.rs", "menu_bar"): (62, 61),
+    ("src/menus.rs", "menu_bar"): (61, 60),
     ("src/menus.rs", "e3_context_menu"): (8, 8),
     ("src/trees.rs", "flatten"): (47, 21),
     ("src/trees.rs", "device_menu"): (10, 10),
@@ -173,7 +173,6 @@ LABEL_ISSUES = {
     "Symbol Properties...": "G94",
     "Template Symbol": "G135",
     "Unconnect Conductors/Hoses/Tubes": "G106",
-    "Unconnect Delete Signals": "G76",
     "Ungroup Objects": "G94",
     "Update connector pin terminal": "G91",
     "Variant Text...": "G104",
@@ -199,6 +198,7 @@ EMPTY_RELATED = {
 ACTIVE_LABEL_ISSUES = {
     "Unconnect Keep Signals": "G76",
     "Unconnect Keep Signal": "G76",
+    "Unconnect Delete Signals": "G76",
     "Unconnect Delete Signal": "G76",
     "Modify": "G78",
     "Graphic Properties...": "G78",
