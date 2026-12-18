@@ -282,6 +282,10 @@ pub struct App {
     pub(crate) tree_props: bool,
     /// Tree Control Properties being edited (tab, given structure, hierarchies)
     pub(crate) tree_draft: Option<crate::trees::TreeDraft>,
+    /// B8 / G80: sheets or devices waiting for the Delete query
+    pub(crate) tree_delete: Option<crate::trees::TreeDelete>,
+    /// "Don't show this message again" in the Delete query (kept per user)
+    pub(crate) skip_delete_query: bool,
     /// a PDF just written, waiting for "Show the exported PDF file?"
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) pdf_written: Option<std::path::PathBuf>,
@@ -621,6 +625,8 @@ impl App {
             print_mode: false,
             tree_props: false,
             tree_draft: None,
+            tree_delete: None,
+            skip_delete_query: crate::prefs::load("skip_delete_query").unwrap_or(false),
             pdf_written: None,
             close_ok: false,
             cur_sheet,
@@ -2425,20 +2431,6 @@ impl App {
         }
     }
 
-    pub(crate) fn delete_sheet(&mut self) {
-        if self.project.sheets.len() <= 1 || self.project.sheet(self.cur_sheet).is_none() {
-            return;
-        }
-        self.checkpoint();
-        let id = self.cur_sheet;
-        self.project.clear_sheet_content(id);
-        self.project.sheets.retain(|s| s.id != id);
-        self.open_sheets.retain(|x| *x != id);
-        self.project.touch();
-        self.ensure_sheet();
-        self.log("I - Sheet deleted; its symbols are now unplaced");
-    }
-
     pub(crate) fn zoom_by(&mut self, f: f32) {
         self.zoom = (self.zoom * f).clamp(0.4, 60.0);
     }
@@ -3837,6 +3829,86 @@ mod tests {
         assert_eq!(app.project.sheets.len(), 4);
         assert_eq!(app.project.frame.name, other);
         assert!(app.undo.is_empty() && app.path.is_none());
+    }
+
+    #[test]
+    fn b8_delete_in_a_focused_sheets_tree_removes_the_picked_sheet_not_the_drawing_selection() {
+        use crate::keymap::Cmd;
+        use crate::trees::TreeDelete;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.skip_delete_query = false;
+        let sid = |app: &super::App, n: &str| app.project.sheets.iter().find(|s| s.name == n).unwrap().id;
+        let (s1, s2) = (sid(&app, "1"), sid(&app, "2"));
+        app.goto_sheet(s2);
+        app.select_all();
+        let on2 = |app: &super::App| app.project.gates.values().filter(|g| g.sheet == Some(s2)).count();
+        let before = on2(&app);
+        assert!(before > 0);
+        // sheet 1 picked in the tree, focus in the tree, Delete
+        app.left_tab = super::LeftTab::Sheet;
+        app.tree_focus = true;
+        app.tree_pick = Some(super::TreePick::Sheet(s1));
+        app.sheet_sel = [s1].into_iter().collect();
+        app.run_key_cmd(Cmd::Delete, true, &ctx);
+        assert_eq!(on2(&app), before, "the drawing's selection is untouched");
+        assert_eq!(app.tree_delete, Some(TreeDelete::Sheets(vec![s1])), "the query asks first (G80)");
+        // Ctrl+C / Ctrl+X in the tree do not touch the drawing either
+        app.run_key_cmd(Cmd::Cut, true, &ctx);
+        assert_eq!(on2(&app), before);
+        // Yes
+        let req = app.tree_delete.take().unwrap();
+        app.perform_tree_delete(req);
+        assert!(app.project.sheet(s1).is_none() && app.project.sheet(s2).is_some());
+        assert_eq!(on2(&app), before);
+        app.do_undo();
+        assert!(app.project.sheet(s1).is_some(), "one undo step brings it back");
+        // a folder picked: nothing is deleted
+        app.tree_folder = Some((super::LeftTab::Sheet, String::new(), None));
+        app.run_key_cmd(Cmd::Delete, true, &ctx);
+        assert!(app.tree_delete.is_none());
+        app.tree_folder = None;
+        // the drawing still deletes its selection when it has the focus
+        app.tree_focus = false;
+        app.goto_sheet(s2);
+        app.select_all();
+        app.run_key_cmd(Cmd::Delete, true, &ctx);
+        assert!(on2(&app) < before);
+    }
+
+    #[test]
+    fn b8_g85_delete_in_the_devices_tree_takes_unplaced_devices_only() {
+        use crate::keymap::Cmd;
+        use crate::trees::TreeDelete;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.skip_delete_query = false;
+        let k1 = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        app.left_tab = super::LeftTab::Devices;
+        app.tree_focus = true;
+        app.tree_pick = Some(super::TreePick::Device(k1));
+        app.run_key_cmd(Cmd::Delete, true, &ctx);
+        assert!(app.tree_delete.is_none(), "a placed device needs Delete Forced");
+        assert!(app.messages.last().unwrap().starts_with("W - "));
+        for g in app.project.gates.values_mut().filter(|g| g.device == k1) {
+            g.sheet = None;
+        }
+        app.run_key_cmd(Cmd::Delete, true, &ctx);
+        assert_eq!(app.tree_delete, Some(TreeDelete::Devices(vec![k1])));
+        let req = app.tree_delete.take().unwrap();
+        app.perform_tree_delete(req);
+        assert!(!app.project.devices.contains_key(&k1));
+        // "Don't show this message again": straight through
+        app.do_undo();
+        app.skip_delete_query = true;
+        app.tree_pick = Some(super::TreePick::Device(k1));
+        app.run_key_cmd(Cmd::Delete, true, &ctx);
+        assert!(app.tree_delete.is_none() && !app.project.devices.contains_key(&k1));
+        // the last sheet stays
+        let all: Vec<_> = app.project.sheets.iter().map(|s| s.id).collect();
+        let n = all.len();
+        app.request_tree_delete(TreeDelete::Sheets(all));
+        assert_eq!(app.project.sheets.len(), n, "deleting every sheet is refused");
     }
 
     #[test]

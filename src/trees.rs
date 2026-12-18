@@ -71,6 +71,8 @@ pub(crate) enum SheetDrop {
 enum DevCmd {
     /// select a device or symbol in the tree (the Preview shows it), no jump
     Pick(TreePick),
+    /// a folder that names no = / + picked: nothing stays picked (B8)
+    PickNone,
     Goto(Id),
     Place(Id),
     OneByOne,
@@ -79,6 +81,8 @@ enum DevCmd {
     Props(Id),
     Table,
     Delete(Id),
+    /// G85: Delete, for a device with no placed symbol
+    DeleteUnplaced(Id),
     Copy(Id),
     Highlight(Id),
     TermReport,
@@ -325,6 +329,14 @@ fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
     // code (document) starts open, so its sheets show once its =HLA is opened
     let open = ui.data_mut(|d| *d.get_temp_mut_or(id, key.contains('|')));
     (id, open)
+}
+
+/// What Delete in a tree removes, once the query is answered (B8, G80).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TreeDelete {
+    Sheets(Vec<Id>),
+    /// devices none of whose symbols is placed (G85; placed ones need Delete Forced)
+    Devices(Vec<Id>),
 }
 
 /// Tree Control Properties being edited: the tree shown, the given structure and every tree's
@@ -1096,6 +1108,13 @@ impl App {
         if select_all {
             self.sheet_sel = self.project.sheets.iter().map(|s| s.id).collect();
         }
+        if let Some(Some(_)) = &new_folder_sel {
+            // a folder picked replaces the sheet pick (B8: Delete must not hit a sheet picked before)
+            self.sheet_sel.clear();
+            if matches!(self.tree_pick, Some(TreePick::Sheet(_))) {
+                self.tree_pick = None;
+            }
+        }
         if let Some(f) = &new_folder_sel {
             // an =HLA folder picked: F2 renames it
             self.tree_folder = f.as_ref().filter(|k| k.starts_with('h') && folder_code(k).is_none()).and_then(|k| areas.get(k)).map(|(h, _)| (LeftTab::Sheet, h.clone(), None));
@@ -1170,20 +1189,11 @@ impl App {
             Some(SheetCmd::Print) => self.print_dialog(),
             Some(SheetCmd::Delete) => {
                 let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
-                    self.sheet_sel.iter().copied().collect()
-                } else if self.cur_sheet != 0 {
-                    vec![self.cur_sheet]
+                    self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()
                 } else {
-                    vec![]
+                    vec![self.cur_sheet]
                 };
-                for id in ids {
-                    if self.project.sheets.len() > 1 {
-                        self.cur_sheet = id;
-                        self.delete_sheet();
-                    }
-                }
-                self.sheet_sel.clear();
-                self.ensure_sheet();
+                self.request_tree_delete(TreeDelete::Sheets(ids));
             }
             Some(SheetCmd::Props(id)) => {
                 self.checkpoint();
@@ -1459,6 +1469,7 @@ impl App {
                 let r = row(ui, ind, Some(open), Icon::Folder, &folder_label(st, key, &sub.value), "", "", false).on_hover_text(key.label());
                 if r.clicked() {
                     ui.data_mut(|d| d.insert_temp(k, !open));
+                    *cmd = Some(DevCmd::PickNone);
                 }
                 r.context_menu(|ui| {
                     if item(ui, "Device Table...", "", true) {
@@ -1523,6 +1534,7 @@ impl App {
             let r = row(ui, 16.0, Some(open), Icon::Folder, &format!("{}{}", sep.sep_dev, l), "", "", false);
             if r.clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !open));
+                *cmd = Some(DevCmd::PickNone);
             }
             if !open {
                 continue;
@@ -2078,6 +2090,9 @@ impl App {
             if item(ui, "Copy", "Ctrl+C", gates.iter().any(|g| g.sheet.is_some())) {
                 *cmd = Some(DevCmd::Copy(id));
             }
+            if item(ui, "Delete", "Delete", gates.iter().all(|g| g.sheet.is_none())) {
+                *cmd = Some(DevCmd::DeleteUnplaced(id));
+            }
             if item(ui, "Delete Forced", "", true) {
                 *cmd = Some(DevCmd::Delete(id));
             }
@@ -2324,6 +2339,11 @@ impl App {
             }
             DevCmd::FolderRenameDone(t, name) => self.finish_tree_rename(t, name),
             DevCmd::PickFolder(h, l) => self.tree_folder = Some((LeftTab::Devices, h, l)),
+            DevCmd::PickNone => {
+                self.tree_folder = None;
+                self.tree_pick = None;
+                self.dev_sel.clear();
+            }
             DevCmd::RenameDone(id, name) => self.finish_tree_rename(TreeRename::Device(id), name),
             DevCmd::StripProps(n, h, l) => {
                 self.project.sync_strips();
@@ -2463,6 +2483,7 @@ impl App {
                 self.log(format!("I - Device {name} deleted with {placed} placed symbol(s)"));
                 self.log_reconnect(closed);
             }
+            DevCmd::DeleteUnplaced(d) => self.request_tree_delete(TreeDelete::Devices(vec![d])),
             DevCmd::Copy(d) => {
                 let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
                 if let Some(first) = gates.first() {
@@ -2539,6 +2560,158 @@ impl App {
 
 impl App {
     /// Tree Control Properties (G17): structure folders or the flat template layout.
+    /// Delete pressed while the Sheets, Devices or Signals tree has the focus (B8): the
+    /// sheets or devices picked there, never the drawing's selection. Returns whether the key
+    /// was for the tree (it always is while the tree has the focus).
+    pub(crate) fn tree_delete_key(&mut self) -> bool {
+        if self.tree_folder.as_ref().map(|f| f.0 == self.left_tab).unwrap_or(false) {
+            self.log("W - Delete removes sheets and devices, not folders: pick them in the folder");
+            return true;
+        }
+        match self.left_tab {
+            LeftTab::Sheet => {
+                let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
+                    self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()
+                } else {
+                    match self.tree_pick {
+                        Some(TreePick::Sheet(id)) => vec![id],
+                        _ => vec![],
+                    }
+                };
+                if ids.is_empty() {
+                    self.log("W - Pick the sheets to delete in the Sheets tree");
+                } else {
+                    self.request_tree_delete(TreeDelete::Sheets(ids));
+                }
+            }
+            LeftTab::Devices => {
+                let mut ids: Vec<Id> = match self.tree_pick {
+                    Some(TreePick::Device(id)) => vec![id],
+                    Some(TreePick::Gate(g)) => self.project.gates.get(&g).map(|g| vec![g.device]).unwrap_or_default(),
+                    _ => vec![],
+                };
+                for id in &self.dev_sel {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+                let placed: Vec<String> = ids
+                    .iter()
+                    .filter(|id| self.project.device_gates(**id).iter().any(|g| g.sheet.is_some()))
+                    .filter_map(|id| self.project.devices.get(id).map(|d| self.project.designation(d)))
+                    .collect();
+                if !placed.is_empty() {
+                    self.log(format!("W - {} has placed symbols: Delete Forced (right-click) removes it with them", placed.join(", ")));
+                } else if ids.is_empty() {
+                    self.log("W - Pick the devices to delete in the Devices tree");
+                } else {
+                    self.request_tree_delete(TreeDelete::Devices(ids));
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Ask before deleting (E³'s query, G80), unless "Don't show this message again" was set.
+    pub(crate) fn request_tree_delete(&mut self, req: TreeDelete) {
+        if let TreeDelete::Sheets(ids) = &req {
+            let left = self.project.sheets.iter().filter(|s| !ids.contains(&s.id)).count();
+            if ids.is_empty() || left == 0 {
+                self.log("W - A project keeps at least one sheet");
+                return;
+            }
+        }
+        if self.skip_delete_query {
+            self.perform_tree_delete(req);
+        } else {
+            self.tree_delete = Some(req);
+        }
+    }
+
+    fn tree_delete_names(&self, req: &TreeDelete) -> Vec<String> {
+        match req {
+            TreeDelete::Sheets(ids) => ids.iter().filter_map(|id| self.project.sheet(*id)).map(|s| s.name.clone()).collect(),
+            TreeDelete::Devices(ids) => ids.iter().filter_map(|id| self.project.devices.get(id)).map(|d| self.project.designation(d)).collect(),
+        }
+    }
+
+    pub(crate) fn perform_tree_delete(&mut self, req: TreeDelete) {
+        let names = self.tree_delete_names(&req);
+        match req {
+            TreeDelete::Sheets(ids) => {
+                let ids: Vec<Id> = ids.into_iter().filter(|id| self.project.sheet(*id).is_some()).collect();
+                if ids.is_empty() || ids.len() >= self.project.sheets.len() {
+                    return;
+                }
+                self.checkpoint();
+                for id in &ids {
+                    self.project.clear_sheet_content(*id);
+                }
+                self.project.sheets.retain(|s| !ids.contains(&s.id));
+                self.open_sheets.retain(|x| !ids.contains(x));
+                self.sheet_sel.clear();
+                if matches!(self.tree_pick, Some(TreePick::Sheet(id)) if ids.contains(&id)) {
+                    self.tree_pick = None;
+                }
+                self.project.touch();
+                self.ensure_sheet();
+                self.log(format!("I - Sheet(s) {} deleted; their symbols are now unplaced", names.join(", ")));
+            }
+            TreeDelete::Devices(ids) => {
+                let ids: Vec<Id> = ids.into_iter().filter(|id| self.project.devices.contains_key(id) && self.project.device_gates(*id).iter().all(|g| g.sheet.is_none())).collect();
+                if ids.is_empty() {
+                    return;
+                }
+                self.checkpoint();
+                for id in &ids {
+                    self.project.delete_device(*id);
+                }
+                self.dev_sel.clear();
+                self.tree_pick = None;
+                self.project.touch();
+                self.log(format!("I - Device(s) {} deleted", names.join(", ")));
+            }
+        }
+    }
+
+    /// The Delete query: Yes / No, and "Don't show this message again" (kept per user).
+    pub(crate) fn tree_delete_window(&mut self, ctx: &egui::Context) {
+        let Some(req) = self.tree_delete.clone() else { return };
+        let names = self.tree_delete_names(&req);
+        let what = match &req {
+            TreeDelete::Sheets(_) if names.len() == 1 => format!("Delete sheet {}?", names[0]),
+            TreeDelete::Sheets(_) => format!("Delete {} sheets ({})?", names.len(), names.join(", ")),
+            TreeDelete::Devices(_) if names.len() == 1 => format!("Delete device {}?", names[0]),
+            TreeDelete::Devices(_) => format!("Delete {} devices ({})?", names.len(), names.join(", ")),
+        };
+        let note = match &req {
+            TreeDelete::Sheets(_) => "The symbols on it become unplaced devices.",
+            TreeDelete::Devices(_) => "None of its symbols is placed.",
+        };
+        let mut open = true;
+        let mut answer = None;
+        let mut skip = self.skip_delete_query;
+        crate::dialog::Dialog::new("Delete").open(&mut open).resizable(false).default_width(340.0).show(ctx, |ui| {
+            ui.label(&what);
+            ui.label(egui::RichText::new(note).weak());
+            ui.add_space(6.0);
+            ui.checkbox(&mut skip, "Don't show this message again");
+            ui.add_space(6.0);
+            answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true)]);
+        });
+        if skip != self.skip_delete_query {
+            self.skip_delete_query = skip;
+            crate::prefs::store("skip_delete_query", &skip);
+        }
+        if answer.is_some() || !open {
+            self.tree_delete = None;
+        }
+        if answer == Some(0) {
+            self.perform_tree_delete(req);
+        }
+    }
+
     pub(crate) fn tree_props_window(&mut self, ctx: &egui::Context) {
         use crate::treecfg::{attr_keys, keys_for, presets, INFO_BUILTIN, MAX_LEVELS};
         if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(TREE_PROPS_REQ))).unwrap_or(false) {

@@ -89,7 +89,7 @@ Each item: **expected** (E³ behaviour and its source) · **now** (Ohmline) · *
 | G58 | Documents within a project: kind, number, "Sheet 3+" / "5 Sh." per document | **FIXED** (18 Dec 2026) — `Sheet.doc_kind` / `Sheet.document`, `settings.doc_paging`, `settings.report_prefixes`; tests `g58_*` |
 | G59 | Cross-references to sheet and column only (`/RA1.7`) | **FIXED** (18 Dec 2026) — `settings.xref_column_only`, `Project::cell_ref`; test `g59_*` |
 | G60–G74 | Report layouts and drawing details of the reference ELCAD sets | **Open** — rows in `docs/17_ELCAD_REFERENCE_GAP_LOG.md` |
-| B8, G75–G96 | Project window against E³: tree keys (B8), copy / paste of sheets and structure parts, empty =HLA / +LOC nodes, Structure Node Properties, folder commands, Sheet Table, user trees, tree filter | **Open** — rows in `docs/18_PROJECT_TREE_AUDIT.md` |
+| B8, G75–G96 | Project window against E³: tree keys (B8), copy / paste of sheets and structure parts, empty =HLA / +LOC nodes, Structure Node Properties, folder commands, Sheet Table, user trees, tree filter | **Open**, except B8, G80 and G85 (fixed 18 Dec 2026) — rows in `docs/18_PROJECT_TREE_AUDIT.md` |
 
 ### P5 – decisions for the user before any code
 

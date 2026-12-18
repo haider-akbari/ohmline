@@ -109,7 +109,7 @@ Status: **G57 fixed** (2026-12-18, PR #60). File ▸ New ▸ *DACI panel* brings
 
 ## Project window round (B8, G75–G96)
 
-The Sheets, Devices and Signals trees, Tree Control Properties, sheet management and =HLA / +LOC management were audited against the E³ help on 2026-12-18. Rows, evidence and the suggested order are in [18_PROJECT_TREE_AUDIT.md](18_PROJECT_TREE_AUDIT.md). P1: **B8** (Delete / Ctrl+C / Ctrl+V with the tree focused act on the drawing selection; checked in the web app), **G75** (copy / paste of sheets and structure parts), **G76** (empty =HLA / +LOC folders). All open.
+The Sheets, Devices and Signals trees, Tree Control Properties, sheet management and =HLA / +LOC management were audited against the E³ help on 2026-12-18. Rows, evidence and the suggested order are in [18_PROJECT_TREE_AUDIT.md](18_PROJECT_TREE_AUDIT.md). P1: **B8** (Delete / Ctrl+C / Ctrl+V with the tree focused acted on the drawing selection), **G75** (copy / paste of sheets and structure parts), **G76** (empty =HLA / +LOC folders). **B8, G80 and G85 fixed** (2026-12-18); the rest are open.
 
 ## Full bug and dead-code audit (C, H, M, L items)
 
