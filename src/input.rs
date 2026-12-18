@@ -1401,7 +1401,8 @@ impl App {
                                 } else {
                                     (String::new(), String::new())
                                 };
-                                self.project.init_area(dev, &hla, &loc);
+                                // from the component database: always a new device / strip
+                                self.project.init_new_device(dev, &hla, &loc);
                                 if let Some(gid) = self.project.device_gates(dev).first().map(|g| g.id) {
                                     let gi = self.project.gates.get_mut(&gid).unwrap();
                                     gi.sheet = Some(self.cur_sheet);

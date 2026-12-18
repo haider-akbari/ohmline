@@ -2533,6 +2533,31 @@ mod tests {
     }
 
     #[test]
+    fn a_device_from_the_database_takes_a_designation_unused_in_its_hla() {
+        let lib = crate::seed::library();
+        let mut p = Project::new("New devices");
+        p.add_sheet("1", "Circuit", DocType::Schematic);
+        let mut place = |p: &mut Project, comp: &str, hla: &str, loc: &str| {
+            p.import_component(&lib, comp, 1);
+            let id = p.create_device(comp, 1).unwrap();
+            p.init_new_device(id, hla, loc);
+            let d = &p.devices[&id];
+            let term = p.device_comp(d).unwrap().kind == CompKind::Terminal;
+            if term { format!("{}:{}", p.designation(d), p.pin_name(d, 1)) } else { p.designation(d) }
+        };
+        // each terminal from the database starts a new strip
+        assert_eq!(place(&mut p, "TB-2.5-GY", "A1", ""), "=A1-X1:1");
+        assert_eq!(place(&mut p, "TB-2.5-GY", "A1", ""), "=A1-X2:1");
+        // unused in the =HLA, whatever the location
+        assert_eq!(place(&mut p, "CTR-09-24DC", "A1", "CAB"), "=A1+CAB-K1");
+        assert_eq!(place(&mut p, "CTR-09-24DC", "A1", "DESK"), "=A1+DESK-K2");
+        assert_eq!(place(&mut p, "TB-2.5-GY", "A1", "DESK"), "=A1+DESK-X3:1");
+        // another =HLA counts on its own
+        assert_eq!(place(&mut p, "CTR-09-24DC", "B1", ""), "=B1-K1");
+        assert_eq!(place(&mut p, "TB-2.5-GY", "B1", ""), "=B1-X1:1");
+    }
+
+    #[test]
     fn g29_first_placement_takes_the_first_free_tag() {
         let lib = crate::seed::library();
         let mut p = Project::new("First placement");
