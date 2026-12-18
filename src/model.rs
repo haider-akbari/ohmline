@@ -1274,6 +1274,10 @@ pub struct Settings {
     /// G17: how the Sheets and Devices trees are laid out (Tree Control Properties).
     #[serde(default)]
     pub tree_layout: TreeLayout,
+    /// The user-defined hierarchy of the Sheets, Devices and Signals trees (Tree Control
+    /// Properties ▸ Sorting: "Sort by" keys instead of the given structure).
+    #[serde(default)]
+    pub trees: TreeConfigs,
     /// G18: layout of the generated bill-of-material sheets.
     #[serde(default)]
     pub bom_layout: BomLayout,
@@ -1313,6 +1317,116 @@ pub enum TreeLayout {
     #[default]
     Structure,
     Flat,
+}
+
+/// A project tree (left pane tab) whose hierarchy can be defined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeKind {
+    #[default]
+    Sheets,
+    Devices,
+    Signals,
+}
+
+/// What a level of a user-defined tree groups by (E³: Tree Control Properties ▸ Sorting ▸
+/// Sort by 1.–5. Key).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeKey {
+    /// higher level assignment (=)
+    Hla,
+    /// location (+)
+    Loc,
+    /// sheet code (document: AC of AC1 … ACn)
+    SheetCode,
+    /// kind of document (A, B, S, T …)
+    DocKind,
+    Characteristic,
+    /// schematic, cover or generated list
+    SheetType,
+    /// a sheet attribute's entry
+    SheetAttr(String),
+    /// the device's letter code (-K, -Q, -X …)
+    LetterCode,
+    /// device, terminal, cable, signal reference …
+    CompKind,
+    Manufacturer,
+    PartNumber,
+    /// the component's first class (library folder)
+    Class,
+    Function,
+    /// project option (G39)
+    ProjectOption,
+    /// a device attribute's entry
+    DevAttr(String),
+    /// the signal name up to its first digit (L of L1, L2, L3)
+    SignalPrefix,
+    /// named by the user or numbered automatically
+    SignalKind,
+    /// the sheet the signal first appears on
+    SignalSheet,
+}
+
+/// One level of a user-defined tree: its key and the order of its folders.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeLevel {
+    pub key: TreeKey,
+    /// folders in descending order
+    #[serde(default)]
+    pub desc: bool,
+}
+
+/// Which objects a tree lists (E³: Tree Control Properties ▸ General ▸ Placement).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreePlacement {
+    #[default]
+    All,
+    Placed,
+    Unplaced,
+}
+
+/// How one project tree is built.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TreeConfig {
+    /// Sort by the levels below (true) or use the given structure (`Settings::tree_layout`).
+    #[serde(default)]
+    pub sort_by: bool,
+    /// Up to five levels, outermost first.
+    #[serde(default)]
+    pub levels: Vec<TreeLevel>,
+    /// Devices tree: all devices, or only placed / unplaced ones.
+    #[serde(default)]
+    pub placement: TreePlacement,
+    /// Devices tree: what the info column shows ("" nothing, or an attribute name).
+    #[serde(default)]
+    pub info: String,
+}
+
+/// The hierarchy of each project tree.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TreeConfigs {
+    #[serde(default)]
+    pub sheets: TreeConfig,
+    #[serde(default)]
+    pub devices: TreeConfig,
+    #[serde(default)]
+    pub signals: TreeConfig,
+}
+
+impl TreeConfigs {
+    pub fn of(&self, k: TreeKind) -> &TreeConfig {
+        match k {
+            TreeKind::Sheets => &self.sheets,
+            TreeKind::Devices => &self.devices,
+            TreeKind::Signals => &self.signals,
+        }
+    }
+    pub fn of_mut(&mut self, k: TreeKind) -> &mut TreeConfig {
+        match k {
+            TreeKind::Sheets => &mut self.sheets,
+            TreeKind::Devices => &mut self.devices,
+            TreeKind::Signals => &mut self.signals,
+        }
+    }
 }
 
 /// Bill-of-material sheet layout (G18).
@@ -1439,6 +1553,7 @@ impl Default for Settings {
             serial_reports: vec![],
             terminal_plan_jumpers: true,
             tree_layout: TreeLayout::Structure,
+            trees: TreeConfigs::default(),
             bom_layout: BomLayout::PerLocation,
             reports_per_hla: true,
             line_weight: default_line_weight(),

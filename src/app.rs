@@ -280,6 +280,8 @@ pub struct App {
     pub(crate) print_mode: bool,
     /// Tree Control Properties dialog open (G17).
     pub(crate) tree_props: bool,
+    /// Tree Control Properties being edited (tab, given structure, hierarchies)
+    pub(crate) tree_draft: Option<crate::trees::TreeDraft>,
     /// a PDF just written, waiting for "Show the exported PDF file?"
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) pdf_written: Option<std::path::PathBuf>,
@@ -618,6 +620,7 @@ impl App {
             save_tpl: None,
             print_mode: false,
             tree_props: false,
+            tree_draft: None,
             pdf_written: None,
             close_ok: false,
             cur_sheet,
@@ -3834,6 +3837,39 @@ mod tests {
         assert_eq!(app.project.sheets.len(), 4);
         assert_eq!(app.project.frame.name, other);
         assert!(app.undo.is_empty() && app.path.is_none());
+    }
+
+    #[test]
+    fn every_tree_preset_draws_the_sheets_devices_and_signals_trees() {
+        use crate::model::{TreeKind, TreePlacement};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        assert!(!app.project.sheets.is_empty() && !app.project.devices.is_empty());
+        let draw = |app: &mut super::App| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                app.left_panel(ui);
+                let ctx = ui.ctx().clone();
+                app.tree_props_window(&ctx);
+            });
+            out.textures_delta.clear();
+        };
+        app.tree_props = true;
+        for (kind, tab) in [(TreeKind::Sheets, super::LeftTab::Sheet), (TreeKind::Devices, super::LeftTab::Devices), (TreeKind::Signals, super::LeftTab::Signals)] {
+            app.left_tab = tab;
+            app.tree_draft = None;
+            draw(&mut app);
+            assert_eq!(app.tree_draft.as_ref().map(|d| d.tab), Some(kind), "the dialog opens on the tree shown");
+            for (_, lv) in crate::treecfg::presets(kind) {
+                let c = app.project.settings.trees.of_mut(kind);
+                c.sort_by = true;
+                c.levels = lv;
+                c.placement = TreePlacement::Placed;
+                c.info = "Manufacturer".into();
+                draw(&mut app);
+                draw(&mut app);
+            }
+        }
+        assert!(app.tree_props, "drawing leaves the dialog open");
     }
 
     #[test]
