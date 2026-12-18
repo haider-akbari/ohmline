@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /*
-  Builds the password-protected web app for GitHub Pages: site/index.html + site/app.bin.
+  Builds the password-protected web app for GitHub Pages: site/index.html + site/app.bin, plus
+  the app manifest and icons (unencrypted: they let browsers install the page as an app).
 
   The whole web app built in dist/ (ohmline.js, ohmline_bg.wasm and the fsa.js snippet) is packed
   into one payload and encrypted with AES-256-GCM under a key derived from the password with
@@ -66,5 +67,9 @@ const b64 = u8 => Buffer.from(u8).toString('base64');
   fs.mkdirSync(SITE, { recursive: true });
   fs.writeFileSync(path.join(SITE, 'index.html'), page);
   fs.writeFileSync(path.join(SITE, 'app.bin'), ct);
+  // the manifest and icons make the page installable as an app; they hold no code, so they are
+  // published as they are (the browser reads them before the password is asked)
+  fs.copyFileSync(path.join(DIST, 'manifest.webmanifest'), path.join(SITE, 'manifest.webmanifest'));
+  fs.cpSync(path.join(DIST, 'icons'), path.join(SITE, 'icons'), { recursive: true });
   console.log(`locked web app written: ${path.relative(ROOT, SITE)}/index.html + app.bin (${(ct.length / 1048576).toFixed(2)} MiB)`);
 })().catch(e => { console.error(e); process.exit(1); });

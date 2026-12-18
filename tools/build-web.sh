@@ -13,7 +13,9 @@ wasm-bindgen --target web --no-typescript --out-dir dist --out-name ohmline \
 if command -v wasm-opt >/dev/null; then
   wasm-opt -Oz -o dist/ohmline_bg.wasm dist/ohmline_bg.wasm
 fi
-cp web/index.html dist/
+cp web/index.html web/manifest.webmanifest dist/
+# app icons (installable web app); the .svg sources of the PNGs stay in web/icons too
+cp -r web/icons dist/
 echo "Web app built in dist/ ($(du -sh dist | cut -f1))"
 if [[ "${1:-}" == "--serve" ]]; then
   echo "Serving on http://localhost:8080"
