@@ -1082,8 +1082,14 @@ impl App {
                         let h = self.hit(mm);
                         // U5: Ctrl+click on a symbol also shows its device in the Devices tree
                         if resp.ctx.input(|i| i.modifiers.command) {
-                            if let Some(Sel::Gate(g) | Sel::Label(g, _)) = h {
-                                self.reveal_device(g);
+                            match h {
+                                Some(Sel::Gate(g) | Sel::Label(g, _)) => self.reveal_device(g),
+                                // an empty part of the sheet shows the sheet in the Sheets tree
+                                None => {
+                                    self.left_tab = LeftTab::Sheet;
+                                    self.reveal_sheet = Some(self.cur_sheet);
+                                }
+                                _ => {}
                             }
                         }
                         if ctrl_held {
@@ -1395,7 +1401,8 @@ impl App {
                                 } else {
                                     (String::new(), String::new())
                                 };
-                                self.project.init_area(dev, &hla, &loc);
+                                // from the component database: always a new device / strip
+                                self.project.init_new_device(dev, &hla, &loc);
                                 if let Some(gid) = self.project.device_gates(dev).first().map(|g| g.id) {
                                     let gi = self.project.gates.get_mut(&gid).unwrap();
                                     gi.sheet = Some(self.cur_sheet);

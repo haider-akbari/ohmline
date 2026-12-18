@@ -399,6 +399,8 @@ pub struct App {
     pub(crate) dev_tree_sel: Vec<Id>,
     /// U5: a device the Devices tree opens its folders for and scrolls to on its next draw.
     pub(crate) reveal_dev: Option<Id>,
+    /// A sheet the Sheets tree opens its folders for and scrolls to on its next draw.
+    pub(crate) reveal_sheet: Option<Id>,
     /// Devices selected in the Devices tree (Ctrl+click adds).
     pub(crate) dev_sel: std::collections::BTreeSet<Id>,
     /// Devices being dragged in the Devices tree.
@@ -687,6 +689,7 @@ impl App {
             new_sheet: None,
             dev_tree_sel: vec![],
             reveal_dev: None,
+            reveal_sheet: None,
             dev_sel: Default::default(),
             dev_drag: None,
             folder_edit: None,

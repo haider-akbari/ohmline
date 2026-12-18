@@ -2533,6 +2533,31 @@ mod tests {
     }
 
     #[test]
+    fn a_device_from_the_database_takes_a_designation_unused_in_its_hla() {
+        let lib = crate::seed::library();
+        let mut p = Project::new("New devices");
+        p.add_sheet("1", "Circuit", DocType::Schematic);
+        let mut place = |p: &mut Project, comp: &str, hla: &str, loc: &str| {
+            p.import_component(&lib, comp, 1);
+            let id = p.create_device(comp, 1).unwrap();
+            p.init_new_device(id, hla, loc);
+            let d = &p.devices[&id];
+            let term = p.device_comp(d).unwrap().kind == CompKind::Terminal;
+            if term { format!("{}:{}", p.designation(d), p.pin_name(d, 1)) } else { p.designation(d) }
+        };
+        // each terminal from the database starts a new strip
+        assert_eq!(place(&mut p, "TB-2.5-GY", "A1", ""), "=A1-X1:1");
+        assert_eq!(place(&mut p, "TB-2.5-GY", "A1", ""), "=A1-X2:1");
+        // unused in the =HLA, whatever the location
+        assert_eq!(place(&mut p, "CTR-09-24DC", "A1", "CAB"), "=A1+CAB-K1");
+        assert_eq!(place(&mut p, "CTR-09-24DC", "A1", "DESK"), "=A1+DESK-K2");
+        assert_eq!(place(&mut p, "TB-2.5-GY", "A1", "DESK"), "=A1+DESK-X3:1");
+        // another =HLA counts on its own
+        assert_eq!(place(&mut p, "CTR-09-24DC", "B1", ""), "=B1-K1");
+        assert_eq!(place(&mut p, "TB-2.5-GY", "B1", ""), "=B1-X1:1");
+    }
+
+    #[test]
     fn g29_first_placement_takes_the_first_free_tag() {
         let lib = crate::seed::library();
         let mut p = Project::new("First placement");
@@ -4395,5 +4420,49 @@ mod shown_attr_tests {
         assert_eq!(back.gates[0].ref_slots, comp.gates[0].ref_slots);
         assert_eq!(back.gates[0].editor_pos, Some([10.0, 20.0]));
         assert!(back.gates[0].is_master_role);
+    }
+}
+
+#[cfg(test)]
+mod revision_title_block_tests {
+    use super::*;
+    use crate::render::{Pen, Rgb};
+    struct Texts(Vec<String>);
+    impl Pen for Texts {
+        fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb) {}
+        fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn text(&mut self, _: [f32; 2], _: f32, s: &str, _: Align, _: bool, _: Rgb, _: bool) {
+            self.0.push(s.to_string());
+        }
+    }
+    #[test]
+    fn clear_all_releases_leaves_no_revision_row_in_the_daci_title_block() {
+        use crate::revision::ReleaseKind;
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        assert_eq!(p.frame.name, "DACI A3");
+        let texts = |p: &Project| {
+            let s = p.sheets.iter().find(|s| s.doc_type == DocType::Schematic).unwrap().id;
+            let mut t = Texts(vec![]);
+            crate::render::draw_sheet(p, &compute(p), s, &mut t);
+            t.0
+        };
+        p.release(ReleaseKind::Project, "First", "QA").unwrap();
+        let g = p.gates.values().find(|g| g.sheet.is_some()).unwrap().id;
+        p.gates.get_mut(&g).unwrap().x += 8.0;
+        p.release(ReleaseKind::Modification, "Moved", "QA").unwrap();
+        let t = texts(&p);
+        assert!(t.iter().any(|x| x == "Moved") && t.iter().any(|x| x == "2.1"), "{t:?}");
+        p.clear_releases();
+        let t = texts(&p);
+        // no release text, index or name is left in the revision rows
+        for gone in ["Moved", "First", "For Info.", "QA", "1.0", "2.0", "2.1"] {
+            assert!(!t.iter().any(|x| x == gone), "{gone} still drawn: {t:?}");
+        }
+        assert!(p.sheet_history(&p.sheets[1]).is_empty());
+        // the sheet's own issue still names it
+        let s = p.sheets[1].clone();
+        assert_eq!(crate::render::expand_frame_text(&p, &s, "{revision}"), s.issue);
     }
 }

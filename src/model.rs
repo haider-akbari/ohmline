@@ -3185,6 +3185,49 @@ impl Project {
         self.touch();
     }
 
+    /// A device dragged in from the component database is a new device: it takes the area
+    /// of where it lands and the first designation (letter code + number) no device or strip
+    /// of that =HLA uses, in any location. A terminal starts a new strip (e.g. -X2:1) rather
+    /// than joining an existing one.
+    pub fn init_new_device(&mut self, dev: Id, hla: &str, loc: &str) {
+        let Some(d) = self.devices.get(&dev) else { return };
+        let Some(c) = self.device_comp(d).cloned() else { return };
+        if c.kind == CompKind::SignalRef {
+            self.init_area(dev, hla, loc);
+            return;
+        }
+        let letter = if c.letter_code.is_empty() && c.kind == CompKind::Terminal { "X".to_string() } else { c.letter_code.clone() };
+        let name = self.next_free_name_in_hla(&letter, hla, dev);
+        if let Some(d) = self.devices.get_mut(&dev) {
+            d.name = name;
+            d.hla = hla.to_string();
+            d.loc = loc.to_string();
+            if c.kind == CompKind::Terminal {
+                for v in d.pin_names.values_mut() {
+                    *v = "1".to_string();
+                }
+            }
+        }
+        self.touch();
+    }
+
+    /// The first `letter`+number that no device (but `except`) or strip in assignment `hla`
+    /// uses, whatever its location.
+    pub fn next_free_name_in_hla(&self, letter: &str, hla: &str, except: Id) -> String {
+        let mut used = BTreeSet::new();
+        let names = self.devices.values().filter(|d| d.id != except && d.hla == hla).map(|d| d.name.as_str()).chain(self.strips.values().filter(|s| s.hla == hla).map(|s| s.name.as_str()));
+        for n in names {
+            if let Some(Ok(k)) = n.strip_prefix(letter).map(|r| r.parse::<u32>()) {
+                used.insert(k);
+            }
+        }
+        let mut n = 1;
+        while used.contains(&n) {
+            n += 1;
+        }
+        format!("{letter}{n}")
+    }
+
     /// Devices with a symbol placed inside a field.
     pub fn devices_in_field(&self, fid: Id) -> Vec<Id> {
         let Some(f) = self.fields.get(&fid) else { return vec![] };
