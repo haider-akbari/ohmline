@@ -28,10 +28,10 @@ DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
     "src/menus.rs": (65, 61),
-    "src/trees.rs": (69, 23),
+    "src/trees.rs": (67, 21),
     "src/panels.rs": (3, 3),
 }
-EXPECTED_TOTAL = (137, 82)
+EXPECTED_TOTAL = (135, 80)
 EXPECTED_EMPTY = (6, 7)
 EXPECTED_ACTIVE = 56
 EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 2}
@@ -39,7 +39,7 @@ EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
     ("src/menus.rs", "menu_bar"): (58, 56),
     ("src/menus.rs", "e3_context_menu"): (7, 7),
-    ("src/trees.rs", "flatten"): (47, 21),
+    ("src/trees.rs", "flatten"): (45, 19),
     ("src/trees.rs", "device_menu"): (9, 9),
     ("src/trees.rs", "strip_node"): (13, 8),
     ("src/panels.rs", "signal_row"): (3, 3),
@@ -129,7 +129,6 @@ LABEL_ISSUES = {
     "Fluid Settings...": "G106",
     "Group Objects": "G94",  # trees.rs is overridden to G114
     "Group Properties...": "G94",
-    "Highlight": "G117",
     "Hoses/Tubes": "G106",
     "Ignore for Cabling Table": "G87",
     "Allow for Cabling Table": "G87",
@@ -176,7 +175,6 @@ LABEL_ISSUES = {
     "Cut External": "G117",
     "Copy": "G117",
     "Delete Forced": "G117",
-    "Rename": "G117",
 }
 
 EMPTY_RELATED = {
@@ -608,6 +606,9 @@ def active_issue(file: str, function: str, label: str) -> str | None:
     if label == "Copy":
         return "G81" if file == "src/trees.rs" else "G84"
     if label == "Highlight":
+        # the Sheets-tree folder Highlight is wired (G117 folder part, fixed)
+        if function == "flatten":
+            return None
         return "G82" if function in ("signal_tree", "signal_row") else "G117"
     if label == "Highlight Conductor Logic Lines of Signal" and function == "device_menu":
         return "G79"

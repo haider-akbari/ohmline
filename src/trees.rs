@@ -56,6 +56,13 @@ enum SheetCmd {
     NewInGroup(Id),
     /// F2 / Rename: edit the sheet's name in the tree
     Rename(Id),
+    /// G138: a folder's Open / Close: every sheet in it
+    OpenAll(Vec<Id>),
+    CloseAll(Vec<Id>),
+    /// G117: a =HLA folder's Rename (the same in-place editor as F2)
+    RenameHla(String),
+    /// G117: a folder's Highlight: every placed symbol on its sheets
+    Highlight(Vec<Id>),
 }
 
 /// Where sheets dragged in the Sheets tree are dropped.
@@ -892,11 +899,15 @@ impl App {
                             }
                         });
                         ui.separator();
-                        if item(ui, "Open", "", first.is_some()) {
-                            cmd = first.map(SheetCmd::Open);
+                        // G138: Open / Close take every sheet in the folder (guide: context menu ▸ Sheet)
+                        if item(ui, "Open", "", !members.is_empty()) {
+                            cmd = Some(SheetCmd::OpenAll(members.clone()));
                         }
                         crate::menus::planned(ui, "Open read only", "");
                         crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
+                        if item(ui, "Close", "", members.iter().any(|id| self.open_sheets.contains(id))) {
+                            cmd = Some(SheetCmd::CloseAll(members.clone()));
+                        }
                         ui.separator();
                         crate::menus::planned(ui, "Export Drawing...", "");
                         crate::menus::planned(ui, "Export DXF/DWG...", "");
@@ -913,11 +924,21 @@ impl App {
                         crate::menus::planned(ui, "Copy", "Ctrl+C");
                         crate::menus::planned(ui, "Delete Forced", "");
                         crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
-                        crate::menus::planned(ui, "Rename", "");
+                        // G117: a =HLA folder renames like F2; a sheet-code group or a sorted
+                        // folder has no name of its own to change
+                        let hla = areas.get(key).filter(|_| key.starts_with('h') && code.is_none()).map(|(h, _)| h.clone());
+                        if item(ui, "Rename", "F2", hla.is_some()) {
+                            cmd = hla.map(SheetCmd::RenameHla);
+                        }
                         if item(ui, "Renumber...", "", !with_sel.is_empty()) {
                             cmd = Some(SheetCmd::Renumber(with_sel.clone()));
                         }
-                        crate::menus::planned(ui, "Highlight", "");
+                        if item(ui, "Highlight", "", !members.is_empty()) {
+                            cmd = Some(SheetCmd::Highlight(members.clone()));
+                        }
+                        if item(ui, "Reset Highlight", "", has_hi) {
+                            cmd = Some(SheetCmd::ResetHighlight);
+                        }
                         if item(ui, "Sort", "", members.len() > 1) {
                             cmd = Some(SheetCmd::Sort(members.clone()));
                         }
@@ -1182,6 +1203,14 @@ impl App {
                 }
             }
             Some(SheetCmd::Rename(id)) => self.tree_rename = Some(TreeRename::Sheet(id)),
+            Some(SheetCmd::RenameHla(h)) => self.tree_rename = Some(TreeRename::Hla(h)),
+            Some(SheetCmd::OpenAll(ids)) => self.open_sheet_set(&ids),
+            Some(SheetCmd::CloseAll(ids)) => {
+                for id in ids {
+                    self.close_sheet(id);
+                }
+            }
+            Some(SheetCmd::Highlight(ids)) => self.highlight_sheets(&ids),
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
@@ -1876,6 +1905,28 @@ impl App {
 
     /// F2 with the tree clicked last: rename the sheet or device picked there. False when the
     /// tree shows nothing to rename (F2 then opens the properties as before).
+    /// G138: a folder's Open: every sheet of it gets a tab, the first one is shown.
+    pub(crate) fn open_sheet_set(&mut self, ids: &[Id]) {
+        let ids: Vec<Id> = ids.iter().copied().filter(|id| self.project.sheet(*id).is_some()).collect();
+        let Some(&first) = ids.first() else { return };
+        for id in &ids {
+            if !self.open_sheets.contains(id) {
+                self.open_sheets.push(*id);
+            }
+        }
+        self.goto_sheet(first);
+    }
+
+    /// G117: a folder's Highlight: the placed symbols on its sheets get the highlight frame
+    /// (E³ also asks for the colour and width; Ohmline uses its one highlight style).
+    pub(crate) fn highlight_sheets(&mut self, ids: &[Id]) {
+        let mut gates: Vec<Id> = self.project.gates.values().filter(|g| g.sheet.map(|s| ids.contains(&s)).unwrap_or(false)).map(|g| g.id).collect();
+        gates.sort();
+        let n = gates.len();
+        self.hi_gates = gates;
+        self.log(format!("I - {n} symbol(s) highlighted on {} sheet(s)", ids.len()));
+    }
+
     pub(crate) fn start_tree_rename(&mut self, ctx: &egui::Context) -> bool {
         // a rename left half-done on another item starts afresh
         ctx.data_mut(|d| d.remove::<(TreeRename, String, bool)>(egui::Id::unique(RENAME_BUF)));

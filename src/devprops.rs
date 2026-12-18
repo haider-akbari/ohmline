@@ -594,11 +594,14 @@ impl App {
         let cur = (self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some()).then_some(self.cur_sheet);
         let at = at.or(cur).or_else(|| self.project.sheets.last().map(|s| s.id));
         let base = at.and_then(|a| self.project.sheet(a)).cloned();
-        let n = self.project.sheets.iter().filter_map(|s| s.name.parse::<u32>().ok()).max().map(|m| m + 1).unwrap_or(1);
-        // U23: next to a sheet of a sheet group the new sheet takes the group's next number
+        // U23: next to a sheet of a sheet group the new sheet takes the group's next number;
+        // G139: otherwise the next number in the sheet's =HLA / +LOC
         let name = match base.as_ref().and_then(|s| s.group_code()) {
             Some(code) => self.project.next_group_name(&code, None),
-            None => n.to_string(),
+            None => match base.as_ref() {
+                Some(b) => self.project.next_sheet_number(&b.hla, &b.loc),
+                None => self.project.next_sheet_number("", ""),
+            },
         };
         self.new_sheet = Some(NewSheetDraft {
             name,

@@ -3822,6 +3822,18 @@ impl Project {
         (sep, max)
     }
 
+    /// G139: the number a new sheet in structure node =`hla` +`loc` takes: the highest number
+    /// used in that node + 1, as in E³. Sheet names stay unique in the whole project, so a
+    /// number another node already uses is skipped.
+    pub fn next_sheet_number(&self, hla: &str, loc: &str) -> String {
+        let max = self.sheets.iter().filter(|s| s.hla == hla && s.loc == loc && s.report.is_none()).filter_map(|s| s.name.parse::<u32>().ok()).max().unwrap_or(0);
+        let mut n = max + 1;
+        while self.sheets.iter().any(|s| s.name == n.to_string()) {
+            n += 1;
+        }
+        n.to_string()
+    }
+
     /// U23: the name the next sheet of sheet code `code` takes: the code, the separator its
     /// sheets use and the number after the highest one in use (AC3 after AC1, AC2).
     pub fn next_group_name(&self, code: &str, except: Option<Id>) -> String {

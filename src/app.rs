@@ -3832,6 +3832,53 @@ mod tests {
     }
 
     #[test]
+    fn g138_g117_a_folder_opens_closes_and_highlights_all_its_sheets() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let ids: Vec<u64> = app.project.sheets.iter().filter(|s| s.report.is_none()).map(|s| s.id).take(2).collect();
+        assert_eq!(ids.len(), 2);
+        app.close_all_sheets();
+        app.open_sheet_set(&ids);
+        assert!(ids.iter().all(|id| app.open_sheets.contains(id)), "Open gives every sheet of the folder a tab");
+        assert_eq!(app.cur_sheet, ids[0], "the first one is shown");
+        for id in &ids {
+            app.close_sheet(*id);
+        }
+        assert!(app.open_sheets.is_empty() && app.cur_sheet == 0);
+        app.highlight_sheets(&ids);
+        let want = app.project.gates.values().filter(|g| g.sheet.map(|s| ids.contains(&s)).unwrap_or(false)).count();
+        assert!(want > 0 && app.hi_gates.len() == want, "Highlight takes every symbol on the folder's sheets");
+        assert!(app.hi_gates.iter().all(|g| ids.contains(&app.project.gates[g].sheet.unwrap())));
+    }
+
+    #[test]
+    fn g139_a_new_sheet_takes_the_next_number_in_its_hla_and_loc() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let p = &mut app.project;
+        p.sheets.retain(|s| s.report.is_some());
+        let mk = |p: &mut crate::model::Project, n: &str, h: &str, l: &str| {
+            let id = p.add_sheet(n, "", crate::model::DocType::Schematic);
+            let s = p.sheets.iter_mut().find(|s| s.id == id).unwrap();
+            s.hla = h.into();
+            s.loc = l.into();
+            id
+        };
+        mk(p, "1", "", "");
+        mk(p, "2", "", "");
+        let a1 = mk(p, "10", "A1", "");
+        mk(p, "11", "A1", "");
+        mk(p, "3", "A2", "CAB");
+        assert_eq!(p.next_sheet_number("A1", ""), "12", "highest in =A1 + 1");
+        assert_eq!(p.next_sheet_number("", ""), "4", "2 + 1 = 3 is used by =A2+CAB, so 4");
+        assert_eq!(p.next_sheet_number("A3", ""), "4", "a new node starts at 1 and skips names in use");
+        assert_eq!(p.next_sheet_number("A2", "CAB"), "4");
+        app.open_new_sheet_dialog(Some(a1));
+        let d = app.new_sheet.as_ref().unwrap();
+        assert_eq!((d.name.as_str(), d.hla.as_str()), ("12", "A1"), "Insert New Sheet next to an =A1 sheet");
+    }
+
+    #[test]
     fn b8_delete_in_a_focused_sheets_tree_removes_the_picked_sheet_not_the_drawing_selection() {
         use crate::keymap::Cmd;
         use crate::trees::TreeDelete;
