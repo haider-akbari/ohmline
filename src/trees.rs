@@ -56,6 +56,13 @@ enum SheetCmd {
     NewInGroup(Id),
     /// F2 / Rename: edit the sheet's name in the tree
     Rename(Id),
+    /// G138: a folder's Open / Close: every sheet in it
+    OpenAll(Vec<Id>),
+    CloseAll(Vec<Id>),
+    /// G117: a =HLA folder's Rename (the same in-place editor as F2)
+    RenameHla(String),
+    /// G117: a folder's Highlight: every placed symbol on its sheets
+    Highlight(Vec<Id>),
 }
 
 /// Where sheets dragged in the Sheets tree are dropped.
@@ -71,6 +78,8 @@ pub(crate) enum SheetDrop {
 enum DevCmd {
     /// select a device or symbol in the tree (the Preview shows it), no jump
     Pick(TreePick),
+    /// a folder that names no = / + picked: nothing stays picked (B8)
+    PickNone,
     Goto(Id),
     Place(Id),
     OneByOne,
@@ -79,6 +88,8 @@ enum DevCmd {
     Props(Id),
     Table,
     Delete(Id),
+    /// G142: Delete, for a device with no placed symbol
+    DeleteUnplaced(Id),
     Copy(Id),
     Highlight(Id),
     TermReport,
@@ -138,6 +149,14 @@ fn click_mods(ui: &egui::Ui) -> egui::Modifiers {
     })
 }
 
+/// "Tree Control Properties..." in a tree's right-click menu.
+pub(crate) fn tree_props_item(ui: &mut egui::Ui) {
+    if item(ui, "Tree Control Properties...", "", true) {
+        ui.data_mut(|m| m.insert_temp(egui::Id::unique(TREE_PROPS_REQ), true));
+        ui.close();
+    }
+}
+
 /// Right-click menu of a =/+ folder in the Devices tree.
 fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Option<DevCmd>) {
     if r.long_touched() {
@@ -155,6 +174,7 @@ fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Optio
         if item(ui, "Properties...", "", true) {
             *cmd = Some(DevCmd::FolderProps(hla.to_string(), loc.map(str::to_string)));
         }
+        tree_props_item(ui);
     });
 }
 
@@ -318,6 +338,23 @@ fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
     (id, open)
 }
 
+/// What Delete in a tree removes, once the query is answered (B8, G140).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TreeDelete {
+    Sheets(Vec<Id>),
+    /// devices none of whose symbols is placed (G142; placed ones need Delete Forced)
+    Devices(Vec<Id>),
+}
+
+/// Tree Control Properties being edited: the tree shown, the given structure and every tree's
+/// hierarchy.
+#[derive(Clone)]
+pub(crate) struct TreeDraft {
+    pub tab: TreeKind,
+    pub layout: TreeLayout,
+    pub cfg: TreeConfigs,
+}
+
 /// The sheet code of a sheet-group folder key (None for an =HLA folder).
 fn folder_code(key: &str) -> Option<&str> {
     key.split_once("d|").map(|(_, c)| c)
@@ -447,6 +484,43 @@ impl App {
                 top.push(T::Folder { key: hkey, text: format!("{}{h}", self.project.settings.sep_hla), children: items });
             }
         }
+        // a tree sorted by the user's keys (Tree Control Properties ▸ Sort by): folders per
+        // level instead of the given structure; a folder's = / + (where its levels name them)
+        // is what a sheet dropped on it takes
+        let scfg = self.project.settings.trees.sheets.clone();
+        let sorted = scfg.sort_by && !scfg.levels.is_empty();
+        if sorted {
+            use crate::treecfg::{folder_label, group, sheet_value, Group};
+            areas.clear();
+            members_of.clear();
+            let items: Vec<(Id, Vec<String>)> = sheets.iter().map(|s| (s.id, scfg.levels.iter().map(|l| sheet_value(&self.project, s, &l.key)).collect())).collect();
+            let root = group(&items, &scfg.levels);
+            fn all(g: &Group<Id>, out: &mut Vec<Id>) {
+                out.extend(g.items.iter().copied());
+                for x in &g.groups {
+                    all(x, out);
+                }
+            }
+            fn conv(g: &Group<Id>, levels: &[TreeLevel], st: &Settings, areas: &mut std::collections::HashMap<String, (String, Option<String>)>, members_of: &mut std::collections::HashMap<String, Vec<Id>>, order: &[Id]) -> Vec<T> {
+                let mut out = vec![];
+                for sub in &g.groups {
+                    let key = format!("q{}", sub.path.join("\u{1}"));
+                    let val = |k: TreeKey| levels.iter().take(sub.level + 1).position(|l| l.key == k).map(|i| sub.path[i].clone()).filter(|v| !v.is_empty());
+                    if let Some(h) = val(TreeKey::Hla) {
+                        areas.insert(key.clone(), (h, val(TreeKey::Loc)));
+                    }
+                    let mut m = vec![];
+                    all(sub, &mut m);
+                    m.sort_by_key(|id| order.iter().position(|x| x == id));
+                    members_of.insert(key.clone(), m);
+                    out.push(T::Folder { key, text: folder_label(st, &levels[sub.level].key, &sub.value), children: conv(sub, levels, st, areas, members_of, order) });
+                }
+                out.extend(g.items.iter().map(|id| T::Sheet(*id)));
+                out
+            }
+            let order: Vec<Id> = sheets.iter().map(|s| s.id).collect();
+            top = conv(&root, &scfg.levels, &self.project.settings, &mut areas, &mut members_of, &order);
+        }
         let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];
         let open_of = |ui: &mut egui::Ui, key: &str| open_state(ui, &format!("st3{key}")).1;
         fn first_sheet(t: &T) -> Option<Id> {
@@ -477,7 +551,7 @@ impl App {
         flatten(ui, &top, 1, &mut nodes, &label, &sheets, &open_of);
 
         // G17: flat layout of the IEC template: every sheet right under the project, "1 =A1 +CAB"
-        if self.project.settings.tree_layout == TreeLayout::Flat {
+        if self.project.settings.tree_layout == TreeLayout::Flat && !sorted {
             nodes.truncate(1);
             let n = sheets.len();
             for (i, s) in sheets.iter().enumerate() {
@@ -825,11 +899,15 @@ impl App {
                             }
                         });
                         ui.separator();
-                        if item(ui, "Open", "", first.is_some()) {
-                            cmd = first.map(SheetCmd::Open);
+                        // G138: Open / Close take every sheet in the folder (guide: context menu ▸ Sheet)
+                        if item(ui, "Open", "", !members.is_empty()) {
+                            cmd = Some(SheetCmd::OpenAll(members.clone()));
                         }
                         crate::menus::planned(ui, "Open read only", "");
                         crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
+                        if item(ui, "Close", "", members.iter().any(|id| self.open_sheets.contains(id))) {
+                            cmd = Some(SheetCmd::CloseAll(members.clone()));
+                        }
                         ui.separator();
                         crate::menus::planned(ui, "Export Drawing...", "");
                         crate::menus::planned(ui, "Export DXF/DWG...", "");
@@ -846,11 +924,21 @@ impl App {
                         crate::menus::planned(ui, "Copy", "Ctrl+C");
                         crate::menus::planned(ui, "Delete Forced", "");
                         crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
-                        crate::menus::planned(ui, "Rename", "");
+                        // G117: a =HLA folder renames like F2; a sheet-code group or a sorted
+                        // folder has no name of its own to change
+                        let hla = areas.get(key).filter(|_| key.starts_with('h') && code.is_none()).map(|(h, _)| h.clone());
+                        if item(ui, "Rename", "F2", hla.is_some()) {
+                            cmd = hla.map(SheetCmd::RenameHla);
+                        }
                         if item(ui, "Renumber...", "", !with_sel.is_empty()) {
                             cmd = Some(SheetCmd::Renumber(with_sel.clone()));
                         }
-                        crate::menus::planned(ui, "Highlight", "");
+                        if item(ui, "Highlight", "", !members.is_empty()) {
+                            cmd = Some(SheetCmd::Highlight(members.clone()));
+                        }
+                        if item(ui, "Reset Highlight", "", has_hi) {
+                            cmd = Some(SheetCmd::ResetHighlight);
+                        }
                         if item(ui, "Sort", "", members.len() > 1) {
                             cmd = Some(SheetCmd::Sort(members.clone()));
                         }
@@ -1041,9 +1129,16 @@ impl App {
         if select_all {
             self.sheet_sel = self.project.sheets.iter().map(|s| s.id).collect();
         }
+        if let Some(Some(_)) = &new_folder_sel {
+            // a folder picked replaces the sheet pick (B8: Delete must not hit a sheet picked before)
+            self.sheet_sel.clear();
+            if matches!(self.tree_pick, Some(TreePick::Sheet(_))) {
+                self.tree_pick = None;
+            }
+        }
         if let Some(f) = &new_folder_sel {
             // an =HLA folder picked: F2 renames it
-            self.tree_folder = f.as_ref().filter(|k| folder_code(k).is_none()).and_then(|k| areas.get(k)).map(|(h, _)| (LeftTab::Sheet, h.clone(), None));
+            self.tree_folder = f.as_ref().filter(|k| k.starts_with('h') && folder_code(k).is_none()).and_then(|k| areas.get(k)).map(|(h, _)| (LeftTab::Sheet, h.clone(), None));
         }
         if let Some(f) = new_folder_sel {
             ui.data_mut(|d| {
@@ -1108,6 +1203,14 @@ impl App {
                 }
             }
             Some(SheetCmd::Rename(id)) => self.tree_rename = Some(TreeRename::Sheet(id)),
+            Some(SheetCmd::RenameHla(h)) => self.tree_rename = Some(TreeRename::Hla(h)),
+            Some(SheetCmd::OpenAll(ids)) => self.open_sheet_set(&ids),
+            Some(SheetCmd::CloseAll(ids)) => {
+                for id in ids {
+                    self.close_sheet(id);
+                }
+            }
+            Some(SheetCmd::Highlight(ids)) => self.highlight_sheets(&ids),
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
@@ -1115,20 +1218,11 @@ impl App {
             Some(SheetCmd::Print) => self.print_dialog(),
             Some(SheetCmd::Delete) => {
                 let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
-                    self.sheet_sel.iter().copied().collect()
-                } else if self.cur_sheet != 0 {
-                    vec![self.cur_sheet]
+                    self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()
                 } else {
-                    vec![]
+                    vec![self.cur_sheet]
                 };
-                for id in ids {
-                    if self.project.sheets.len() > 1 {
-                        self.cur_sheet = id;
-                        self.delete_sheet();
-                    }
-                }
-                self.sheet_sel.clear();
-                self.ensure_sheet();
+                self.request_tree_delete(TreeDelete::Sheets(ids));
             }
             Some(SheetCmd::Props(id)) => {
                 self.checkpoint();
@@ -1218,15 +1312,20 @@ impl App {
                 ui.data_mut(|m| m.insert_temp(id, true));
             }
         }
-        header(ui, &["Devices", "Placement"]);
         let sep = self.project.settings.clone();
+        // the info column is named after what it shows (Tree Control Properties ▸ Info column)
+        if sep.trees.devices.info.is_empty() {
+            header(ui, &["Devices", "Placement"]);
+        } else {
+            header(ui, &["Devices", "Placement", &sep.trees.devices.info]);
+        }
         // =HLA → +LOC → (devices, strips)
         type Loc = (Vec<(String, Id)>, BTreeMap<(String, u64, String), (String, Vec<(String, Id)>)>);
         let mut tree: BTreeMap<String, BTreeMap<String, Loc>> = Default::default();
         for d in self.project.devices.values() {
             let Some(c) = self.project.device_comp(d) else { continue };
             // signal references are not listed; an assembly's parts are listed under it
-            if c.kind == CompKind::SignalRef || self.project.is_assembly_part(d) {
+            if c.kind == CompKind::SignalRef || self.project.is_assembly_part(d) || !crate::treecfg::placement_shows(&self.project, d.id, sep.trees.devices.placement) {
                 continue;
             }
             let hkey = if d.hla.is_empty() { "{FFFF}".to_string() } else { d.hla.clone() };
@@ -1239,7 +1338,21 @@ impl App {
         }
         let mut cmd: Option<DevCmd> = None;
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
-        row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
+        let pr = row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
+        pr.context_menu(|ui| {
+            if item(ui, "Device Table...", "", true) {
+                cmd = Some(DevCmd::Table);
+            }
+            ui.separator();
+            tree_props_item(ui);
+        });
+        // a tree sorted by the user's keys (Tree Control Properties ▸ Sort by)
+        if sep.trees.devices.sort_by && !sep.trees.devices.levels.is_empty() {
+            self.device_tree_sorted(ui, &mut cmd);
+            self.reveal_dev = None;
+            self.apply_dev_cmd(cmd);
+            return;
+        }
         if sep.tree_layout == TreeLayout::Flat {
             self.device_tree_flat(ui, &mut cmd);
             self.reveal_dev = None;
@@ -1341,6 +1454,88 @@ impl App {
 
     /// G17: devices in letter-code folders (-F, -K, -X …), each shown with its full designation;
     /// terminal strips appear as one node under their letter.
+    /// The Devices tree sorted by the user's keys (Tree Control Properties ▸ Sort by): folders
+    /// per level, devices and terminal strips where their values end. A device shows its = / +
+    /// when no level groups by them.
+    fn device_tree_sorted(&mut self, ui: &mut egui::Ui, cmd: &mut Option<DevCmd>) {
+        use crate::treecfg::{device_value, folder_label, group, Group};
+        let st = self.project.settings.clone();
+        let cfg = st.trees.devices.clone();
+        #[derive(Clone)]
+        enum It {
+            Dev(Id),
+            /// strip name, =, +
+            Strip(String, String, String),
+        }
+        let mut items: Vec<(It, Vec<String>)> = vec![];
+        let mut strips: std::collections::HashMap<(String, String, String), Vec<(String, Id)>> = Default::default();
+        let mut devs: Vec<&Device> = self.project.devices.values().collect();
+        devs.sort_by(|a, b| natural(&self.project.designation(a)).cmp(&natural(&self.project.designation(b))));
+        for d in devs {
+            let Some(c) = self.project.device_comp(d) else { continue };
+            if c.kind == CompKind::SignalRef || self.project.is_assembly_part(d) || !crate::treecfg::placement_shows(&self.project, d.id, cfg.placement) {
+                continue;
+            }
+            let values: Vec<String> = cfg.levels.iter().map(|l| device_value(&self.project, d, &l.key)).collect();
+            if c.kind == CompKind::Terminal {
+                let k = (d.name.clone(), d.hla.clone(), d.loc.clone());
+                let e = strips.entry(k.clone()).or_default();
+                if e.is_empty() {
+                    items.push((It::Strip(k.0, k.1, k.2), values));
+                }
+                e.push((d.pin_names.values().next().cloned().unwrap_or_default(), d.id));
+            } else {
+                items.push((It::Dev(d.id), values));
+            }
+        }
+        let by_hla = cfg.levels.iter().any(|l| l.key == TreeKey::Hla);
+        let by_loc = cfg.levels.iter().any(|l| l.key == TreeKey::Loc);
+        let root = group(&items, &cfg.levels);
+        fn show(app: &App, ui: &mut egui::Ui, g: &Group<It>, ind: f32, st: &Settings, cfg: &TreeConfig, strips: &std::collections::HashMap<(String, String, String), Vec<(String, Id)>>, area: (bool, bool), cmd: &mut Option<DevCmd>) {
+            for sub in &g.groups {
+                let key = &cfg.levels[sub.level].key;
+                let (k, open) = open_state(ui, &format!("qd{}", sub.path.join("\u{1}")));
+                let r = row(ui, ind, Some(open), Icon::Folder, &folder_label(st, key, &sub.value), "", "", false).on_hover_text(key.label());
+                if r.clicked() {
+                    ui.data_mut(|d| d.insert_temp(k, !open));
+                    *cmd = Some(DevCmd::PickNone);
+                }
+                r.context_menu(|ui| {
+                    if item(ui, "Device Table...", "", true) {
+                        *cmd = Some(DevCmd::Table);
+                    }
+                    ui.separator();
+                    tree_props_item(ui);
+                });
+                if open {
+                    show(app, ui, sub, ind + 16.0, st, cfg, strips, area, cmd);
+                }
+            }
+            for it in &g.items {
+                match it {
+                    It::Dev(id) => {
+                        let Some(d) = app.project.devices.get(id) else { continue };
+                        let mut t = format!("{}{}", st.sep_dev, d.name);
+                        if !area.0 && !d.hla.is_empty() {
+                            t += &format!(" {}{}", st.sep_hla, d.hla);
+                        }
+                        if !area.1 && !d.loc.is_empty() {
+                            t += &format!(" {}{}", st.sep_loc, d.loc);
+                        }
+                        app.device_node(ui, *id, &t, ind, cmd);
+                    }
+                    It::Strip(n, h, l) => {
+                        let mut terms = strips.get(&(n.clone(), h.clone(), l.clone())).cloned().unwrap_or_default();
+                        let ordered = app.project.strip_terminals(n, h, l);
+                        terms.sort_by_key(|(_, id)| ordered.iter().position(|x| x == id).unwrap_or(usize::MAX));
+                        app.strip_node(ui, n, h, l, &terms, ind, cmd);
+                    }
+                }
+            }
+        }
+        show(self, ui, &root, 16.0, &st, &cfg, &strips, (by_hla, by_loc), cmd);
+    }
+
     fn device_tree_flat(&mut self, ui: &mut egui::Ui, cmd: &mut Option<DevCmd>) {
         let sep = self.project.settings.clone();
         let letter = |name: &str| -> String {
@@ -1352,7 +1547,7 @@ impl App {
         let mut groups: BTreeMap<String, (Vec<(String, Id)>, Strips)> = BTreeMap::new();
         for d in self.project.devices.values() {
             let Some(c) = self.project.device_comp(d) else { continue };
-            if c.kind == CompKind::SignalRef || c.is_symbolic() || self.project.is_assembly_part(d) {
+            if c.kind == CompKind::SignalRef || c.is_symbolic() || self.project.is_assembly_part(d) || !crate::treecfg::placement_shows(&self.project, d.id, sep.trees.devices.placement) {
                 continue;
             }
             let g = groups.entry(letter(&d.name)).or_default();
@@ -1368,6 +1563,7 @@ impl App {
             let r = row(ui, 16.0, Some(open), Icon::Folder, &format!("{}{}", sep.sep_dev, l), "", "", false);
             if r.clicked() {
                 ui.data_mut(|d| d.insert_temp(key, !open));
+                *cmd = Some(DevCmd::PickNone);
             }
             if !open {
                 continue;
@@ -1488,7 +1684,8 @@ impl App {
         if self.project.is_assembly_part(dev) {
             tip += if dev.no_bom { "\nPart of its assembly (comes with it)" } else { "\nPart of its assembly (ordered on its own)" };
         }
-        let r = row(ui, ind, Some(open), Icon::Device, name, if parts.is_empty() { "" } else { "assembly" }, "", sel_here).on_hover_text(tip);
+        let info = crate::treecfg::info_value(&self.project, dev, &self.project.settings.trees.devices.info);
+        let r = row(ui, ind, Some(open), Icon::Device, name, if parts.is_empty() { "" } else { "assembly" }, &info, sel_here).on_hover_text(tip);
         if self.tree_rename == Some(TreeRename::Device(id)) {
             // F2: the name edited in place over the row's text
             let x = r.rect.min.x + ind + 33.0;
@@ -1708,6 +1905,28 @@ impl App {
 
     /// F2 with the tree clicked last: rename the sheet or device picked there. False when the
     /// tree shows nothing to rename (F2 then opens the properties as before).
+    /// G138: a folder's Open: every sheet of it gets a tab, the first one is shown.
+    pub(crate) fn open_sheet_set(&mut self, ids: &[Id]) {
+        let ids: Vec<Id> = ids.iter().copied().filter(|id| self.project.sheet(*id).is_some()).collect();
+        let Some(&first) = ids.first() else { return };
+        for id in &ids {
+            if !self.open_sheets.contains(id) {
+                self.open_sheets.push(*id);
+            }
+        }
+        self.goto_sheet(first);
+    }
+
+    /// G117: a folder's Highlight: the placed symbols on its sheets get the highlight frame
+    /// (E³ also asks for the colour and width; Ohmline uses its one highlight style).
+    pub(crate) fn highlight_sheets(&mut self, ids: &[Id]) {
+        let mut gates: Vec<Id> = self.project.gates.values().filter(|g| g.sheet.map(|s| ids.contains(&s)).unwrap_or(false)).map(|g| g.id).collect();
+        gates.sort();
+        let n = gates.len();
+        self.hi_gates = gates;
+        self.log(format!("I - {n} symbol(s) highlighted on {} sheet(s)", ids.len()));
+    }
+
     pub(crate) fn start_tree_rename(&mut self, ctx: &egui::Context) -> bool {
         // a rename left half-done on another item starts afresh
         ctx.data_mut(|d| d.remove::<(TreeRename, String, bool)>(egui::Id::unique(RENAME_BUF)));
@@ -1921,6 +2140,9 @@ impl App {
             crate::menus::planned(ui, "Cut External", "");
             if item(ui, "Copy", "Ctrl+C", gates.iter().any(|g| g.sheet.is_some())) {
                 *cmd = Some(DevCmd::Copy(id));
+            }
+            if item(ui, "Delete", "Delete", gates.iter().all(|g| g.sheet.is_none())) {
+                *cmd = Some(DevCmd::DeleteUnplaced(id));
             }
             if item(ui, "Delete Forced", "", true) {
                 *cmd = Some(DevCmd::Delete(id));
@@ -2168,6 +2390,11 @@ impl App {
             }
             DevCmd::FolderRenameDone(t, name) => self.finish_tree_rename(t, name),
             DevCmd::PickFolder(h, l) => self.tree_folder = Some((LeftTab::Devices, h, l)),
+            DevCmd::PickNone => {
+                self.tree_folder = None;
+                self.tree_pick = None;
+                self.dev_sel.clear();
+            }
             DevCmd::RenameDone(id, name) => self.finish_tree_rename(TreeRename::Device(id), name),
             DevCmd::StripProps(n, h, l) => {
                 self.project.sync_strips();
@@ -2307,6 +2534,7 @@ impl App {
                 self.log(format!("I - Device {name} deleted with {placed} placed symbol(s)"));
                 self.log_reconnect(closed);
             }
+            DevCmd::DeleteUnplaced(d) => self.request_tree_delete(TreeDelete::Devices(vec![d])),
             DevCmd::Copy(d) => {
                 let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
                 if let Some(first) = gates.first() {
@@ -2383,30 +2611,305 @@ impl App {
 
 impl App {
     /// Tree Control Properties (G17): structure folders or the flat template layout.
+    /// Delete pressed while the Sheets, Devices or Signals tree has the focus (B8): the
+    /// sheets or devices picked there, never the drawing's selection. Returns whether the key
+    /// was for the tree (it always is while the tree has the focus).
+    pub(crate) fn tree_delete_key(&mut self) -> bool {
+        if self.tree_folder.as_ref().map(|f| f.0 == self.left_tab).unwrap_or(false) {
+            self.log("W - Delete removes sheets and devices, not folders: pick them in the folder");
+            return true;
+        }
+        match self.left_tab {
+            LeftTab::Sheet => {
+                let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
+                    self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()
+                } else {
+                    match self.tree_pick {
+                        Some(TreePick::Sheet(id)) => vec![id],
+                        _ => vec![],
+                    }
+                };
+                if ids.is_empty() {
+                    self.log("W - Pick the sheets to delete in the Sheets tree");
+                } else {
+                    self.request_tree_delete(TreeDelete::Sheets(ids));
+                }
+            }
+            LeftTab::Devices => {
+                let mut ids: Vec<Id> = match self.tree_pick {
+                    Some(TreePick::Device(id)) => vec![id],
+                    Some(TreePick::Gate(g)) => self.project.gates.get(&g).map(|g| vec![g.device]).unwrap_or_default(),
+                    _ => vec![],
+                };
+                for id in &self.dev_sel {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+                let placed: Vec<String> = ids
+                    .iter()
+                    .filter(|id| self.project.device_gates(**id).iter().any(|g| g.sheet.is_some()))
+                    .filter_map(|id| self.project.devices.get(id).map(|d| self.project.designation(d)))
+                    .collect();
+                if !placed.is_empty() {
+                    self.log(format!("W - {} has placed symbols: Delete Forced (right-click) removes it with them", placed.join(", ")));
+                } else if ids.is_empty() {
+                    self.log("W - Pick the devices to delete in the Devices tree");
+                } else {
+                    self.request_tree_delete(TreeDelete::Devices(ids));
+                }
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Ask before deleting (E³'s query, G140), unless "Don't show this message again" was set.
+    pub(crate) fn request_tree_delete(&mut self, req: TreeDelete) {
+        if let TreeDelete::Sheets(ids) = &req {
+            let left = self.project.sheets.iter().filter(|s| !ids.contains(&s.id)).count();
+            if ids.is_empty() || left == 0 {
+                self.log("W - A project keeps at least one sheet");
+                return;
+            }
+        }
+        if self.skip_delete_query {
+            self.perform_tree_delete(req);
+        } else {
+            self.tree_delete = Some(req);
+        }
+    }
+
+    fn tree_delete_names(&self, req: &TreeDelete) -> Vec<String> {
+        match req {
+            TreeDelete::Sheets(ids) => ids.iter().filter_map(|id| self.project.sheet(*id)).map(|s| s.name.clone()).collect(),
+            TreeDelete::Devices(ids) => ids.iter().filter_map(|id| self.project.devices.get(id)).map(|d| self.project.designation(d)).collect(),
+        }
+    }
+
+    pub(crate) fn perform_tree_delete(&mut self, req: TreeDelete) {
+        let names = self.tree_delete_names(&req);
+        match req {
+            TreeDelete::Sheets(ids) => {
+                let ids: Vec<Id> = ids.into_iter().filter(|id| self.project.sheet(*id).is_some()).collect();
+                if ids.is_empty() || ids.len() >= self.project.sheets.len() {
+                    return;
+                }
+                self.checkpoint();
+                for id in &ids {
+                    self.project.clear_sheet_content(*id);
+                }
+                self.project.sheets.retain(|s| !ids.contains(&s.id));
+                self.open_sheets.retain(|x| !ids.contains(x));
+                self.sheet_sel.clear();
+                if matches!(self.tree_pick, Some(TreePick::Sheet(id)) if ids.contains(&id)) {
+                    self.tree_pick = None;
+                }
+                self.project.touch();
+                self.ensure_sheet();
+                self.log(format!("I - Sheet(s) {} deleted; their symbols are now unplaced", names.join(", ")));
+            }
+            TreeDelete::Devices(ids) => {
+                let ids: Vec<Id> = ids.into_iter().filter(|id| self.project.devices.contains_key(id) && self.project.device_gates(*id).iter().all(|g| g.sheet.is_none())).collect();
+                if ids.is_empty() {
+                    return;
+                }
+                self.checkpoint();
+                for id in &ids {
+                    self.project.delete_device(*id);
+                }
+                self.dev_sel.clear();
+                self.tree_pick = None;
+                self.project.touch();
+                self.log(format!("I - Device(s) {} deleted", names.join(", ")));
+            }
+        }
+    }
+
+    /// The Delete query: Yes / No, and "Don't show this message again" (kept per user).
+    pub(crate) fn tree_delete_window(&mut self, ctx: &egui::Context) {
+        let Some(req) = self.tree_delete.clone() else { return };
+        let names = self.tree_delete_names(&req);
+        let what = match &req {
+            TreeDelete::Sheets(_) if names.len() == 1 => format!("Delete sheet {}?", names[0]),
+            TreeDelete::Sheets(_) => format!("Delete {} sheets ({})?", names.len(), names.join(", ")),
+            TreeDelete::Devices(_) if names.len() == 1 => format!("Delete device {}?", names[0]),
+            TreeDelete::Devices(_) => format!("Delete {} devices ({})?", names.len(), names.join(", ")),
+        };
+        let note = match &req {
+            TreeDelete::Sheets(_) => "The symbols on it become unplaced devices.",
+            TreeDelete::Devices(_) => "None of its symbols is placed.",
+        };
+        let mut open = true;
+        let mut answer = None;
+        let mut skip = self.skip_delete_query;
+        crate::dialog::Dialog::new("Delete").open(&mut open).resizable(false).default_width(340.0).show(ctx, |ui| {
+            ui.label(&what);
+            ui.label(egui::RichText::new(note).weak());
+            ui.add_space(6.0);
+            ui.checkbox(&mut skip, "Don't show this message again");
+            ui.add_space(6.0);
+            answer = crate::dialog::buttons(ui, &[("Yes", true), ("No", true)]);
+        });
+        if skip != self.skip_delete_query {
+            self.skip_delete_query = skip;
+            crate::prefs::store("skip_delete_query", &skip);
+        }
+        if answer.is_some() || !open {
+            self.tree_delete = None;
+        }
+        if answer == Some(0) {
+            self.perform_tree_delete(req);
+        }
+    }
+
     pub(crate) fn tree_props_window(&mut self, ctx: &egui::Context) {
+        use crate::treecfg::{attr_keys, keys_for, presets, INFO_BUILTIN, MAX_LEVELS};
         if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(TREE_PROPS_REQ))).unwrap_or(false) {
             self.tree_props = true;
         }
         if !self.tree_props {
+            self.tree_draft = None;
             return;
         }
-        let mut open = true;
-        let mut layout = self.project.settings.tree_layout;
-        let mut answer = None;
-        crate::dialog::Dialog::new("Tree Control Properties").open(&mut open).show(ctx, |ui| {
-            ui.strong("Layout of the Sheets and Devices trees");
-            ui.radio_value(&mut layout, TreeLayout::Structure, "Structure folders: =Assignment ▸ +Location ▸ sheets / devices (reference project)");
-            ui.radio_value(&mut layout, TreeLayout::Flat, "Flat: sheets listed with their = / +, devices in letter-code folders (-K, -X …)");
-            ui.add_space(8.0);
-            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        let st = &self.project.settings;
+        let mut d = self.tree_draft.take().unwrap_or_else(|| TreeDraft {
+            tab: match self.left_tab {
+                LeftTab::Devices | LeftTab::PanelPlaced | LeftTab::PanelNotPlaced => TreeKind::Devices,
+                LeftTab::Signals => TreeKind::Signals,
+                _ => TreeKind::Sheets,
+            },
+            layout: st.tree_layout,
+            cfg: st.trees.clone(),
         });
-        if answer == Some(0) && layout != self.project.settings.tree_layout {
+        let mut keys = keys_for(d.tab);
+        keys.extend(attr_keys(&self.project, d.tab));
+        let dev_attrs: Vec<String> = attr_keys(&self.project, TreeKind::Devices).into_iter().filter_map(|k| if let TreeKey::DevAttr(n) = k { Some(n) } else { None }).collect();
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new("Tree Control Properties").open(&mut open).resizable(false).default_size((480.0, 640.0)).show_with_footer(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for (k, t) in [(TreeKind::Sheets, "Sheets"), (TreeKind::Devices, "Devices"), (TreeKind::Signals, "Signals")] {
+                    ui.selectable_value(&mut d.tab, k, t);
+                }
+            });
+            ui.separator();
+            let tab = d.tab;
+            let c = d.cfg.of_mut(tab);
+            if tab == TreeKind::Devices {
+                ui.strong("General");
+                egui::Grid::new("tcp_gen").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                    ui.label("Show devices");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut c.placement, TreePlacement::All, "All");
+                        ui.radio_value(&mut c.placement, TreePlacement::Placed, "Placed");
+                        ui.radio_value(&mut c.placement, TreePlacement::Unplaced, "Unplaced");
+                    });
+                    ui.end_row();
+                    ui.label("Info column");
+                    let shown = if c.info.is_empty() { "<no entry>".to_string() } else { c.info.clone() };
+                    egui::ComboBox::from_id_salt("tcp_info").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut c.info, String::new(), "<no entry>");
+                        for b in INFO_BUILTIN {
+                            ui.selectable_value(&mut c.info, b.to_string(), b);
+                        }
+                        for a in &dev_attrs {
+                            ui.selectable_value(&mut c.info, a.clone(), format!("Attribute: {a}"));
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(6.0);
+            }
+            ui.strong("Sorting");
+            ui.radio_value(&mut c.sort_by, false, "Use given structure");
+            ui.indent("tcp_given", |ui| {
+                ui.add_enabled_ui(!c.sort_by, |ui| {
+                    if tab == TreeKind::Signals {
+                        ui.label("Every signal in one Project Signals folder, named signals first.");
+                    } else {
+                        ui.radio_value(&mut d.layout, TreeLayout::Structure, "Structure folders: =HLA ▸ sheet code / +LOC ▸ sheets / devices");
+                        ui.radio_value(&mut d.layout, TreeLayout::Flat, "Flat: sheets with their = / +, devices in letter-code folders");
+                        ui.label(egui::RichText::new("The given structure is shared by the Sheets and Devices trees. Dropping and renaming folders work here.").small().weak());
+                    }
+                });
+            });
+            let c = d.cfg.of_mut(tab);
+            ui.radio_value(&mut c.sort_by, true, "Sort by");
+            ui.indent("tcp_sort", |ui| {
+                ui.add_enabled_ui(c.sort_by, |ui| {
+                    let mut pick: Option<Vec<TreeLevel>> = None;
+                    egui::ComboBox::from_id_salt(("tcp_preset", tab as u8)).selected_text("Presets…").width(260.0).show_ui(ui, |ui| {
+                        for (name, lv) in presets(tab) {
+                            if ui.selectable_label(false, name).clicked() {
+                                pick = Some(lv);
+                            }
+                        }
+                    });
+                    if let Some(lv) = pick {
+                        c.levels = lv;
+                    }
+                    egui::Grid::new(("tcp_keys", tab as u8)).num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+                        for i in 0..MAX_LEVELS {
+                            let usable = i <= c.levels.len();
+                            ui.add_enabled(usable, egui::Label::new(format!("{}. Key", i + 1)));
+                            let cur = c.levels.get(i).map(|l| l.key.label()).unwrap_or_else(|| "<none>".into());
+                            let mut chosen: Option<Option<TreeKey>> = None;
+                            ui.add_enabled_ui(usable, |ui| {
+                                egui::ComboBox::from_id_salt(("tcp_key", tab as u8, i)).selected_text(cur).width(250.0).show_ui(ui, |ui| {
+                                    if ui.selectable_label(c.levels.get(i).is_none(), "<none>").clicked() {
+                                        chosen = Some(None);
+                                    }
+                                    for k in &keys {
+                                        if ui.selectable_label(c.levels.get(i).map(|l| &l.key == k).unwrap_or(false), k.label()).clicked() {
+                                            chosen = Some(Some(k.clone()));
+                                        }
+                                    }
+                                });
+                            });
+                            match chosen {
+                                Some(None) => c.levels.truncate(i),
+                                Some(Some(k)) if i < c.levels.len() => c.levels[i].key = k,
+                                Some(Some(k)) => c.levels.push(TreeLevel { key: k, desc: false }),
+                                None => {}
+                            }
+                            if let Some(l) = c.levels.get_mut(i) {
+                                egui::ComboBox::from_id_salt(("tcp_dir", tab as u8, i)).selected_text(if l.desc { "Descending" } else { "Ascending" }).width(100.0).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut l.desc, false, "Ascending");
+                                    ui.selectable_value(&mut l.desc, true, "Descending");
+                                });
+                            } else {
+                                ui.label("");
+                            }
+                            ui.end_row();
+                        }
+                    });
+                    ui.label(egui::RichText::new("Folders are sorted naturally (E2 before E10); an object without a value at a level skips that level. Sorted folders are a view: drop sheets or rename on folders that name an =.").small().weak());
+                });
+            });
+        }, |ui| {
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true)]);
+        });
+        if matches!(answer, Some(0) | Some(2)) && (d.layout != self.project.settings.tree_layout || d.cfg != self.project.settings.trees) {
             self.checkpoint();
-            self.project.settings.tree_layout = layout;
+            self.project.settings.tree_layout = d.layout;
+            self.project.settings.trees = d.cfg.clone();
             self.project.touch();
+            for (k, n) in [(TreeKind::Sheets, "Sheets"), (TreeKind::Devices, "Devices"), (TreeKind::Signals, "Signals")] {
+                let c = d.cfg.of(k);
+                if c.sort_by && !c.levels.is_empty() {
+                    let ks: Vec<String> = c.levels.iter().map(|l| format!("{}{}", l.key.label(), if l.desc { " (desc.)" } else { "" })).collect();
+                    self.log(format!("I - {n} tree sorted by {}", ks.join(" ▸ ")));
+                } else {
+                    self.log(format!("I - {n} tree uses the given structure"));
+                }
+            }
         }
-        if answer.is_some() || !open {
+        if matches!(answer, Some(0) | Some(1)) || !open {
             self.tree_props = false;
+            self.tree_draft = None;
+        } else {
+            self.tree_draft = Some(d);
         }
     }
 }

@@ -62,6 +62,11 @@ impl App {
                 i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
             )
         });
+        // B8: with the focus in a tree, cut / copy / paste are for the tree, never the drawing
+        if (ev_cut || ev_copy || ev_paste) && self.tree_focus {
+            self.log("I - Copy and paste of sheets and devices in the trees is not available yet (G117, G132); use the right-click menu");
+            return;
+        }
         if ev_cut {
             if self.cut_selection() {
                 self.clip_sys = true;
@@ -128,6 +133,13 @@ impl App {
             Cmd::Undo => self.do_undo(),
             Cmd::Redo => self.do_redo(),
             Cmd::SelectAll if has_sheet => self.select_all(),
+            // B8: with the focus in a tree these keys are for the tree, never the drawing
+            Cmd::Delete if self.tree_focus => {
+                self.tree_delete_key();
+            }
+            Cmd::Copy | Cmd::Cut | Cmd::Paste | Cmd::Duplicate if self.tree_focus => {
+                self.log("I - Copy and paste of sheets and devices in the trees is not available yet (G117, G132); use the right-click menu");
+            }
             Cmd::Copy if has_sheet => {
                 self.copy_selection();
             }

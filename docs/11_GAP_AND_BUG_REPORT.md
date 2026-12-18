@@ -89,6 +89,7 @@ Each item: **expected** (E³ behaviour and its source) · **now** (Ohmline) · *
 | G58 | Documents within a project: kind, number, "Sheet 3+" / "5 Sh." per document | **FIXED** (18 Dec 2026) — `Sheet.doc_kind` / `Sheet.document`, `settings.doc_paging`, `settings.report_prefixes`; tests `g58_*` |
 | G59 | Cross-references to sheet and column only (`/RA1.7`) | **FIXED** (18 Dec 2026) — `settings.xref_column_only`, `Project::cell_ref`; test `g59_*` |
 | G60–G74 | Report layouts and drawing details of the reference ELCAD sets | **Open** — rows in `docs/17_ELCAD_REFERENCE_GAP_LOG.md` |
+| B8, G75–G149 | E³ menus and context menus (doc 18), project window: trees, Tree Control Properties, sheets, =HLA / +LOC (doc 19) | **Open**, except B8, G138–G140, G142 and the folder part of G117 (fixed 18 Dec 2026); one work list in `docs/18_E3_MENU_CONTEXT_GAP_LOG.md` §7 |
 
 ### P5 – decisions for the user before any code
 

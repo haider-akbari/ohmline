@@ -756,47 +756,93 @@ impl App {
         let mut list: Vec<(bool, String, usize, usize)> =
             pots.iter().enumerate().filter(|(_, p)| !p.pins.is_empty()).map(|(i, p)| (!p.user, p.signal.clone(), i, p.pins.len())).collect();
         list.sort_by(|a, b| (a.0, natural(&a.1)).cmp(&(b.0, natural(&b.1))));
-        Self::tree_row(ui, 0.0, Some(true), 3, &self.project.name.clone(), "", false);
-        let fid = ui.make_persistent_id("sig_folder_open");
-        let open: bool = ui.data_mut(|d| *d.get_temp_mut_or(fid, true));
-        if Self::tree_row(ui, 16.0, Some(open), 2, "Project Signals", "", false).clicked() {
-            ui.data_mut(|d| d.insert_temp(fid, !open));
-        }
-        if !open {
-            return;
-        }
+        Self::tree_row(ui, 0.0, Some(true), 3, &self.project.name.clone(), "", false).context_menu(crate::trees::tree_props_item);
         let mut act: Option<(usize, bool)> = None;
-        for (_, name, k, n) in list {
-            let (rect, r) = ui.allocate_exact_size(vec2(w.max(200.0), 19.0), Sense::click());
-            let p = ui.painter();
-            if self.hi_net == Some(k) {
-                p.rect_filled(rect, 3.0, pal.ok_soft);
-                p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, pal.ok));
-            } else if r.hovered() {
-                p.rect_filled(rect, 3.0, pal.hover);
+        let cfg = self.project.settings.trees.signals.clone();
+        if cfg.sort_by && !cfg.levels.is_empty() {
+            // sorted by the user's keys (Tree Control Properties ▸ Sort by)
+            use crate::treecfg::{folder_label, group, signal_value, Group};
+            let items: Vec<((usize, String, usize), Vec<String>)> =
+                list.iter().map(|(_, name, k, n)| ((*k, name.clone(), *n), cfg.levels.iter().map(|l| signal_value(&self.project, &self.derived, *k, &l.key)).collect())).collect();
+            let root = group(&items, &cfg.levels);
+            fn show(app: &App, ui: &mut egui::Ui, g: &Group<(usize, String, usize)>, ind: f32, cfg: &TreeConfig, act: &mut Option<(usize, bool)>) {
+                for sub in &g.groups {
+                    let key = &cfg.levels[sub.level].key;
+                    let fid = ui.make_persistent_id(("sig_q", sub.path.join("\u{1}")));
+                    let open: bool = ui.data_mut(|d| *d.get_temp_mut_or(fid, false));
+                    let r = App::tree_row(ui, ind, Some(open), 2, &folder_label(&app.project.settings, key, &sub.value), &format!("{} signals", count(sub)), false).on_hover_text(key.label());
+                    if r.clicked() {
+                        ui.data_mut(|d| d.insert_temp(fid, !open));
+                    }
+                    r.context_menu(crate::trees::tree_props_item);
+                    if open {
+                        show(app, ui, sub, ind + 16.0, cfg, act);
+                    }
+                }
+                for (k, name, n) in &g.items {
+                    app.signal_row(ui, ind, *k, name, *n, act);
+                }
             }
-            p.circle_filled(pos2(rect.min.x + 42.0, rect.center().y), 3.0, pal.accent);
-            p.text(pos2(rect.min.x + 52.0, rect.center().y), Align2::LEFT_CENTER, &name, FontId::monospace(12.0), pal.text);
-            p.text(pos2(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, format!("{n} pins"), FontId::proportional(11.0), pal.muted);
-            let r = r.on_hover_text(format!("Click to highlight signal {name} ({n} pins)"));
+            fn count(g: &Group<(usize, String, usize)>) -> usize {
+                g.items.len() + g.groups.iter().map(count).sum::<usize>()
+            }
+            show(self, ui, &root, 16.0, &cfg, &mut act);
+        } else {
+            let fid = ui.make_persistent_id("sig_folder_open");
+            let open: bool = ui.data_mut(|d| *d.get_temp_mut_or(fid, true));
+            let r = Self::tree_row(ui, 16.0, Some(open), 2, "Project Signals", "", false);
+            r.context_menu(crate::trees::tree_props_item);
             if r.clicked() {
-                act = Some((k, self.hi_net == Some(k)));
+                ui.data_mut(|d| d.insert_temp(fid, !open));
             }
-            r.context_menu(|ui| {
-                if crate::menus::item(ui, "Highlight", "", true) {
-                    act = Some((k, false));
-                }
-                if crate::menus::item(ui, "Highlight Conductor Logic Lines of Signal", "F6", true) {
-                    act = Some((k, false));
-                }
-                crate::menus::planned(ui, "Place", "");
-                crate::menus::planned(ui, "Signal Format...", "");
-                crate::menus::planned(ui, "Signal Properties...", "");
-            });
+            if !open {
+                return;
+            }
+            for (_, name, k, n) in list {
+                self.signal_row(ui, 16.0, k, &name, n, &mut act);
+            }
         }
         if let Some((k, was)) = act {
             self.hi_net = if was { None } else { Some(k) };
         }
+    }
+
+    /// One signal of the Signals tree: click highlights it (again: off).
+    fn signal_row(&self, ui: &mut egui::Ui, ind: f32, k: usize, name: &str, n: usize, act: &mut Option<(usize, bool)>) {
+        let pal = self.palette();
+        let w = ui.available_width();
+        let (rect, r) = ui.allocate_exact_size(vec2(w.max(200.0), 19.0), Sense::click());
+        let p = ui.painter();
+        if self.hi_net == Some(k) {
+            p.rect_filled(rect, 3.0, pal.ok_soft);
+            p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, pal.ok));
+        } else if r.hovered() {
+            p.rect_filled(rect, 3.0, pal.hover);
+        }
+        let x = rect.min.x + ind + 26.0;
+        p.circle_filled(pos2(x, rect.center().y), 3.0, pal.accent);
+        p.text(pos2(x + 10.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::monospace(12.0), pal.text);
+        p.text(pos2(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, format!("{n} pins"), FontId::proportional(11.0), pal.muted);
+        let r = r.on_hover_text(format!("Click to highlight signal {name} ({n} pins)"));
+        if r.clicked() {
+            *act = Some((k, self.hi_net == Some(k)));
+        }
+        r.context_menu(|ui| {
+            if crate::menus::item(ui, "Highlight", "", true) {
+                *act = Some((k, false));
+            }
+            if crate::menus::item(ui, "Highlight Conductor Logic Lines of Signal", "F6", true) {
+                *act = Some((k, false));
+            }
+            crate::menus::planned(ui, "Place", "");
+            crate::menus::planned(ui, "Signal Format...", "");
+            crate::menus::planned(ui, "Signal Properties...", "");
+            ui.separator();
+            if crate::menus::item(ui, "Tree Control Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(crate::trees::TREE_PROPS_REQ), true));
+                ui.close();
+            }
+        });
     }
 
     /// Right Dock: Library (default, preserving Ohmline's Component/Symbol/Misc folder tree) |
