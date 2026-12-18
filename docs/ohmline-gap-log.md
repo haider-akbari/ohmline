@@ -107,9 +107,13 @@ Two issued ELCAD drawing sets (a 132 kV transformer control panel and a 132 kV l
 
 Status: **G57 fixed** (2026-12-18, PR #60). File ▸ New ▸ *DACI panel* brings the cover, list of documents, designation system (AB1–AB2), graphical symbols (AB3), general notes (AB4), circuit sheets, equipment list and terminal diagrams on the frame chosen. File ▸ Save as Template keeps company templates in the library. Tests are `daci_panel_template_*`, `project_template_round_trip_*` and `new_project_from_a_library_template_on_another_frame`; it was tried in the web app. **G58 and G59 fixed** (2026-12-18): documents within a project (kind of document, document number, sheet count per document with "3+" / "5-", list sheet prefixes) and column-only cross-references; tests `g58_*`, `g59_*`. G60–G74 are open.
 
-## Project window round (B8, G75–G96)
+## Menu, context-menu and project-window round (G75–G149, B8)
 
-The Sheets, Devices and Signals trees, Tree Control Properties, sheet management and =HLA / +LOC management were audited against the E³ help on 2026-12-18. Rows, evidence and the suggested order are in [18_PROJECT_TREE_AUDIT.md](18_PROJECT_TREE_AUDIT.md). P1: **B8** (Delete / Ctrl+C / Ctrl+V with the tree focused acted on the drawing selection), **G75** (copy / paste of sheets and structure parts), **G76** (empty =HLA / +LOC folders). **B8, G80 and G85 fixed** (2026-12-18); the rest are open.
+Two audits against the E³ help on 2026-12-18 form one register:
+- [18_E3_MENU_CONTEXT_GAP_LOG.md](18_E3_MENU_CONTEXT_GAP_LOG.md) (G75–G136): every main menu and context menu, with dispositions (connect, implement, hide) and a generated source appendix (`tools/generate_menu_audit.py --check`).
+- [19_PROJECT_TREE_AUDIT.md](19_PROJECT_TREE_AUDIT.md) (B8, G137–G149): the Sheets, Devices and Signals trees, Tree Control Properties, and sheet and =HLA / +LOC management. Its first version used G75–G96; its mapping table gives the new IDs.
+
+The one ordered work list is doc 18 §7. **B8, G140 and G142 are fixed** (2026-12-18); the rest are open.
 
 ## Full bug and dead-code audit (C, H, M, L items)
 

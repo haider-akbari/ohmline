@@ -33,8 +33,8 @@ EXPECTED = {
 }
 EXPECTED_TOTAL = (137, 82)
 EXPECTED_EMPTY = (6, 7)
-EXPECTED_ACTIVE = 54
-EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 21, "src/panels.rs": 2}
+EXPECTED_ACTIVE = 56
+EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 2}
 EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
     ("src/menus.rs", "menu_bar"): (58, 56),
@@ -42,7 +42,7 @@ EXPECTED_FUNCTIONS = {
     ("src/trees.rs", "flatten"): (47, 21),
     ("src/trees.rs", "device_menu"): (9, 9),
     ("src/trees.rs", "strip_node"): (13, 8),
-    ("src/panels.rs", "signal_tree"): (3, 3),
+    ("src/panels.rs", "signal_row"): (3, 3),
 }
 
 # id: (priority, scope, primary disposition, classification, evidence)
@@ -548,7 +548,7 @@ def context_at(file: str, function: str, pos: int, menus: list[Span], arms: list
     elif function == "strip_node":
         node = "terminal" if "terminal loop" in arm_names else "strip"
         context = f"Strip/terminal tree › {node}" + (" › " + " › ".join(path) if path else "")
-    elif function == "signal_tree":
+    elif function in ("signal_tree", "signal_row"):
         context = "Signal tree › derived potential"
     else:
         context = f"{file} › {function}" + (" › " + " › ".join(path) if path else "")
@@ -608,7 +608,7 @@ def active_issue(file: str, function: str, label: str) -> str | None:
     if label == "Copy":
         return "G81" if file == "src/trees.rs" else "G84"
     if label == "Highlight":
-        return "G82" if function == "signal_tree" else "G117"
+        return "G82" if function in ("signal_tree", "signal_row") else "G117"
     if label == "Highlight Conductor Logic Lines of Signal" and function == "device_menu":
         return "G79"
     if label in ("Terminal Table", "Terminal Table..."):

@@ -81,7 +81,7 @@ enum DevCmd {
     Props(Id),
     Table,
     Delete(Id),
-    /// G85: Delete, for a device with no placed symbol
+    /// G142: Delete, for a device with no placed symbol
     DeleteUnplaced(Id),
     Copy(Id),
     Highlight(Id),
@@ -331,11 +331,11 @@ fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
     (id, open)
 }
 
-/// What Delete in a tree removes, once the query is answered (B8, G80).
+/// What Delete in a tree removes, once the query is answered (B8, G140).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum TreeDelete {
     Sheets(Vec<Id>),
-    /// devices none of whose symbols is placed (G85; placed ones need Delete Forced)
+    /// devices none of whose symbols is placed (G142; placed ones need Delete Forced)
     Devices(Vec<Id>),
 }
 
@@ -2613,7 +2613,7 @@ impl App {
         true
     }
 
-    /// Ask before deleting (E³'s query, G80), unless "Don't show this message again" was set.
+    /// Ask before deleting (E³'s query, G140), unless "Don't show this message again" was set.
     pub(crate) fn request_tree_delete(&mut self, req: TreeDelete) {
         if let TreeDelete::Sheets(ids) = &req {
             let left = self.project.sheets.iter().filter(|s| !ids.contains(&s.id)).count();

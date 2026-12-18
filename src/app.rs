@@ -282,7 +282,7 @@ pub struct App {
     pub(crate) tree_props: bool,
     /// Tree Control Properties being edited (tab, given structure, hierarchies)
     pub(crate) tree_draft: Option<crate::trees::TreeDraft>,
-    /// B8 / G80: sheets or devices waiting for the Delete query
+    /// B8 / G140: sheets or devices waiting for the Delete query
     pub(crate) tree_delete: Option<crate::trees::TreeDelete>,
     /// "Don't show this message again" in the Delete query (kept per user)
     pub(crate) skip_delete_query: bool,
@@ -3852,7 +3852,7 @@ mod tests {
         app.sheet_sel = [s1].into_iter().collect();
         app.run_key_cmd(Cmd::Delete, true, &ctx);
         assert_eq!(on2(&app), before, "the drawing's selection is untouched");
-        assert_eq!(app.tree_delete, Some(TreeDelete::Sheets(vec![s1])), "the query asks first (G80)");
+        assert_eq!(app.tree_delete, Some(TreeDelete::Sheets(vec![s1])), "the query asks first (G140)");
         // Ctrl+C / Ctrl+X in the tree do not touch the drawing either
         app.run_key_cmd(Cmd::Cut, true, &ctx);
         assert_eq!(on2(&app), before);
@@ -3877,7 +3877,7 @@ mod tests {
     }
 
     #[test]
-    fn b8_g85_delete_in_the_devices_tree_takes_unplaced_devices_only() {
+    fn b8_g142_delete_in_the_devices_tree_takes_unplaced_devices_only() {
         use crate::keymap::Cmd;
         use crate::trees::TreeDelete;
         let ctx = eframe::egui::Context::default();
