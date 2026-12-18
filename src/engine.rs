@@ -2149,6 +2149,47 @@ mod tests {
     }
 
     #[test]
+    fn modification_release_needs_a_change_and_can_keep_earlier_clouds() {
+        use crate::revision::ReleaseKind;
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        // just released: nothing to release (the menu greys Modification Release out)
+        assert!(p.changes_since_release().is_empty());
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        assert!(!p.changes_since_release().is_empty());
+        // the app syncs the terminal strips on the next edit: the release already held them,
+        // so moving a lamp is not "terminal strip added" too
+        let mut synced = p.clone();
+        synced.sync_strips();
+        let ch = synced.changes_since_release();
+        assert!(ch.iter().all(|c| !c.object.starts_with("Strip ")), "{ch:?}");
+        let indexes = |p: &Project| p.change_marks.iter().map(|m| m.index.clone()).collect::<BTreeSet<_>>();
+        // off (the default): the second round's clouds replace the first's
+        let mut q = p.clone();
+        q.release(ReleaseKind::Modification, "A", "QA").unwrap();
+        assert!(q.changes_since_release().is_empty(), "released: nothing pending again");
+        q.gates.get_mut(&gid).unwrap().x += 8.0;
+        q.release(ReleaseKind::Modification, "B", "QA").unwrap();
+        assert_eq!(indexes(&q), ["1.2".to_string()].into());
+        // on: both rounds keep their clouds, each with its own index, never joined into one
+        p.settings.rev_keep_clouds = true;
+        p.release(ReleaseKind::Modification, "A", "QA").unwrap();
+        let first = p.change_marks.clone();
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        p.release(ReleaseKind::Modification, "B", "QA").unwrap();
+        assert_eq!(indexes(&p), ["1.1".to_string(), "1.2".to_string()].into());
+        assert!(first.iter().all(|m| p.change_marks.contains(m)), "the 1.1 clouds stay as they were");
+        // Delete Modification Information takes both rounds' clouds; a project release too
+        let mut d = p.clone();
+        d.delete_modification_info();
+        assert!(d.change_marks.is_empty());
+        p.release(ReleaseKind::Project, "Issue 2", "QA").unwrap();
+        assert!(p.change_marks.is_empty());
+    }
+
+    #[test]
     fn today_is_the_local_date_within_a_day_of_utc() {
         // the local date (time zones run UTC-12 to UTC+14) is the UTC date or a neighbour; a
         // misread clock structure gives nonsense like year 1904 or month 127

@@ -10,9 +10,11 @@
 //! * **Modification release** – the project gets a new index (suggested: revision + 1); the state is compared
 //!   object by object with the last release, changed objects get change marks (a triangle with the
 //!   index), the release is written into the title block of the changed sheets only, and the
-//!   changes are listed (Modification list report sheets). The marks are those of the latest
-//!   modification release: a further round replaces them (its title-block row keeps earlier
-//!   rounds visible, and the Modification list keeps every round).
+//!   changes are listed (Modification list report sheets). By default the marks are those of
+//!   the latest modification release: a further round replaces them (its title-block row keeps
+//!   earlier rounds visible, and the Modification list keeps every round). With "Keep earlier
+//!   clouds" (`Settings::rev_keep_clouds`) each round's clouds stay, with their own index, until
+//!   the next project release or Delete Modification Information.
 //! * **Free comparison** – lists what changed since the last release without releasing.
 //! * **Delete modification information** – removes the change marks and the modification
 //!   releases made since the last project release, so the project is back at that release
@@ -298,7 +300,8 @@ fn change_area(p: &Project, old: &Snapshot, c: &Change) -> Option<([f32; 2], [f3
     Some(([at[0] - 5.0, at[1] - 4.0], [at[0] + 5.0, at[1] + 4.0]))
 }
 
-/// Clouds that touch or overlap are joined into one round both.
+/// Clouds of one release that touch or overlap are joined into one round both (clouds of
+/// different releases keep their own index and stay apart).
 fn merge_clouds(marks: Vec<ChangeMark>) -> Vec<ChangeMark> {
     let mut out: Vec<ChangeMark> = vec![];
     for m in marks {
@@ -309,7 +312,7 @@ fn merge_clouds(marks: Vec<ChangeMark>) -> Vec<ChangeMark> {
             let (lo, hi) = out[last].cloud_box();
             let hit = (0..last).find(|&i| {
                 let (a, b) = out[i].cloud_box();
-                out[i].sheet == out[last].sheet && a[0] <= hi[0] + 2.0 && lo[0] <= b[0] + 2.0 && a[1] <= hi[1] + 2.0 && lo[1] <= b[1] + 2.0
+                out[i].sheet == out[last].sheet && out[i].index == out[last].index && a[0] <= hi[0] + 2.0 && lo[0] <= b[0] + 2.0 && a[1] <= hi[1] + 2.0 && lo[1] <= b[1] + 2.0
             });
             let Some(i) = hit else { break };
             let o = out.remove(i);
@@ -729,6 +732,12 @@ impl Project {
         self.revisions.last()
     }
 
+    /// What changed since the last release (every kind, listed or not); empty without a
+    /// release. A modification release needs at least one.
+    pub fn changes_since_release(&self) -> Vec<Change> {
+        self.last_release().map(|l| compare(self, &l.snapshot)).unwrap_or_default()
+    }
+
     /// The index the release dialog offers: after a `v.r` index the next version (project
     /// release) or revision (modification release); after a code of the user's its next code
     /// (`P01` → `P02`); `1.0` for the first release. The user may type any other.
@@ -782,6 +791,9 @@ impl Project {
         if let Some(why) = self.release_refusal(kind, &input.index) {
             return Err(why);
         }
+        // terminal strips follow their terminals; bring them in step first, so the archived
+        // state holds them and a later edit (which syncs them in the app) is no "strip added"
+        self.sync_strips();
         let index = input.index.trim().to_string();
         // the counters follow the index where it is v.r, else count on from the last release
         let (v, r) = self.revisions.last().map(|x| (x.version, x.revision)).unwrap_or((0, 0));
@@ -802,9 +814,9 @@ impl Project {
         match kind {
             ReleaseKind::Project => self.change_marks.clear(),
             ReleaseKind::Modification => {
-                // previous marks are replaced by this release's
+                // previous marks are replaced by this release's, or kept beside them
+                let mut marks: Vec<ChangeMark> = if self.settings.rev_keep_clouds { std::mem::take(&mut self.change_marks) } else { vec![] };
                 self.change_marks.clear();
-                let mut marks: Vec<ChangeMark> = vec![];
                 if let Some(last) = self.revisions.last() {
                     for c in &listed {
                         let (Some(s), Some(at)) = (c.sheet, c.at) else { continue };

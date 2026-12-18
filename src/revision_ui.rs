@@ -89,7 +89,23 @@ impl App {
         changed
     }
 
-    /// Whether modification releases cloud the changed objects on the schematics.
+    /// What changed since the last release, compared once per project state (the menu asks on
+    /// every frame it is open, the release dialog on every frame it shows).
+    pub(crate) fn pending_changes(&self, ctx: &egui::Context) -> std::sync::Arc<Vec<crate::revision::Change>> {
+        let key = egui::Id::unique("release_pending");
+        let state = (self.project.rev, self.project.revisions.len());
+        match ctx.data(|d| d.get_temp::<((u64, usize), std::sync::Arc<Vec<crate::revision::Change>>)>(key)) {
+            Some((s, v)) if s == state => v,
+            _ => {
+                let v = std::sync::Arc::new(self.project.changes_since_release());
+                ctx.data_mut(|d| d.insert_temp(key, (state, v.clone())));
+                v
+            }
+        }
+    }
+
+    /// Whether modification releases cloud the changed objects on the schematics, and whether
+    /// a new round keeps the clouds of the earlier ones.
     pub(crate) fn rev_clouds_ui(&mut self, ui: &mut egui::Ui) {
         let mut on = self.project.settings.rev_clouds;
         if ui
@@ -99,6 +115,16 @@ impl App {
         {
             self.checkpoint();
             self.project.settings.rev_clouds = on;
+            self.project.touch();
+        }
+        let mut keep = self.project.settings.rev_keep_clouds;
+        if ui
+            .add_enabled(self.project.settings.rev_clouds, egui::Checkbox::new(&mut keep, "Keep clouds of earlier modification releases"))
+            .on_hover_text("On: a new modification release adds its clouds beside those of the earlier ones (each with its own index) until the next project release or Delete Modification Information. Off: its clouds replace them.")
+            .changed()
+        {
+            self.checkpoint();
+            self.project.settings.rev_keep_clouds = keep;
             self.project.touch();
         }
     }
@@ -121,20 +147,7 @@ impl App {
             let mut listed_n = 0usize;
             let mut all_changes_n = 0usize;
             // L7: compared only for a modification release, and once per project state
-            let pending: Vec<crate::revision::Change> = if kind == ReleaseKind::Modification {
-                let key = egui::Id::unique("release_pending");
-                let rev = self.project.rev;
-                match ctx.data(|d| d.get_temp::<(u64, std::sync::Arc<Vec<crate::revision::Change>>)>(key)) {
-                    Some((r, v)) if r == rev => (*v).clone(),
-                    _ => {
-                        let v = self.project.last_release().map(|l| compare(&self.project, &l.snapshot)).unwrap_or_default();
-                        ctx.data_mut(|d| d.insert_temp(key, (rev, std::sync::Arc::new(v.clone()))));
-                        v
-                    }
-                }
-            } else {
-                vec![]
-            };
+            let pending: Vec<crate::revision::Change> = if kind == ReleaseKind::Modification { (*self.pending_changes(ctx)).clone() } else { vec![] };
             let title = if kind == ReleaseKind::Project { "Project Release" } else { "Modification Release" };
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).default_width(520.0).show(ctx, |ui| {
                 egui::Grid::new("relg").num_columns(2).show(ui, |ui| {

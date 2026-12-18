@@ -1171,6 +1171,10 @@ pub struct Settings {
     /// title blocks of the changed sheets show the release.
     #[serde(default = "default_true")]
     pub rev_clouds: bool,
+    /// A modification release keeps the clouds of the earlier modification releases since the
+    /// last project release (each with its own index); off, its clouds replace them.
+    #[serde(default)]
+    pub rev_keep_clouds: bool,
     /// Allow loops inside a connection net without warning (P4; G20).
     #[serde(default)]
     pub allow_net_loops: bool,
@@ -1350,6 +1354,7 @@ impl Default for Settings {
             insert_into_wire: true,
             rev_hidden: BTreeSet::new(),
             rev_clouds: true,
+            rev_keep_clouds: false,
             allow_net_loops: false,
             shorten_designation: true,
             use_sheet_area: true,

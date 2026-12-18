@@ -700,7 +700,16 @@ impl App {
                     if item(ui, "Project Release...", "", true) {
                         self.open_release(crate::revision::ReleaseKind::Project);
                     }
-                    if item(ui, "Modification Release...", "", !self.project.revisions.is_empty()) {
+                    // greyed out before the first project release and while nothing has changed
+                    let why_not = if self.project.revisions.is_empty() {
+                        Some("Make a project release first")
+                    } else if self.pending_changes(ui.ctx()).is_empty() {
+                        Some("Nothing has changed since the last release")
+                    } else {
+                        None
+                    };
+                    if ui.add_enabled(why_not.is_none(), egui::Button::new("Modification Release...")).on_disabled_hover_text(why_not.unwrap_or_default()).clicked() {
+                        ui.close();
                         self.open_release(crate::revision::ReleaseKind::Modification);
                     }
                     if item(ui, "Free Comparison", "", !self.project.revisions.is_empty()) {
