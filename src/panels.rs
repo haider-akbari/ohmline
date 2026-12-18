@@ -139,7 +139,7 @@ impl App {
                 icons::ribbon_sep(ui, pal.border);
 
                 // Group 7: Align & Distribute (PowerPoint-style)
-                let sel_n = self.selected_gates().len();
+                let sel_n = self.selection_snapshot().gates.len();
                 let can_align = has_sheet && sel_n >= 2;
                 let can_dist = has_sheet && sel_n >= 3;
                 for (ico, lbl, tip, mode, en) in [
@@ -380,7 +380,7 @@ impl App {
                     ui.checkbox(&mut self.crosshair, "Crosshairs");
                 }
                 Tool::Select => {
-                    let sel_gates = self.selected_gates();
+                    let sel_gates = self.selection_snapshot().gates;
                     if sel_gates.len() >= 2 {
                         pill(ui, &format!("{} DEVICES", sel_gates.len()));
                         let can_dist = sel_gates.len() >= 3;
@@ -1635,7 +1635,7 @@ impl App {
     /// texts selected it changes them (one undo step per change); otherwise it sets the look of
     /// the next text inserted.
     pub(crate) fn text_format_bar(&mut self, ui: &mut egui::Ui) {
-        let sel = self.selected_texts();
+        let sel = self.selection_snapshot().texts;
         let (mut st, mut h) = match sel.first().and_then(|t| self.project.texts.get(t)) {
             Some(t) => (t.style, t.h),
             None => (self.text_style, self.text_h),

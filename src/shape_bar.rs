@@ -70,7 +70,8 @@ impl App {
             }
             crate::icons::sep(ui);
             ui.spacing_mut().item_spacing.x = 4.0;
-            let sel: Vec<_> = self.selected_shapes();
+            let selection = self.selection_snapshot();
+            let sel = selection.shapes.clone();
             let mut st = sel.first().and_then(|id| self.project.shapes.get(id)).map(|s| s.style).unwrap_or(self.shape_style);
             let st0 = st;
             let tip = if sel.is_empty() { "for the next shapes" } else { "for the selected shape(s)" };
@@ -105,7 +106,7 @@ impl App {
                 }
             }
             // U21: in front of or behind the drawing
-            let layered = !sel.is_empty() || !self.selected_images().is_empty();
+            let layered = !sel.is_empty() || !selection.images.is_empty();
             crate::icons::sep(ui);
             if ui.add_enabled(layered, egui::Button::new("To Front")).on_hover_text("Bring the selected shapes and images in front of the drawing (right-click ▸ Display Order for one step)").clicked() {
                 self.arrange_selected(Arrange::ToFront);

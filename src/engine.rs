@@ -2455,7 +2455,7 @@ mod tests {
         p.devices.get_mut(&first_device).unwrap().pin_signals.insert(first_pin, "G76_SIGNAL".into());
         p.touch();
 
-        let signal_at = |p: &Project, d: &Derived, gid: Id| {
+        let signal_at = |_p: &Project, d: &Derived, gid: Id| {
             let index = d.pins.iter().position(|pp| pp.gate == gid && pp.node_no == 1).unwrap();
             d.potentials[d.pot_of_pin[index]].signal.clone()
         };

@@ -1341,7 +1341,7 @@ impl App {
     }
 
     fn default_pdf_scope(&self) -> ProjectScope {
-        if self.sheet_sel.len() > 1 {
+        if !self.sheet_sel.is_empty() {
             ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect())
         } else {
             ProjectScope::Project
@@ -1358,9 +1358,10 @@ impl App {
         match range {
             0 => ProjectScope::Project,
             1 if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() => ProjectScope::Sheets(vec![self.cur_sheet]),
-            2 if !self.sheet_sel.is_empty() => ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()),
+            1 => ProjectScope::Sheets(vec![]),
+            2 => ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()),
             3 => invoked.clone(),
-            _ => ProjectScope::Project,
+            _ => ProjectScope::Sheets(vec![]),
         }
     }
 
@@ -1582,9 +1583,6 @@ impl App {
             let mut answer = None;
             let n_sel = self.sheet_sel.len();
             let has_cur = self.project.sheet(self.cur_sheet).is_some();
-            if !has_cur && range == 1 {
-                range = 0;
-            }
             let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
             let invoked_description = invoked_scope.description(&self.project);
@@ -1913,7 +1911,7 @@ impl App {
 
     /// Shape styling lives in the existing contextual shape bar, not a second editor.
     pub(crate) fn open_shape_properties(&mut self) {
-        if self.selected_shapes().is_empty() {
+        if self.selection_snapshot().shapes.is_empty() {
             self.log("W - Select a shape on the current sheet first");
             return;
         }
@@ -3847,6 +3845,8 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
 
 #[cfg(test)]
 mod tests {
+    use crate::model::{Id, ProjectScope};
+
     #[test]
     fn dialog_title_text_reads_on_every_themes_accent() {
         use crate::theme::UiTheme;
@@ -3897,13 +3897,31 @@ mod tests {
         app.export_pdf();
         let selected = app.pdf_dialog.clone().unwrap();
         assert_eq!(selected.range, 3);
+        assert_eq!(selected.invoked_scope, ProjectScope::Sheets(expected.clone()), "a global command captures the current sheet selection");
+        assert_eq!(app.pdf_scope_for_range(2, &selected.invoked_scope).sheet_ids(&app.project), expected, "global Selected uses the live tree selection");
         app.sheet_sel.clear();
         let resolved = app.pdf_scope_for_range(selected.range, &selected.invoked_scope);
         assert_eq!(resolved.sheet_ids(&app.project), expected, "main-menu multi-selection is captured too");
+        assert!(app.pdf_scope_for_range(2, &selected.invoked_scope).sheet_ids(&app.project).is_empty(), "an emptied global Selected scope must not fall back to All");
 
         app.print_dialog_scoped(ProjectScope::Sheets(vec![]));
         let empty = app.pdf_dialog.clone().unwrap();
         assert!(app.pdf_scope_for_range(empty.range, &empty.invoked_scope).sheet_ids(&app.project).is_empty());
+
+        app.sheet_sel = [ids[0]].into_iter().collect();
+        app.export_pdf();
+        let selected_single = app.pdf_dialog.clone().unwrap();
+        assert_eq!(selected_single.range, 3, "a selected sheet defaults to its own scope");
+        assert_eq!(selected_single.invoked_scope, single);
+        app.sheet_sel.clear();
+        app.export_pdf();
+        let all = app.pdf_dialog.clone().unwrap();
+        assert_eq!(all.range, 0, "no selection preserves the global All default");
+        assert_eq!(all.invoked_scope, ProjectScope::Project);
+        let current = app.cur_sheet;
+        app.cur_sheet = 0;
+        assert!(app.pdf_scope_for_range(1, &all.invoked_scope).sheet_ids(&app.project).is_empty(), "an unavailable Current sheet must not fall back to All");
+        app.cur_sheet = current;
     }
 
     #[test]
@@ -5863,6 +5881,9 @@ mod tests {
         let snapshot = app.selection_snapshot();
         assert_eq!(snapshot.gates, vec![g1, g2, g3]);
         assert_eq!(snapshot.len(), 3);
+        app.extra_sel.push(g2);
+        assert_eq!(app.selection_snapshot().gates, vec![g1, g2, g3], "toolbar gates use the same deduplicated snapshot");
+        app.extra_sel.pop();
         let gate_ids = [g1, g2, g3];
         // Give every selected symbol one open-ended connection, producing distinct connected
         // potentials without joining the three devices to one another.
