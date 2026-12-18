@@ -898,7 +898,13 @@ impl App {
         let table = match self.report_tab {
             ReportKind::Terminals => reports::terminals_scoped(&self.project, &self.derived, scope),
             ReportKind::Devices => reports::devices_scoped(&self.project, scope),
-            _ => return self.all_reports(),
+            _ => {
+                // Keep the dialog usable if its tab was changed programmatically or stale
+                // state arrives, but never turn a scoped invocation into a project report.
+                let mut table = reports::table(&self.project, &self.derived, self.report_tab);
+                table.rows.clear();
+                table
+            }
         };
         [(self.report_tab, table)].into_iter().collect()
     }

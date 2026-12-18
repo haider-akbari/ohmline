@@ -3013,6 +3013,10 @@ mod tests {
         let shown = app.open_report_tables();
         assert_eq!(shown.len(), 1, "a scoped invocation cannot switch to an unscoped report tab");
         assert_eq!(shown[&ReportKind::Terminals].rows.len(), terminals.len());
+        app.report_tab = ReportKind::Bom;
+        let stale_tab = app.open_report_tables();
+        assert_eq!(stale_tab.len(), 1);
+        assert!(stale_tab[&ReportKind::Bom].rows.is_empty(), "a stale scoped tab stays empty instead of exposing all project reports");
 
         let empty = ProjectScope::Sheets(vec![]);
         assert!(empty.sheet_ids(&app.project).is_empty());
