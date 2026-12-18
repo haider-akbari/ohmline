@@ -265,6 +265,15 @@ impl App {
     pub(crate) fn sheet_tree(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette();
         ui.spacing_mut().item_spacing.y = 0.0;
+        // Ctrl+click on an empty part of a sheet: open the folders the sheet is in
+        let reveal = self.reveal_sheet.take();
+        if let Some(s) = reveal.and_then(|id| self.project.sheet(id)) {
+            let keys = if s.hla.is_empty() { vec![format!("l{}", s.loc)] } else { vec![format!("h{}", s.hla), format!("h{}l{}", s.hla, s.loc)] };
+            for k in keys {
+                let id = ui.make_persistent_id(("ptree", format!("st3{k}").as_str()));
+                ui.data_mut(|m| m.insert_temp(id, true));
+            }
+        }
         let w = ui.available_width();
         let (hr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
         ui.painter().text(hr.min + vec2(5.0, 9.0), Align2::LEFT_CENTER, "Sheets", FontId::proportional(12.0), pal.text);
@@ -521,6 +530,9 @@ impl App {
                     }
                 }
                 K::Sheet(id) => {
+                    if reveal == Some(*id) {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                    }
                     // check box (open sheet = red tick), then the page with a folded corner
                     let cb = Rect::from_min_size(pos2(ix - 3.0, cy - 5.5), vec2(11.0, 11.0));
                     p.rect_filled(cb, 0.0, Color32::WHITE);
@@ -1036,7 +1048,9 @@ impl App {
             // the flat layout's letter-code folder (-K, -X …) as well
             let l: String = d.name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
             let flat = if l.is_empty() { "?".to_string() } else { l.to_uppercase() };
-            for k in [format!("h{hkey}"), format!("h{hkey}l{}", d.loc), format!("dev{}", d.id), format!("flat{flat}")] {
+            // a terminal sits in its strip's folder: open that too (U5)
+            let strip = format!("strip{}|{}|{}", d.hla, d.loc, d.name);
+            for k in [format!("h{hkey}"), format!("h{hkey}l{}", d.loc), format!("dev{}", d.id), format!("flat{flat}"), strip] {
                 let id = ui.make_persistent_id(("ptree", k.as_str()));
                 ui.data_mut(|m| m.insert_temp(id, true));
             }
@@ -1736,6 +1750,9 @@ impl App {
             let (tkey, topen) = open_state(ui, &format!("dev{id}"));
             let picked = self.tree_pick == Some(TreePick::Device(*id)) || self.sel == Some(Sel::Gate(g.id));
             let r = row(ui, ind + 16.0, Some(topen), Icon::Terminal, no, "", "", picked);
+            if self.reveal_dev == Some(*id) {
+                r.scroll_to_me(Some(egui::Align::Center));
+            }
             let exp_hit = r.interact_pointer_pos().map(|p| p.x < r.rect.min.x + ind + 30.0).unwrap_or(false);
             // like a device: +/- box opens it, click selects, double-click jumps (or places)
             if r.double_clicked() && !exp_hit {

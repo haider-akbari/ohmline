@@ -889,8 +889,8 @@ impl Project {
     }
 
     /// Releases documented on a sheet, newest first, ending with the sheet's original issue.
-    /// Each row: index, text, date, name, checked by, approved by. Without any release the
-    /// sheet's own first issue is shown.
+    /// Each row: index, text, date, name, checked by, approved by. A sheet no release covers
+    /// shows its own first issue; without any release there are no rows.
     pub fn sheet_history(&self, sheet: &Sheet) -> Vec<[String; 6]> {
         let mut v: Vec<[String; 6]> = self
             .revisions
@@ -899,7 +899,9 @@ impl Project {
             .filter(|r| self.release_documents(r, sheet))
             .map(|r| [r.index(), r.text.clone(), r.date.clone(), r.user.clone(), r.checked.clone(), r.approved.clone()])
             .collect();
-        if v.is_empty() {
+        // with no release at all (a new project, or after Clear All Releases) the revision rows
+        // stay empty; a sheet created after the releases shows its own first issue
+        if v.is_empty() && !self.revisions.is_empty() {
             let a = |k: &str| self.attributes.get(k).cloned().unwrap_or_default();
             v.push([sheet.issue.clone(), String::new(), sheet.date.clone(), sheet.drawn_by.clone(), a("Checked by"), a("Approved by")]);
         }

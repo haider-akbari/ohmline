@@ -4397,3 +4397,47 @@ mod shown_attr_tests {
         assert!(back.gates[0].is_master_role);
     }
 }
+
+#[cfg(test)]
+mod revision_title_block_tests {
+    use super::*;
+    use crate::render::{Pen, Rgb};
+    struct Texts(Vec<String>);
+    impl Pen for Texts {
+        fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb) {}
+        fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn text(&mut self, _: [f32; 2], _: f32, s: &str, _: Align, _: bool, _: Rgb, _: bool) {
+            self.0.push(s.to_string());
+        }
+    }
+    #[test]
+    fn clear_all_releases_leaves_no_revision_row_in_the_daci_title_block() {
+        use crate::revision::ReleaseKind;
+        let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
+        assert_eq!(p.frame.name, "DACI A3");
+        let texts = |p: &Project| {
+            let s = p.sheets.iter().find(|s| s.doc_type == DocType::Schematic).unwrap().id;
+            let mut t = Texts(vec![]);
+            crate::render::draw_sheet(p, &compute(p), s, &mut t);
+            t.0
+        };
+        p.release(ReleaseKind::Project, "First", "QA").unwrap();
+        let g = p.gates.values().find(|g| g.sheet.is_some()).unwrap().id;
+        p.gates.get_mut(&g).unwrap().x += 8.0;
+        p.release(ReleaseKind::Modification, "Moved", "QA").unwrap();
+        let t = texts(&p);
+        assert!(t.iter().any(|x| x == "Moved") && t.iter().any(|x| x == "2.1"), "{t:?}");
+        p.clear_releases();
+        let t = texts(&p);
+        // no release text, index or name is left in the revision rows
+        for gone in ["Moved", "First", "For Info.", "QA", "1.0", "2.0", "2.1"] {
+            assert!(!t.iter().any(|x| x == gone), "{gone} still drawn: {t:?}");
+        }
+        assert!(p.sheet_history(&p.sheets[1]).is_empty());
+        // the sheet's own issue still names it
+        let s = p.sheets[1].clone();
+        assert_eq!(crate::render::expand_frame_text(&p, &s, "{revision}"), s.issue);
+    }
+}
