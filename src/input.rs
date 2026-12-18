@@ -922,7 +922,7 @@ impl App {
             self.project.gates.get(id).map(|g| (g.sheet.map(|s| self.project.sheet_index(s)).unwrap_or(usize::MAX), g.device, g.gate_no, g.id)).unwrap_or((usize::MAX, 0, 0, 0))
         });
         if gates.is_empty() {
-            self.log("I - Copy scope contains no placed symbols");
+            self.log("W - Copy scope contains no placed symbols; nothing was copied");
             return false;
         }
         self.copy_gates(gates, None)
@@ -938,7 +938,7 @@ impl App {
             }
         }
         let Some(g0) = gate_ids.first().and_then(|id| self.project.gates.get(id)).cloned() else {
-            self.log("I - Copy scope contains no placed symbols");
+            self.log("W - Copy scope contains no placed symbols; nothing was copied");
             return false;
         };
         let mut items = vec![];

@@ -3017,6 +3017,12 @@ mod tests {
         let empty = ProjectScope::Sheets(vec![]);
         assert!(empty.sheet_ids(&app.project).is_empty());
         assert!(empty.device_ids(&app.project).is_empty(), "an empty scope must not fall back to the project");
+        assert!(!app.copy_device_scope(empty.clone()));
+        assert!(app.messages.iter().any(|m| m.contains("Copy scope contains no placed symbols")));
+        app.open_device_table(Some(empty.clone()));
+        assert!(app.messages.iter().any(|m| m.contains("Device Table scope has no matching devices")));
+        app.open_report_scoped(ReportKind::Terminals, empty);
+        assert!(app.messages.iter().any(|m| m.contains("Invoked report scope has no matching objects")));
     }
 
     #[test]

@@ -1350,6 +1350,10 @@ impl App {
 
     fn open_pdf_dialog(&mut self, printing: bool, scope: ProjectScope) {
         let range = if scope == ProjectScope::Project { 0 } else { 3 };
+        let empty = scope.sheet_ids(&self.project).is_empty();
+        if empty {
+            self.log(if printing { "W - Print scope contains no sheets; choose another range or cancel" } else { "W - PDF export scope contains no sheets; choose another range or cancel" });
+        }
         self.print_mode = printing;
         self.pdf_dialog = Some(PdfDialog { range, show: false, opts: render::PdfOptions::default(), invoked_scope: scope });
     }
@@ -3861,7 +3865,11 @@ mod tests {
     fn g81_pdf_and_print_keep_single_sheet_folder_and_selection_scopes() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
-        let ids: Vec<Id> = app.project.sheets.iter().filter(|s| s.report.is_none()).map(|s| s.id).take(2).collect();
+        let placed_sheet = app.project.gates.values().filter_map(|g| g.sheet).find(|id| app.project.sheet(*id).map(|s| s.report.is_none()).unwrap_or(false)).expect("a placed schematic sheet");
+        let ids: Vec<Id> = std::iter::once(placed_sheet)
+            .chain(app.project.sheets.iter().filter(|s| s.report.is_none() && s.id != placed_sheet).map(|s| s.id))
+            .take(2)
+            .collect();
         assert_eq!(ids.len(), 2);
         let single = ProjectScope::Sheets(vec![ids[0]]);
         app.sheet_sel = [ids[0]].into_iter().collect();
@@ -3907,6 +3915,7 @@ mod tests {
         app.print_dialog_scoped(ProjectScope::Sheets(vec![]));
         let empty = app.pdf_dialog.clone().unwrap();
         assert!(app.pdf_scope_for_range(empty.range, &empty.invoked_scope).sheet_ids(&app.project).is_empty());
+        assert!(app.messages.iter().any(|m| m.contains("Print scope contains no sheets")), "an empty invoked print scope warns instead of widening to All");
 
         app.sheet_sel = [ids[0]].into_iter().collect();
         app.export_pdf();

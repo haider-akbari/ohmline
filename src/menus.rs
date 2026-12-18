@@ -868,12 +868,24 @@ impl App {
             self.log("W - This report does not support an invoked-object scope");
             return;
         }
+        let empty = match tab {
+            ReportKind::Terminals => reports::terminals_scoped(&self.project, &self.derived, &scope).rows.is_empty(),
+            ReportKind::Devices => reports::devices_scoped(&self.project, &scope).rows.is_empty(),
+            _ => false,
+        };
+        if empty {
+            self.log("W - Invoked report scope has no matching objects; the report will stay empty");
+        }
         self.report_tab = tab;
         self.report_scope = Some(scope);
         self.show_reports = true;
     }
 
     pub(crate) fn open_device_table(&mut self, scope: Option<ProjectScope>) {
+        let empty = scope.as_ref().map(|scope| reports::devices_scoped(&self.project, scope).rows.is_empty()).unwrap_or(false);
+        if empty {
+            self.log("W - Invoked Device Table scope has no matching devices; the table will stay empty");
+        }
         self.devtable_scope = scope;
         self.devtable_sel.clear();
         self.show_device_table = true;
