@@ -101,6 +101,10 @@ Reported by the user on 2026-11-30 as still unlike E³. The installed E³ copy w
 
 Not covered this round: Cut / Paste of sheets or devices in the trees, Tree Control Properties (tree layout, G17), and moving a single symbol of a device between devices.
 
+## Reference drawing sets round (G57–G74)
+
+Two issued ELCAD drawing sets (a 132 kV transformer control panel and a 132 kV line protection panel, kept outside the repository) were compared against Ohmline on 2026-12-18. The rows, priorities and the standard-sheet/template proposal are in [17_ELCAD_REFERENCE_GAP_LOG.md](17_ELCAD_REFERENCE_GAP_LOG.md): G57 project templates and standard sheets, G58 documents within a project, G59 cross-reference format, G60 List of Device report, G61 connection-table layout, G62 report column layouts, G63 title-block fields, G64 symbol legend report, G65 junction style, G66 wire section and colour marks, G67 placeholder designations, G68 CT-shorting test block, G69 cam-switch position table, G70 relay internal diagrams, G71 column headings, G72 DWG import, G73 side-strip file info, G74 device-sheet reference on contacts.
+
 ## Full bug and dead-code audit (C, H, M, L items)
 
 A static audit of `main` at `079740e` (2026-12-15; not kept in the repository) listed 7 critical (C1–C7), 27 high (H1–H27), 25 medium groups (M1–M25), 13 low (L1–L13) items and the compiler's dead-code warnings. All are closed on `main` as of 2026-12-16 (`d1c60e2`). Each fix carries a test named after what it checks, unless the row says otherwise; IDs are in the commit messages.
