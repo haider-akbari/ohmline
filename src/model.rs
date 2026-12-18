@@ -483,6 +483,20 @@ pub struct Library {
     /// Reusable wired subcircuits (G37): symbols with their connections, inserted as a group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<MacroDef>,
+    /// Project templates (G57): a frame with its standard sheets (cover, notes, legends, lists),
+    /// offered by File ▸ New. Saved with File ▸ Save as Template.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<TemplateDef>,
+}
+
+/// A project template (G57): a project kept as the start of new ones, with its frame, standard
+/// sheets, attributes and settings. Revisions, change marks and frozen list data are not kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemplateDef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub project: Box<Project>,
 }
 
 /// One symbol of a macro: a gate of a macro-local device `dev` (symbols with the same `dev`
@@ -1053,6 +1067,13 @@ impl Library {
         }
     }
     /// Save or update a named plot frame in the library.
+    /// Store a project template, replacing one of the same name (G57).
+    pub fn save_template(&mut self, t: TemplateDef) {
+        match self.templates.iter_mut().find(|x| x.name == t.name) {
+            Some(x) => *x = t,
+            None => self.templates.push(t),
+        }
+    }
     pub fn save_frame(&mut self, mut f: FrameDef) {
         if f.name.trim().is_empty() {
             f.name = "Custom Frame".into();
@@ -1265,6 +1286,9 @@ pub enum BomLayout {
 /// Starting templates offered by File ▸ New (G13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectTemplate {
+    /// G57: DACI control and protection panel: cover, list of documents, designation system,
+    /// graphical symbols, general notes, first circuit sheets, equipment list and terminals.
+    DaciPanel,
     /// Cover sheet + circuit diagram, structure tree, reference BOM layout.
     ReferenceA3,
     /// One circuit sheet "1" (=A1 +CAB), flat tree, BOM_1 layout (IEC new-project template).
@@ -1277,9 +1301,10 @@ pub enum ProjectTemplate {
 }
 
 impl ProjectTemplate {
-    pub const ALL: [ProjectTemplate; 4] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet, ProjectTemplate::StartersSample];
+    pub const ALL: [ProjectTemplate; 5] = [ProjectTemplate::DaciPanel, ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet, ProjectTemplate::StartersSample];
     pub fn label(self) -> &'static str {
         match self {
+            ProjectTemplate::DaciPanel => "DACI panel – standard sheets, designation system, symbols, notes, lists",
             ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
             ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
             ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
@@ -4009,6 +4034,35 @@ impl Project {
         let mut v: Vec<&GateInst> = self.gates.values().filter(|g| g.device == dev).collect();
         v.sort_by_key(|g| g.gate_no);
         v
+    }
+
+    /// A copy of the project to keep as a template (G57): only the sheets in `keep` (all when
+    /// `None`), with what is on them; devices drawn only on dropped sheets go. Revisions,
+    /// change marks and frozen list data are left out (a project from the template starts
+    /// unreleased and regenerates its lists), and so are templates nested in its library and
+    /// frames no sheet uses.
+    pub fn to_template(&self, keep: Option<&[Id]>) -> Project {
+        let mut p = self.clone();
+        if let Some(keep) = keep {
+            let drop: Vec<Id> = p.sheets.iter().filter(|s| !keep.contains(&s.id)).map(|s| s.id).collect();
+            let on_dropped: BTreeSet<Id> = p.gates.values().filter(|g| g.sheet.map(|s| drop.contains(&s)).unwrap_or(false)).map(|g| g.device).collect();
+            for id in &drop {
+                p.clear_sheet_content(*id);
+            }
+            p.sheets.retain(|s| !drop.contains(&s.id));
+            for dev in on_dropped {
+                if !p.gates.values().any(|g| g.device == dev && g.sheet.is_some()) {
+                    p.delete_device(dev);
+                }
+            }
+        }
+        p.revisions.clear();
+        p.change_marks.clear();
+        p.report_data.clear();
+        p.library.templates.clear();
+        let used: BTreeSet<String> = p.sheets.iter().filter_map(|s| s.frame_name.clone()).chain([p.frame.name.clone()]).collect();
+        p.library.frames.retain(|f| used.contains(&f.name));
+        p
     }
 
     pub fn delete_device(&mut self, dev: Id) {

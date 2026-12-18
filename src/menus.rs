@@ -91,6 +91,9 @@ impl App {
                 if item(ui, "Save As...", "F12", true) {
                     self.save(true);
                 }
+                if item(ui, "Save as Template...", "", true) {
+                    self.save_tpl = Some(crate::app::SaveTpl { name: self.project.name.clone(), selected_only: self.sheet_sel.len() > 1, ..Default::default() });
+                }
                 #[cfg(target_arch = "wasm32")]
                 ui.menu_button("Component Database", |ui| {
                     if item(ui, "Open Library File on this PC...", "", true) {

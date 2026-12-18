@@ -30,6 +30,7 @@ mod fonts;
 mod keymap;
 mod shape_bar;
 mod shapes;
+mod stdsheets;
 mod frames_daci;
 mod panel_ui;
 mod plc_ui;

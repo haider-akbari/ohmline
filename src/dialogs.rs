@@ -12,6 +12,7 @@ impl App {
         self.frame_editor(ctx);
         self.pdf_windows(ctx);
         self.new_project_window(ctx);
+        self.save_template_window(ctx);
         self.tree_props_window(ctx);
         self.macros_window(ctx);
         self.options_window(ctx);

@@ -4128,7 +4128,7 @@ mod tests {
             assert!(p.import_component(&lib, name, 1), "{name}");
             assert!(p.create_device(name, 1).is_some(), "{name}");
         }
-        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![] };
+        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![], templates: vec![] };
         assert_eq!(crate::seed::add_missing_components(&mut linked), lib.components.len() - 3);
         assert_eq!(crate::seed::add_missing_components(&mut linked), 0);
     }
@@ -4464,5 +4464,82 @@ mod revision_title_block_tests {
         // the sheet's own issue still names it
         let s = p.sheets[1].clone();
         assert_eq!(crate::render::expand_frame_text(&p, &s, "{revision}"), s.issue);
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use crate::model::*;
+    use crate::seed;
+
+    #[test]
+    fn daci_panel_template_has_standard_sheets_and_no_devices() {
+        let p = seed::new_project(ProjectTemplate::DaciPanel);
+        let names: Vec<&str> = p.sheets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.first(), Some(&"A1"));
+        assert_eq!(p.sheets[1].report, Some(ReportKind::Contents), "list of documents follows the cover: {names:?}");
+        for n in ["AB1", "AB2", "AB3", "AB4", "DA1", "GA1"] {
+            assert!(names.contains(&n), "{n} missing: {names:?}");
+        }
+        assert!(p.sheets.iter().any(|s| s.report == Some(ReportKind::Bom)));
+        assert!(p.sheets.iter().any(|s| s.report == Some(ReportKind::Terminals)));
+        assert!(p.devices.is_empty() && p.gates.is_empty(), "standard sheets are graphics and text only");
+        assert_eq!(p.frame.name, "DACI A3");
+        // every legend row found its library symbol
+        let ab3 = p.sheets.iter().find(|s| s.name == "AB3").unwrap().id;
+        assert_eq!(p.images.values().filter(|i| i.sheet == ab3).count(), crate::stdsheets::LEGEND.len());
+        // the designation tables carry every letter
+        let ab2 = p.sheets.iter().find(|s| s.name == "AB2").unwrap().id;
+        let texts: Vec<&str> = p.texts.values().filter(|t| t.sheet == ab2).map(|t| t.text.as_str()).collect();
+        for (l, m) in crate::stdsheets::DEVICE_LETTERS {
+            assert!(texts.contains(&l) && texts.contains(&m), "{l} {m}");
+        }
+    }
+
+    #[test]
+    fn daci_panel_template_scales_to_the_chosen_frame() {
+        let a1 = crate::frames_daci::frames().into_iter().find(|f| f.paper == Paper::A1).expect("DACI A1 frame");
+        let p = seed::new_project_on(ProjectTemplate::DaciPanel, Some(a1.clone()));
+        assert_eq!(p.frame.name, a1.name);
+        let ab1 = p.sheets.iter().find(|s| s.name == "AB1").unwrap().id;
+        let hi = p.shapes.values().filter(|s| s.sheet == ab1).flat_map(|s| s.pts.iter()).fold(0.0f32, |m, q| m.max(q[0]));
+        assert!(hi > 500.0 && hi <= a1.frame_hi()[0], "content spreads over the A1 drawing area: {hi}");
+    }
+
+    #[test]
+    fn project_template_round_trip_keeps_sheets_and_drops_revisions() {
+        let mut p = seed::new_project(ProjectTemplate::DaciPanel);
+        p.attributes.insert("Client".into(), "Sample client".into());
+        p.release(crate::revision::ReleaseKind::Project, "first issue", "QA").unwrap();
+        assert!(!p.revisions.is_empty());
+        let keep: Vec<Id> = p.sheets.iter().filter(|s| s.name != "GA1").map(|s| s.id).collect();
+        let t = TemplateDef { name: "Panel".into(), description: String::new(), project: Box::new(p.to_template(Some(&keep))) };
+        let mut lib = Library::default();
+        lib.save_template(t.clone());
+        lib.save_template(t);
+        assert_eq!(lib.templates.len(), 1, "same name replaces");
+        let json = serde_json::to_string(&lib).unwrap();
+        let lib: Library = serde_json::from_str(&json).unwrap();
+        let q = seed::project_from_template(&lib.templates[0], None);
+        assert!(q.revisions.is_empty() && q.change_marks.is_empty());
+        assert!(!q.sheets.iter().any(|s| s.name == "GA1"));
+        assert!(q.sheets.iter().any(|s| s.name == "AB3"));
+        assert_eq!(q.attributes.get("Client").map(String::as_str), Some("Sample client"));
+        assert_eq!(q.frame.name, "DACI A3");
+        assert!(q.report_data.contains_key(&ReportKind::Contents), "lists regenerated");
+        // another frame: sheets that used the template's frame take it
+        let r = seed::project_from_template(&lib.templates[0], Some(FrameDef::default()));
+        assert_eq!(r.frame.name, FrameDef::default().name);
+    }
+
+    /// Visual check: `OHM_TPL_PDF=out.pdf cargo test --bins dump_daci_template -- --ignored`
+    #[test]
+    #[ignore]
+    fn dump_daci_template() {
+        let p = seed::new_project(ProjectTemplate::DaciPanel);
+        let d = crate::engine::compute(&p);
+        let ids: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+        let out = std::env::var("OHM_TPL_PDF").unwrap();
+        std::fs::write(out, crate::render::export_pdf_sheets(&p, &d, &ids)).unwrap();
     }
 }
