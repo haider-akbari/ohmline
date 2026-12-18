@@ -1370,11 +1370,6 @@ impl App {
 
     /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
     /// system's print command for PDF files (G47).
-    pub(crate) fn print_now(&mut self, range: u8, opts: render::PdfOptions) {
-        let scope = self.pdf_scope_for_range(range, &None);
-        self.print_now_scoped(scope, opts);
-    }
-
     pub(crate) fn print_now_scoped(&mut self, scope: ProjectScope, opts: render::PdfOptions) {
         self.refresh();
         let which = scope.sheet_ids(&self.project);
@@ -1531,11 +1526,6 @@ impl App {
     }
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
-    pub(crate) fn export_pdf_now(&mut self, range: u8, show: bool, opts: render::PdfOptions) {
-        let scope = self.pdf_scope_for_range(range, &None);
-        self.export_pdf_now_scoped(scope, show, opts);
-    }
-
     pub(crate) fn export_pdf_now_scoped(&mut self, scope: ProjectScope, show: bool, opts: render::PdfOptions) {
         self.refresh();
         let which = scope.sheet_ids(&self.project);
@@ -2139,10 +2129,10 @@ impl App {
     /// PowerPoint-style alignment & distribution of selected devices on the current sheet.
     pub(crate) fn align_selected(&mut self, mode: crate::model::AlignMode) {
         let selection = self.selection_snapshot();
-        let selection_len = selection.len();
+        // the symbols in the selection; wires, texts and fields picked up with them stay put
         let gates = selection.gates;
         let min_count = mode.min_selection();
-        if selection_len != gates.len() || gates.len() < min_count {
+        if gates.len() < min_count {
             self.log(format!("I - Select at least {min_count} devices to {}", mode.label()));
             return;
         }
@@ -5995,9 +5985,14 @@ mod tests {
         let before = app.project.clone();
         let undo_len = app.undo.len();
         app.rotate_selected();
-        app.align_selected(AlignMode::Top);
-        assert_eq!(app.project, before, "mixed gate/text selection is refused");
+        assert_eq!(app.project, before, "rotate refuses a mixed gate/text selection");
         assert_eq!(app.undo.len(), undo_len);
+        // align takes the symbols of a mixed selection; the text stays where it is
+        app.align_selected(AlignMode::Top);
+        assert_eq!(app.project.texts[&text], before.texts[&text]);
+        assert!(app.project.gates != before.gates, "the symbols were aligned");
+        app.do_undo();
+        assert_eq!(app.project.gates, before.gates);
         app.extra_texts.clear();
         app.project.texts.remove(&text);
         app.project.touch();

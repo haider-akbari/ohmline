@@ -69,12 +69,11 @@ impl App {
     pub(crate) fn align_menu(&mut self, ui: &mut egui::Ui) {
         let selection = self.selection_snapshot();
         let n_gates = selection.gates.len();
-        let gates_only = selection.gates_only();
         for (index, mode) in AlignMode::ALL.into_iter().enumerate() {
             if index == 3 || index == 6 {
                 ui.separator();
             }
-            if item(ui, mode.label(), "", gates_only && n_gates >= mode.min_selection()) {
+            if item(ui, mode.label(), "", n_gates >= mode.min_selection()) {
                 self.align_selected(mode);
             }
         }
@@ -578,7 +577,12 @@ impl App {
                     ui.menu_button("Sheet", |ui| {
                         for kind in ReportKind::ALL {
                             if item(ui, kind.title(), "", true) {
-                                self.insert_report_sheets(kind);
+                                // the terminal plan asks for its strips and layout first
+                                if kind == ReportKind::Terminals {
+                                    self.open_terminal_plan_dialog();
+                                } else {
+                                    self.insert_report_sheets(kind);
+                                }
                             }
                         }
                         planned(ui, "Hoses/Tubes", "");
@@ -995,9 +999,22 @@ impl App {
                 self.start_follow_move();
             }
             let n_gates = selection.gates.len();
-            ui.add_enabled_ui(gates_only && n_gates >= 2, |ui| {
+            ui.add_enabled_ui(n_gates >= 2, |ui| {
                 ui.menu_button("Align objects", |ui| self.align_menu(ui));
             });
+            // rotate and mirror stay on the right-click menu (touch has no R / X / Y keys)
+            if item(ui, "Rotate", "R", gates_only) {
+                self.rotate_selected();
+            }
+            if item(ui, "Mirror on X-axis", "X", gates_only) {
+                self.orient(mirror_x);
+            }
+            if item(ui, "Mirror on Y-axis", "Y", gates_only) {
+                self.orient(mirror_y);
+            }
+            if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), single_gate) {
+                self.show_rotdlg = true;
+            }
             // U21: shapes and images in front of or behind the drawing
             let layered = selection.layered_only();
             ui.add_enabled_ui(layered, |ui| {

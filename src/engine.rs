@@ -2475,8 +2475,16 @@ mod tests {
         let reopened: Project = serde_json::from_str(&encoded).unwrap();
         assert_eq!(reopened.devices[&first_device].pin_signals.get(&first_pin).map(String::as_str), Some("G76_SIGNAL"));
 
+        // the name moves to one remaining pin, it is not copied onto every pin
+        let held = |q: &Project| gates[1..].iter().filter(|g| !q.devices[&q.gates[g].device].pin_signals.is_empty()).count();
+        assert_eq!(held(&keep), 1, "one remaining pin carries the name, not all");
+        // Delete Signals on the now unwired symbol clears the kept name (no wire left)
+        assert_eq!(keep.unconnect_with_mode(&[gates[0]], UnconnectMode::DeleteSignals), 1);
+        assert!(!keep.devices[&first_device].pin_signals.contains_key(&first_pin));
+
         let mut delete = p.clone();
         assert!(delete.unconnect_with_mode(&[gates[0]], UnconnectMode::DeleteSignals) > 0);
+        assert_eq!(held(&delete), 1);
         assert!(!delete.devices[&first_device].pin_signals.contains_key(&first_pin));
         let deleted = compute(&delete);
         assert_ne!(signal_at(&delete, &deleted, gates[0]), "G76_SIGNAL", "Delete clears the selected pin");

@@ -5547,11 +5547,6 @@ impl Project {
         made
     }
 
-    /// Edit → Unconnect with the historical Delete Signals behavior.
-    pub fn unconnect(&mut self, gates: &[Id]) -> usize {
-        self.unconnect_with_mode(gates, UnconnectMode::DeleteSignals)
-    }
-
     /// Remove the connection lines attached to the pins of these symbols.
     ///
     /// Signal names in Ohmline are normally derived from the potential.  Keep Signals turns
@@ -5607,27 +5602,40 @@ impl Project {
                 }
             }
         }
-        // Direct pin-on-pin contact is not a graphical connection this command can remove.
-        // Do not turn a no-op into a signal edit or an undo step.
-        if n == 0 {
-            return 0;
-        }
-
-        // Preserve the old name on untouched members before changing the selected ones.
-        // Otherwise deleting the only explicit assignment would also erase the signal from
-        // a remaining wire between two other pins (the E3.schematic behavior, not E3.cable).
+        // A name held only by an assignment on a selected pin moves to ONE remaining pin of the
+        // potential, so the remaining wires keep it. It is never copied to every pin: hidden
+        // copies would join pins across the project with no wire between them.
+        let is_ref = |p: &Self, d: &Id| p.devices.get(d).and_then(|d| p.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+        let mut moves: Vec<((Id, u32), String)> = vec![];
         for (potential_index, potential_members) in &members {
             let signal = &before.potentials[*potential_index].signal;
-            for (device, pin) in potential_members {
-                if selected.contains(&(*device, *pin)) {
-                    continue;
+            let held_by_selected = potential_members.iter().any(|(d, pin)| selected.contains(&(*d, *pin)) && self.devices.get(d).and_then(|d| d.pin_signals.get(pin)) == Some(signal));
+            let named_elsewhere = potential_members.iter().any(|(d, pin)| !selected.contains(&(*d, *pin)) && (is_ref(self, d) || self.devices.get(d).and_then(|d| d.pin_signals.get(pin)).is_some()));
+            if held_by_selected && !named_elsewhere {
+                if let Some(target) = potential_members.iter().find(|(d, pin)| !selected.contains(&(*d, *pin)) && !is_ref(self, d)) {
+                    moves.push((*target, signal.clone()));
                 }
-                let is_ref = self.devices.get(device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
-                if !is_ref {
-                    if let Some(d) = self.devices.get_mut(device) {
-                        d.pin_signals.entry(*pin).or_insert_with(|| signal.clone());
+            }
+        }
+        // Delete Signals also clears a name kept earlier on a selected pin, even when no
+        // connection line is left to remove (otherwise that assignment could never go).
+        let mut cleared = 0;
+        if mode == UnconnectMode::DeleteSignals {
+            for (device, pin) in &selected {
+                if let Some(d) = self.devices.get_mut(device) {
+                    if d.pin_signals.remove(pin).is_some() {
+                        cleared += 1;
                     }
                 }
+            }
+        }
+        // Direct pin-on-pin contact is not a graphical connection this command can remove.
+        if n == 0 {
+            return cleared;
+        }
+        for ((device, pin), signal) in moves {
+            if let Some(d) = self.devices.get_mut(&device) {
+                d.pin_signals.entry(pin).or_insert(signal);
             }
         }
 

@@ -806,7 +806,7 @@ impl App {
             UnconnectMode::KeepSignals => "Unconnect Keep Signals",
             UnconnectMode::DeleteSignals => "Unconnect Delete Signals",
         };
-        self.log(format!("{action}: {n} connection segment(s) removed"));
+        self.log(format!("I - {action}: {n} connection segment(s) or kept signal name(s) removed"));
     }
 
     /// Zoom to every selected object, else to everything drawn on the sheet (J/G79).
