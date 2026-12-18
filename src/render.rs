@@ -466,8 +466,19 @@ fn expand_depth(p: &Project, sheet: &Sheet, s: &str, depth: u8) -> String {
                 }
             }
             "sheet" => sheet.name.clone(),
-            "page" => (p.sheet_index(sheet.id) + 1).to_string(),
-            "pages" => p.sheets.len().to_string(),
+            // G58: per document ("3+", last "5-") when the project counts sheets so
+            "page" if p.settings.doc_paging => {
+                let (i, _, c) = p.document_page(sheet.id);
+                format!("{i}{c}")
+            }
+            "pages" if p.settings.doc_paging => p.document_page(sheet.id).1.to_string(),
+            "page" | "projpage" => (p.sheet_index(sheet.id) + 1).to_string(),
+            "pages" | "projpages" => p.sheets.len().to_string(),
+            "docpage" => p.document_page(sheet.id).0.to_string(),
+            "docpages" => p.document_page(sheet.id).1.to_string(),
+            "cont" => p.document_page(sheet.id).2.to_string(),
+            "kind" => sheet.kind_of_document(),
+            "document" => sheet.document_no(),
             "hla" => sheet.hla.clone(),
             "loc" => sheet.loc.clone(),
             "date" => sheet.date.clone(),
@@ -3011,7 +3022,8 @@ pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
         if let Some(cell) = rest.strip_prefix(sh.name.as_str()).and_then(|r| r.strip_prefix('.')) {
             let letters = cell.chars().take_while(|c| c.is_ascii_alphabetic()).count();
             let digits = &cell[letters..];
-            if letters > 0 && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && best.map(|b| sh.name.len() > b.1).unwrap_or(true) {
+            // G59: "/RA1.7" (column only) as well as "/RA1.B7"
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && best.map(|b| sh.name.len() > b.1).unwrap_or(true) {
                 best = Some((i, sh.name.len()));
             }
         }
@@ -3024,7 +3036,7 @@ pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
     let sf = p.sheet_frame(p.sheets[i].id);
     let rows = sf.row_bounds();
     let cols = sf.col_bounds();
-    let row = (0..rows.len().saturating_sub(1)).find(|r| sf.row_label(*r).eq_ignore_ascii_case(&letters))?;
+    let row = if letters.is_empty() { 0 } else { (0..rows.len().saturating_sub(1)).find(|r| sf.row_label(*r).eq_ignore_ascii_case(&letters))? };
     let x = *cols.get(col.saturating_sub(1))?;
     Some((i, [x, rows[row]]))
 }

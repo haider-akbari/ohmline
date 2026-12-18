@@ -47,7 +47,7 @@ Each set is a stack of **documents**. A document is one or more sheets that shar
 
 **Verdict:** Ohmline can draw every **circuit diagram** in these sets today. A checker would see that it is not the same house style. The set as a **document** cannot be reproduced yet, for four reasons:
 
-- sheets are not grouped into documents (G58);
+- sheets are not grouped into documents (G58, fixed 2026-12-18);
 - there are no List of Device sheets (G60);
 - the connection-table layout differs (G61);
 - report column layouts are fixed (G62).
@@ -66,8 +66,8 @@ The standard sheets now arrive with a new project (G57, fixed 2026-12-18): File 
 | # | Area | Reference sets | Ohmline now (trace) | Pri | Size | Status |
 |---|---|---|---|---|---|---|
 | G57 | Project templates and standard sheets | Every set starts with the same cover, designation-system and symbol-legend sheets on the chosen frame | File ▸ New offers four **hard-coded** `ProjectTemplate`s (`seed::new_project`). There is no Save as Template and no user template library. The frame cannot be chosen in the New dialog. Add-ons ▸ Create Cover Sheet only adds a cover | P1 | M | **fixed**: built-in template *DACI panel* (`stdsheets.rs`: cover, list of documents, AB1–AB2 designation system, AB3 graphical symbols from the library, AB4 general notes, DA1/GA1 circuit sheets, equipment list, terminal diagrams; graphics and text only, laid out for the frame chosen). File ▸ Save as Template keeps the project or its selected sheets in the company library (`Library.templates`); File ▸ New lists them, picks the frame and deletes templates |
-| G58 | Documents within a project | Sheets grouped into documents. Each has a kind letter, document number, "Sheet n+/n-" and "m Sh." counted per document | `{page}`/`{pages}` count the whole project (`render.rs` ~469). There are no document objects and no continuation mark. `SHEET_ATTR_NAMES` has "Document type" and "Drawing number" as free text only | P1 | M | **open** |
-| G59 | Cross-reference format | `/RA1.7`: sheet and column | `engine::place_ref` always writes `/sheet.RowColumn` (e.g. `/RA1.B7`) and has no setting | P1 | S | **open** |
+| G58 | Documents within a project | Sheets grouped into documents. Each has a kind letter, document number, "Sheet n+/n-" and "m Sh." counted per document | `{page}`/`{pages}` count the whole project (`render.rs` ~469). There are no document objects and no continuation mark. `SHEET_ATTR_NAMES` has "Document type" and "Drawing number" as free text only | P1 | M | **fixed** (2026-12-18): sheets carry a kind of document and a document number (Sheet Properties). Empty number = the sheet name without its running number, so RA1–RA5 make document RA; an empty kind falls back to the list's own (contents A, lists T, terminals V, interconnection X). Project Settings ▸ Sheet count *per document* makes `{page}` give "3+" / "5-" and `{pages}` the document's sheets; `{docpage}`, `{docpages}`, `{cont}`, `{kind}`, `{document}`, `{projpage}`, `{projpages}` are always there. List sheet names take a prefix of their own (B1, AC1, V1). The DACI panel template uses all three. Not yet: a list of documents with one row per document (G62) |
+| G59 | Cross-reference format | `/RA1.7`: sheet and column | `engine::place_ref` always writes `/sheet.RowColumn` (e.g. `/RA1.B7`) and has no setting | P1 | S | **fixed** (2026-12-18): Project Settings ▸ Cross-references *Sheet and column (/1.7)* (`settings.xref_column_only`, `Project::cell_ref`), used by contact and coil references, signal search, terminal plans and pin places. Clicking or PDF links resolve both forms (`reference_target`). On in the DACI panel template |
 | G60 | List of Device (contact image) report | One sheet area per device: full symbol with every contact, pin numbers, and a table of where each contact is used (`/RA4.4`). It also covers terminal blocks, test blocks and black-box relays. Contact labels on the circuit point here (`/Z1.1`) | Only the contact mirror under the coil (`draw_mirror`, `contact_mirror`). No report kind, and no reference target of this kind | P1 | L | **open** |
 | G61 | Connection table layout | Per strip: header (terminal range, line-up type, type of wiring); cable matrix (designation, type, cores, destination, level, core columns 1–15); Termination A and B as `=plant +loc -dev :pin`; link column with bridge dots; insulation plates; test socket and slide bridge marks; cross-reference per terminal; legend footer | Terminal plan (`render.rs` ~1308) has both sides, jumper bars and REF/TARGET. The cable matrix, header fields, plate and test-socket marks and legend are missing. Layout is fixed (G43 covers the plan configuration) | P1 | M | **open** |
 | G62 | Report column layouts | Component list and list of documents have their own columns, header captions and a footnote ("When reordering equipment…") | Columns and captions are hard-coded per report (`draw_contents` and others). BOM layout is G18 (open) | P1 | M | **open** (extends G18) |
@@ -111,7 +111,8 @@ The standard sheets now arrive with a new project (G57, fixed 2026-12-18): File 
 - **Company templates** live in the company library (`Library.templates`, saved with `library.ohmlib` or the browser library), not in a separate template file.
   - File ▸ Save as Template stores the project or its selected sheets, without revisions, change marks or frozen list data.
   - Choosing another frame for a company template swaps the frame only; its content is not laid out again.
-- **Still open:** the designation and cross-reference settings in the template (G58, G59), and report slots in the reference layout (G60–G62).
+- **Since then:** the template counts sheets per document, names its lists B1 / AC1 / V1 and writes column-only cross-references (G58, G59, fixed 2026-12-18).
+- **Still open:** report slots in the reference layout (G60–G62).
 
 
 What should arrive with a new project, judging by these sets:
