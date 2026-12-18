@@ -4,7 +4,7 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
-- Step 3 of the work list on `claude/gracious-maxwell-879uly` (PR open, not merged): G137 stored =HLA / +LOC nodes (empty folders, New Assignment / New Location, Delete Empty Node) and G114 Structure Node Properties (description, attributes). Lock Structure, Group Objects and Search Configuration (rest of G114) stay open.
+- Step 3 of the work list (PR open, not merged): G137 stored =HLA / +LOC nodes (empty folders, New Assignment / New Location, Delete Empty Node) and G114 Structure Node Properties (description, attributes). Lock Structure, Group Objects and Search Configuration (rest of G114) stay open.
 - Known gaps from PR #68: pin signal names kept by Unconnect Keep Signal are not shown in the UI; G82 only relabelled; sheet menu has no Terminal Table; desktop app not tried.
 
 ## State of `main`
