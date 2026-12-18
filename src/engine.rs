@@ -2124,6 +2124,43 @@ mod tests {
     }
 
     #[test]
+    fn a_wire_drawn_on_top_of_another_and_a_reordered_attribute_are_changes() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let old = p.revisions[0].snapshot.clone();
+        // R5: a second segment on the very same nodes shares the first one's geometry key
+        let w = p.wires.values().next().unwrap().clone();
+        let id = p.alloc();
+        p.wires.insert(id, Wire { id, ..w.clone() });
+        let ch = crate::revision::compare(&p, &old);
+        assert_eq!(ch.iter().filter(|c| c.what == "connection line added").count(), 1, "{ch:?}");
+        p.wires.remove(&id);
+        p.wires.remove(&w.id);
+        let ch = crate::revision::compare(&p, &old);
+        assert_eq!(ch.iter().filter(|c| c.what == "connection line removed").count(), 1, "{ch:?}");
+        p.wires.insert(w.id, w);
+        assert!(crate::revision::compare(&p, &old).is_empty());
+        // R12: the print order of a device's attributes, values unchanged
+        let dev = *p.devices.keys().next().unwrap();
+        let d = p.devices.get_mut(&dev).unwrap();
+        d.attr_order = vec!["B".into(), "A".into()];
+        let ch = crate::revision::compare(&p, &old);
+        assert!(ch.iter().any(|c| c.what == "attributes changed" && c.category() == crate::revision::ChangeCat::Attributes), "{ch:?}");
+    }
+
+    #[test]
+    fn today_is_the_local_date_within_a_day_of_utc() {
+        // the local date (time zones run UTC-12 to UTC+14) is the UTC date or a neighbour; a
+        // misread clock structure gives nonsense like year 1904 or month 127
+        let t = crate::model::today();
+        let p: Vec<i64> = t.split('-').map(|x| x.parse().unwrap()).collect();
+        assert_eq!((p.len(), t.len()), (3, 10), "{t}");
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let near: Vec<(i64, i64, i64)> = [-86400, 0, 86400].iter().map(|d| crate::model::civil_ymd(secs + d)).collect();
+        assert!(near.contains(&(p[0], p[1], p[2])), "today() = {t}, UTC days around: {near:?}");
+    }
+
+    #[test]
     fn release_refuses_instead_of_panicking_when_the_suggested_index_is_taken() {
         use crate::revision::{ReleaseInput, ReleaseKind};
         let lib = crate::seed::library();

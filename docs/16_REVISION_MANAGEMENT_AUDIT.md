@@ -17,7 +17,7 @@ Closed by the fixes of 2026-12-17 on this branch (`arena/d18ed746-ohmline`); the
 | R5 Geometry-key comparison: colliding and split segments give false/no change rows | P3 | **Partly fixed** — coincident segments are compared as counts per key, so duplicates are seen; the split/merge limitation is documented in the module doc |
 | R6 Category routing is a fragile string contract (signal names collide) | P3 | **Fixed** — device-only `what` signatures route before object prefixes; regression test `a_signal_named_like_an_object_still_sorts_as_a_device_change` |
 | R7 `Project::release` panics when the suggested index is taken | P3 | **Fixed** — returns `Result`, callers updated; regression test `release_refuses_instead_of_panicking_when_the_suggested_index_is_taken` |
-| R8 Release dates: UTC, free-format | P3 | **Fixed** — `today()` is the local civil date (64-bit Unix `localtime_r`, Windows `GetLocalTime`, wasm `js_sys::Date`, UTC fallback). Free-format dates remain by design (the date picker keeps the field's format) |
+| R8 Release dates: UTC, free-format | P3 | **Fixed** — `today()` is the local civil date (Unix `localtime_r` through `libc`; the first version read the wrong `struct tm` fields and was caught by CI, Windows `GetLocalTime`, wasm `js_sys::Date`, UTC fallback). Free-format dates remain by design (the date picker keeps the field's format) |
 | R9 Refused modification release contradicts its own "are archived" message | P3 | **Fixed** — a release with only unlisted changes is allowed (archived, documented on no sheet); regression test `a_modification_release_with_only_hidden_changes_archives_them`; the block remains for zero changes |
 | R10 Change messages lose information on move/style-only edits | P4 | **Fixed** — `text moved`, `text style changed`, `field moved or restyled`, `field text 'a' → 'b'`, `component version 3 → 4`; regression test `a_moved_text_says_it_moved` |
 | R11 `next_code` suggestions: `AZ` → `AAA`; u64 overflow resets to `000…001` | P4 | **Fixed** — letters count up bijectively (`AZ` → `BA`); an overflowing digit run gives no suggestion; test vectors extended |
@@ -27,9 +27,13 @@ Closed by the fixes of 2026-12-17 on this branch (`arena/d18ed746-ohmline`); the
 
 **The release workflow core behaves correctly and is unusually well tested; the change *detection* has two accuracy gaps you should not ignore when issuing drawings.**
 
-The five documented operations — Project Release, Modification Release, Free Comparison, Delete Modification Information, Clear All Releases ([`revision.rs` L1–L13](../src/revision.rs#L1-L13)) — are internally consistent, undoable, guarded against refused/empty/duplicate indices, and covered by engine tests ([`engine.rs` L1824–L2133](../src/engine.rs#L1824-L2133)). Index-code suggestion, snapshot archival, per-sheet history (G28) and the category filter all check out under both functional and logical review, and the workflow matches EPLAN E3-style revision management as the module claims.
+The five documented operations — Project Release, Modification Release, Free Comparison, Delete Modification Information, Clear All Releases ([`revision.rs` L1–L13](../src/revision.rs#L1-L13)) — are internally consistent, undoable, guarded against refused/empty/duplicate indices, and covered by engine tests ([`engine.rs` L1824–L2133](../src/engine.rs#L1824-L2133)). Index-code suggestion, snapshot archival, per-sheet history (G28) and the category filter all check out under both functional and logical review, and the workflow matches the Zuken E³-style revision management the module follows.
 
 Two findings affect the *accuracy* of what the Modification list and the change marks say: a device that is added and placed is recorded only as "symbol placed" rows (R1), and a wire-number change on a multi-gate device can be marked on the wrong gate, possibly the wrong sheet (R2). R3 is a design decision — clouds are replaced on every modification release, so after two modification rounds the first round's changes keep their title-block row but lose their mark; whether that matches your target standard should be confirmed before customer-facing use.
+
+## Review before merge (2026-12-18)
+
+The fixes were compiled and run in a session with the Rust toolchain: `cargo test --bins --examples` passes (all new regression tests included), and the web (`wasm32-unknown-unknown`) and Windows (`x86_64-pc-windows-gnu`) builds pass `cargo check`. Two further tests were added: `a_wire_drawn_on_top_of_another_and_a_reordered_attribute_are_changes` (R5, R12) and `today_is_the_local_date_within_a_day_of_utc` (R8). `today()` was checked under `TZ=Etc/GMT+12` and `TZ=Etc/GMT-14` (17 and 18 Dec at 05:24 UTC). R4 is a tolerance change checked by reading the code only. The Python probe below was the original audit's stand-in for those runs; the Rust tests are now the reference.
 
 ## Audit method and limits
 
@@ -60,7 +64,7 @@ Source-traced `revision.rs` and `revision_ui.rs` end to end and every consumer o
 
 `compare` reports a device that is new in the project as `"device added (not placed)"` **only** when none of its gates is placed ([`revision.rs` L386–L390](../src/revision.rs#L386-L390)); a deleted device similarly gets `"device deleted"` only when it had no placed gate in the old snapshot ([`revision.rs` L392–L396](../src/revision.rs#L392-L396)). When the device is (or was) placed, the only rows produced are per-gate `"symbol placed"` / `"symbol removed"` entries ([`revision.rs` L401–L417](../src/revision.rs#L401-L417)), which `Change::category` routes to **SymbolsPlaced** ([`revision.rs` L193–L195](../src/revision.rs#L193-L195)).
 
-That contradicts the filter's own label — "Devices (designation, component, function, added, deleted)" ([`revision.rs` L104](../src/revision.rs#L104)) — and has a concrete consequence: untick *Symbols placed or removed* (legitimate if you only want data changes listed) and the addition of an entire placed device disappears from the Modification list and the change marks, even with *Devices* still ticked. Industry expectation (EPLAN's modification list, IEC 82045-style change records): the creation/removal of a device object is a device change and is listed regardless of how its symbols are treated.
+That contradicts the filter's own label — "Devices (designation, component, function, added, deleted)" ([`revision.rs` L104](../src/revision.rs#L104)) — and has a concrete consequence: untick *Symbols placed or removed* (legitimate if you only want data changes listed) and the addition of an entire placed device disappears from the Modification list and the change marks, even with *Devices* still ticked. Industry expectation (the modification lists of E³ and similar ECAD tools, IEC 82045-style change records): the creation/removal of a device object is a device change and is listed regardless of how its symbols are treated.
 
 **Suggestion:** always push one `device added` / `device deleted` row per device (category DeviceProps), and keep the per-gate rows for symbol-level marking.
 
@@ -78,7 +82,7 @@ A modification release clears all previous marks and rebuilds only its own ([`re
 
 1. `ChangeMark` stores a per-mark `index` ([`revision.rs` L239](../src/revision.rs#L239)) and the status window lists marks by that index — data that is constant under replace-semantics;
 2. the module doc describes Delete Modification Information as removing "the change marks and the modification **releases** (plural) made since the last project release" ([`revision.rs` L8–L11](../src/revision.rs#L8-L11)) — a group notion that only exists if marks accumulate;
-3. traditional drafting practice (and EPLAN-style change tracking) keeps each revision's clouds, tagged with its revision letter, until the next issue or an explicit delete.
+3. traditional drafting practice (and the change tracking of E³ and similar ECAD tools) keeps each revision's clouds, tagged with its revision letter, until the next issue or an explicit delete.
 
 Under replace-semantics, "Delete Modification Information" also cannot restore the marks of earlier rounds — they are already gone before the user asks. If replace-semantics is intended (one active modification run at a time), the module doc and the `index`-per-mark presentation should say so; otherwise, only remove marks of the same index and let rounds accumulate.
 
@@ -136,7 +140,7 @@ Neither affects correctness of releases — the index is the user's, uniqueness 
 
 ## Industry-standards assessment
 
-Measured against EPLAN E3-style revision management (the module's stated reference) and common controlled-drawing practice (IEC 82045 / UK consulting "revision table" conventions):
+Measured against Zuken E³-style revision management (the module's reference) and common controlled-drawing practice (IEC 82045 / UK consulting "revision table" conventions):
 
 | Practice | Ohmline | Assessment |
 |---|---|---|

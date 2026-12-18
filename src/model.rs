@@ -5556,8 +5556,8 @@ pub fn new_guid() -> String {
 }
 
 /// Civil date (year, month 1–12, day) of a clock reading (seconds since the epoch, UTC).
-#[allow(dead_code)] // only the platforms without a local clock need it
-fn civil_ymd(secs: i64) -> (i64, i64, i64) {
+#[allow(dead_code)] // the local clocks fall back to it; Windows and the web do not
+pub(crate) fn civil_ymd(secs: i64) -> (i64, i64, i64) {
     let z = secs / 86400 + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
@@ -5574,20 +5574,16 @@ fn civil_ymd(secs: i64) -> (i64, i64, i64) {
 /// Today's civil date (year, month 1–12, day) in the machine's own time zone: a release is
 /// dated the day its author saw. Where no local clock is available it falls back to the civil
 /// date of the system clock (UTC).
-#[cfg(all(unix, target_pointer_width = "64"))]
+#[cfg(unix)]
 fn local_ymd() -> (i64, i64, i64) {
-    // struct tm: the first nine fields are int in POSIX order on Linux and macOS alike
-    #[repr(C, align(8))]
-    struct Tm([std::os::raw::c_int; 40]);
-    extern "C" {
-        fn localtime_r(time: *const i64, result: *mut std::os::raw::c_int) -> *mut std::os::raw::c_int;
-    }
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
-    let mut tm = Tm([0; 40]);
-    if !unsafe { localtime_r(&secs, tm.0.as_mut_ptr()) }.is_null() {
-        (tm.0[6] as i64 + 1900, tm.0[5] as i64 + 1, tm.0[4] as i64)
-    } else {
+    let t = secs as libc::time_t;
+    // SAFETY: localtime_r only writes the `tm` it is given; a zeroed `tm` is a valid value
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
         civil_ymd(secs)
+    } else {
+        (tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64)
     }
 }
 
@@ -5612,7 +5608,7 @@ fn local_ymd() -> (i64, i64, i64) {
     crate::web::local_ymd()
 }
 
-#[cfg(not(any(all(unix, target_pointer_width = "64"), windows, target_arch = "wasm32")))]
+#[cfg(not(any(unix, windows, target_arch = "wasm32")))]
 fn local_ymd() -> (i64, i64, i64) {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
     civil_ymd(secs)
