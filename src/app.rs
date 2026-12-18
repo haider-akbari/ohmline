@@ -261,8 +261,10 @@ pub struct App {
     pub(crate) pending_file: Option<FileAct>,
     /// PDF export options while the dialog is open (G19): `(range, show_after, opts)`.
     pub(crate) pdf_dialog: Option<(u8, bool, render::PdfOptions)>,
-    /// File ▸ New template choice (G13): index into `ProjectTemplate::ALL`.
-    pub(crate) new_dialog: Option<usize>,
+    /// File ▸ New template choice (G13, G57).
+    pub(crate) new_dialog: Option<NewDlg>,
+    /// File ▸ Save as Template dialog (G57).
+    pub(crate) save_tpl: Option<SaveTpl>,
     /// The PDF dialog is in Print mode (G47): OK sends the sheets to the printer.
     pub(crate) print_mode: bool,
     /// Tree Control Properties dialog open (G17).
@@ -590,6 +592,7 @@ impl App {
             pending_file: None,
             pdf_dialog: None,
             new_dialog: None,
+            save_tpl: None,
             print_mode: false,
             tree_props: false,
             pdf_written: None,
@@ -1119,11 +1122,11 @@ impl App {
 
     /// File ▸ New: choose the starting template first (G13).
     pub(crate) fn new_project(&mut self) {
-        self.new_dialog = Some(0);
+        self.new_dialog = Some(NewDlg::default());
     }
 
-    pub(crate) fn new_project_from(&mut self, t: ProjectTemplate) {
-        let p = seed::new_project(t);
+    /// Start afresh on project `p` (File ▸ New).
+    fn start_project(&mut self, p: Project, what: &str) {
         self.project = p;
         self.bump_rev();
         self.saved_rev = self.project.rev;
@@ -1136,31 +1139,122 @@ impl App {
         self.open_sheets = vec![self.cur_sheet];
         self.need_fit = true;
         self.clear_selection();
-        self.log(format!("I - New project created from the template: {}", t.label()));
+        self.log(format!("I - New project created from the template: {what}"));
     }
 
-    /// The File ▸ New template choice (G13).
+    /// New project from the dialog's choice: built-in template `pick` (or, past the built-ins,
+    /// a template of the library), on library frame `frame` instead of the template's own (G57).
+    pub(crate) fn new_project_pick(&mut self, pick: usize, frame: Option<&str>) {
+        let f = frame.and_then(|n| self.lib.frames.iter().find(|f| f.name == n)).cloned();
+        let n = ProjectTemplate::ALL.len();
+        if pick < n {
+            let t = ProjectTemplate::ALL[pick];
+            self.start_project(seed::new_project_on(t, f), t.label());
+        } else if let Some(t) = self.lib.templates.get(pick - n).cloned() {
+            self.start_project(seed::project_from_template(&t, f), &t.name);
+        }
+    }
+
+    /// The File ▸ New template choice (G13, G57): built-in and library templates, and the
+    /// frame the new project goes on.
     pub(crate) fn new_project_window(&mut self, ctx: &egui::Context) {
-        let Some(mut pick) = self.new_dialog else { return };
+        let Some(mut dlg) = self.new_dialog.take() else { return };
         let mut open = true;
         let mut answer = None;
+        let n = ProjectTemplate::ALL.len();
+        let frames: Vec<String> = self.lib.frames.iter().map(|f| f.name.clone()).collect();
+        let tpls: Vec<(String, String)> = self.lib.templates.iter().map(|t| (t.name.clone(), t.description.clone())).collect();
         crate::dialog::Dialog::new("New Project").open(&mut open).show(ctx, |ui| {
             ui.strong("Template");
             for (i, t) in ProjectTemplate::ALL.iter().enumerate() {
-                ui.radio_value(&mut pick, i, t.label());
+                ui.radio_value(&mut dlg.pick, i, t.label());
             }
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new("Tree layout and BOM layout can be changed later (Tree Control Properties, Project Settings).").small());
+            if !tpls.is_empty() {
+                ui.add_space(4.0);
+                ui.strong("Company templates");
+                for (i, (name, desc)) in tpls.iter().enumerate() {
+                    let r = ui.radio_value(&mut dlg.pick, n + i, name.as_str());
+                    if !desc.is_empty() {
+                        r.on_hover_text(desc.as_str());
+                    }
+                }
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label("Frame:");
+                let shown = dlg.frame.clone().unwrap_or_else(|| "The template's own".into());
+                egui::ComboBox::from_id_salt("new_proj_frame").width(220.0).selected_text(shown).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut dlg.frame, None, "The template's own");
+                    for f in &frames {
+                        ui.selectable_value(&mut dlg.frame, Some(f.clone()), f.as_str());
+                    }
+                });
+            });
+            ui.label(egui::RichText::new("The DACI panel template lays its standard sheets out for the frame chosen. Tree layout and BOM layout can be changed later (Tree Control Properties, Project Settings).").small());
             ui.add_space(8.0);
-            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+            let is_lib = dlg.pick >= n && dlg.pick < n + tpls.len();
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Delete Template", is_lib), ("Cancel", true)]);
+        });
+        match (answer, open) {
+            (Some(0), _) => self.new_project_pick(dlg.pick, dlg.frame.as_deref()),
+            (Some(1), _) => {
+                if let Some(i) = dlg.pick.checked_sub(n).filter(|i| *i < self.lib.templates.len()) {
+                    let t = self.lib.templates.remove(i);
+                    self.save_library();
+                    self.log(format!("I - Template deleted from the library: {}", t.name));
+                }
+                dlg.pick = 0;
+                self.new_dialog = Some(dlg);
+            }
+            (Some(_), _) | (None, false) => {}
+            _ => self.new_dialog = Some(dlg),
+        }
+    }
+
+    /// The project (or its selected sheets) as a library template named `name` (G57).
+    pub(crate) fn make_template(&self, name: &str, description: &str, selected_only: bool) -> TemplateDef {
+        let keep: Vec<Id> = self.sheet_sel.iter().copied().collect();
+        let keep = if selected_only && !keep.is_empty() { Some(keep.as_slice()) } else { None };
+        TemplateDef { name: name.trim().to_string(), description: description.trim().to_string(), project: Box::new(self.project.to_template(keep)) }
+    }
+
+    /// File ▸ Save as Template (G57): name, description, all or the selected sheets.
+    pub(crate) fn save_template_window(&mut self, ctx: &egui::Context) {
+        let Some(mut st) = self.save_tpl.take() else { return };
+        let mut open = true;
+        let mut answer = None;
+        let sel = self.sheet_sel.len();
+        let all = self.project.sheets.len();
+        let exists = self.lib.templates.iter().any(|t| t.name == st.name.trim());
+        crate::dialog::Dialog::new("Save as Template").open(&mut open).show(ctx, |ui| {
+            egui::Grid::new("save_tpl_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Name:");
+                ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(260.0));
+                ui.end_row();
+                ui.label("Description:");
+                ui.add(egui::TextEdit::singleline(&mut st.description).desired_width(260.0));
+                ui.end_row();
+            });
+            ui.add_space(4.0);
+            ui.radio_value(&mut st.selected_only, false, format!("All {all} sheets"));
+            ui.add_enabled_ui(sel > 0, |ui| ui.radio_value(&mut st.selected_only, true, format!("The {sel} sheet(s) selected in the Sheets tree")));
+            if exists {
+                ui.label(egui::RichText::new("A template of this name is replaced.").small());
+            }
+            ui.label(egui::RichText::new("Kept in the company library; File ▸ New offers it. Revisions are not kept.").small());
+            ui.add_space(6.0);
+            answer = crate::dialog::buttons(ui, &[("OK", !st.name.trim().is_empty()), ("Cancel", true)]);
         });
         match (answer, open) {
             (Some(0), _) => {
-                self.new_dialog = None;
-                self.new_project_from(ProjectTemplate::ALL[pick]);
+                let t = self.make_template(&st.name, &st.description, st.selected_only);
+                let (n, name) = (t.project.sheets.len(), t.name.clone());
+                self.lib.save_template(t);
+                self.save_library();
+                self.log(format!("I - Template saved to the library: {name} ({n} sheets)"));
             }
-            (Some(_), _) | (None, false) => self.new_dialog = None,
-            _ => self.new_dialog = Some(pick),
+            (Some(_), _) | (None, false) => {}
+            _ => self.save_tpl = Some(st),
         }
     }
 
@@ -1292,7 +1386,7 @@ impl App {
         let id = self.project.alloc();
         self.project.images.insert(
             id,
-            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None },
+            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None, layer: Default::default() },
         );
         self.project.touch();
         self.clear_selection();
@@ -1698,8 +1792,35 @@ impl App {
         None
     }
 
+    fn hit_layer_item(&self, it: LayerItem, mm: [f32; 2], tol: f32) -> Option<Sel> {
+        match it {
+            LayerItem::Shape(id) => self.project.shapes.get(&id).filter(|s| crate::shapes::hit(s, mm, tol)).map(|_| Sel::Shape(id)),
+            LayerItem::Image(id) => self.project.images.get(&id).filter(|im| mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h).map(|_| Sel::Image(id)),
+        }
+    }
+
+    /// Arrange the selected shapes and images (U21): in front of or behind the drawing.
+    pub(crate) fn arrange_selected(&mut self, how: Arrange) {
+        let items: Vec<LayerItem> = self.selected_images().into_iter().map(LayerItem::Image).chain(self.selected_shapes().into_iter().map(LayerItem::Shape)).collect();
+        if items.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        if !self.project.arrange(self.cur_sheet, &items, how) {
+            self.cancel_checkpoint();
+            return;
+        }
+        let front = items.iter().filter(|it| self.project.layer_order(self.cur_sheet).iter().any(|(l, x)| x == *it && l.front)).count();
+        self.log(format!("I - {} object(s) arranged: {front} in front of the drawing, {} behind it", items.len(), items.len() - front));
+    }
+
     pub(crate) fn hit(&self, mm: [f32; 2]) -> Option<Sel> {
         let tol = (4.0 / self.zoom).max(0.6);
+        // shapes and images in front of the drawing come first, the topmost first (U21)
+        let stack = self.project.layer_order(self.cur_sheet);
+        if let Some(s) = stack.iter().rev().filter(|(l, _)| l.front).find_map(|(_, it)| self.hit_layer_item(*it, mm, tol)) {
+            return Some(s);
+        }
         // a symbol's designation is its own object: a click on it picks only the text (G2)
         if let Some((g, slot)) = self.hit_label(mm) {
             return Some(Sel::Label(g, slot));
@@ -1731,14 +1852,10 @@ impl App {
                 return Some(Sel::Field(f.id));
             }
         }
-        // shapes on their line (or inside a filled one), the last drawn first
-        if let Some(sh) = self.project.shapes.values().rev().find(|s| s.sheet == self.cur_sheet && crate::shapes::hit(s, mm, tol)) {
-            return Some(Sel::Shape(sh.id));
-        }
-        for im in self.project.images.values().filter(|im| im.sheet == self.cur_sheet) {
-            if mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h {
-                return Some(Sel::Image(im.id));
-            }
+        // shapes (on their line, or inside a filled one) and images behind the drawing, the
+        // topmost first
+        if let Some(s) = stack.iter().rev().filter(|(l, _)| !l.front).find_map(|(_, it)| self.hit_layer_item(*it, mm, tol)) {
+            return Some(s);
         }
         if let Some(sheet) = self.project.sheet(self.cur_sheet) {
             let pad = (2.0 / self.zoom).max(0.4);
@@ -3519,6 +3636,22 @@ impl App {
 
 }
 
+/// File ▸ New dialog state (G57): the template picked (built-ins, then library templates)
+/// and the frame chosen instead of the template's own.
+#[derive(Default)]
+pub(crate) struct NewDlg {
+    pub pick: usize,
+    pub frame: Option<String>,
+}
+
+/// File ▸ Save as Template dialog state (G57).
+#[derive(Default)]
+pub(crate) struct SaveTpl {
+    pub name: String,
+    pub description: String,
+    pub selected_only: bool,
+}
+
 /// File commands that replace or close the project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileAct {
@@ -3639,6 +3772,27 @@ mod tests {
         // an emptied value keeps its row
         d.attributes.insert("Zeta".into(), String::new());
         assert_eq!(crate::devprops::device_attr_keys(&d, &comp), ["B", "Zeta", "Alpha"]);
+    }
+
+    #[test]
+    fn new_project_from_a_library_template_on_another_frame() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let daci = crate::model::ProjectTemplate::ALL.iter().position(|t| *t == crate::model::ProjectTemplate::DaciPanel).unwrap();
+        app.new_project_pick(daci, None);
+        assert!(app.project.sheets.iter().any(|s| s.name == "AB3"));
+        assert_eq!(app.project.frame.name, "DACI A3");
+        // only the selected sheets go into the template
+        app.sheet_sel = app.project.sheets.iter().filter(|s| s.name.starts_with("AB")).map(|s| s.id).collect();
+        let t = app.make_template("Notes only", "", true);
+        assert_eq!(t.project.sheets.len(), 4);
+        app.lib.templates.clear();
+        app.lib.save_template(t);
+        let other = app.lib.frames.iter().find(|f| f.name != "DACI A3").map(|f| f.name.clone()).expect("a second library frame");
+        app.new_project_pick(crate::model::ProjectTemplate::ALL.len(), Some(&other));
+        assert_eq!(app.project.sheets.len(), 4);
+        assert_eq!(app.project.frame.name, other);
+        assert!(app.undo.is_empty() && app.path.is_none());
     }
 
     #[test]
@@ -4809,6 +4963,28 @@ mod tests {
         assert_eq!(fixed_before, fixed_after);
     }
     #[test]
+    fn a_filled_shape_in_front_of_a_text_is_picked_before_it() {
+        use crate::app::Sel;
+        use crate::model::{Arrange, FreeText, ShapeKind, ShapeStyle, SheetShape};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.add_sheet("T", "t", crate::model::DocType::Schematic);
+        app.cur_sheet = sheet;
+        let t = app.project.alloc();
+        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        let id = app.project.alloc();
+        let style = ShapeStyle { fill: Some([255, 255, 0]), ..Default::default() };
+        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
+        assert!(matches!(app.hit([21.0, 20.0]), Some(Sel::Text(x)) if x == t), "behind: the text is on top");
+        app.sel = Some(Sel::Shape(id));
+        let n = app.undo.len();
+        app.arrange_selected(Arrange::ToFront);
+        assert_eq!(app.undo.len(), n + 1, "one undo step");
+        assert!(matches!(app.hit([21.0, 20.0]), Some(Sel::Shape(x)) if x == id), "in front: the shape is picked");
+        app.arrange_selected(Arrange::ToFront);
+        assert_eq!(app.undo.len(), n + 1, "nothing moved, no undo step");
+    }
+    #[test]
     fn shapes_are_drawn_restyled_moved_and_exported() {
         use crate::app::Sel;
         use crate::input::{Resize, ResizeWhat};
@@ -4823,7 +4999,7 @@ mod tests {
         app.shape_style.color = Some([200, 0, 0]);
         app.shape_style.fill = Some([255, 255, 0]);
         let id = app.project.alloc();
-        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[300.0, 40.0], [340.0, 60.0]], style: app.shape_style });
+        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[300.0, 40.0], [340.0, 60.0]], style: app.shape_style, layer: Default::default() });
         app.project.touch();
         // picked inside (filled), eight handles, a handle drag widens it
         assert!(matches!(app.hit([320.0, 50.0]), Some(Sel::Shape(x)) if x == id));

@@ -3113,7 +3113,7 @@ mod tests {
         assert!(crate::revision::compare(&p, &old).is_empty());
         let s2 = p.sheets[sh(&p, "2")].id;
         let sid = p.alloc();
-        p.shapes.insert(sid, SheetShape { id: sid, sheet: s2, kind: ShapeKind::Line, pts: vec![[10.0, 10.0], [20.0, 10.0]], style: Default::default() });
+        p.shapes.insert(sid, SheetShape { id: sid, sheet: s2, kind: ShapeKind::Line, pts: vec![[10.0, 10.0], [20.0, 10.0]], style: Default::default(), layer: Default::default() });
         let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
         p.gates.get_mut(&gid).unwrap().scale = 1.5;
         let c = p.cables.keys().next().copied();
@@ -3642,7 +3642,7 @@ mod tests {
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
         let iid = p.alloc();
-        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None });
+        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None, layer: Default::default() });
 
         let d = compute(&p);
         let bom_table = crate::reports::bom(&p);
@@ -4149,7 +4149,7 @@ mod tests {
             assert!(p.import_component(&lib, name, 1), "{name}");
             assert!(p.create_device(name, 1).is_some(), "{name}");
         }
-        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![] };
+        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![], templates: vec![] };
         assert_eq!(crate::seed::add_missing_components(&mut linked), lib.components.len() - 3);
         assert_eq!(crate::seed::add_missing_components(&mut linked), 0);
     }
@@ -4485,5 +4485,145 @@ mod revision_title_block_tests {
         // the sheet's own issue still names it
         let s = p.sheets[1].clone();
         assert_eq!(crate::render::expand_frame_text(&p, &s, "{revision}"), s.issue);
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use crate::model::*;
+    use crate::seed;
+
+    #[test]
+    fn daci_panel_template_has_standard_sheets_and_no_devices() {
+        let p = seed::new_project(ProjectTemplate::DaciPanel);
+        let names: Vec<&str> = p.sheets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names.first(), Some(&"A1"));
+        assert_eq!(p.sheets[1].report, Some(ReportKind::Contents), "list of documents follows the cover: {names:?}");
+        for n in ["AB1", "AB2", "AB3", "AB4", "DA1", "GA1"] {
+            assert!(names.contains(&n), "{n} missing: {names:?}");
+        }
+        assert!(p.sheets.iter().any(|s| s.report == Some(ReportKind::Bom)));
+        assert!(p.sheets.iter().any(|s| s.report == Some(ReportKind::Terminals)));
+        assert!(p.devices.is_empty() && p.gates.is_empty(), "standard sheets are graphics and text only");
+        assert_eq!(p.frame.name, "DACI A3");
+        // every legend row found its library symbol
+        let ab3 = p.sheets.iter().find(|s| s.name == "AB3").unwrap().id;
+        assert_eq!(p.images.values().filter(|i| i.sheet == ab3).count(), crate::stdsheets::LEGEND.len());
+        // the designation tables carry every letter
+        let ab2 = p.sheets.iter().find(|s| s.name == "AB2").unwrap().id;
+        let texts: Vec<&str> = p.texts.values().filter(|t| t.sheet == ab2).map(|t| t.text.as_str()).collect();
+        for (l, m) in crate::stdsheets::DEVICE_LETTERS {
+            assert!(texts.contains(&l) && texts.contains(&m), "{l} {m}");
+        }
+    }
+
+    #[test]
+    fn daci_panel_template_scales_to_the_chosen_frame() {
+        let a1 = crate::frames_daci::frames().into_iter().find(|f| f.paper == Paper::A1).expect("DACI A1 frame");
+        let p = seed::new_project_on(ProjectTemplate::DaciPanel, Some(a1.clone()));
+        assert_eq!(p.frame.name, a1.name);
+        let ab1 = p.sheets.iter().find(|s| s.name == "AB1").unwrap().id;
+        let hi = p.shapes.values().filter(|s| s.sheet == ab1).flat_map(|s| s.pts.iter()).fold(0.0f32, |m, q| m.max(q[0]));
+        assert!(hi > 500.0 && hi <= a1.frame_hi()[0], "content spreads over the A1 drawing area: {hi}");
+    }
+
+    #[test]
+    fn project_template_round_trip_keeps_sheets_and_drops_revisions() {
+        let mut p = seed::new_project(ProjectTemplate::DaciPanel);
+        p.attributes.insert("Client".into(), "Sample client".into());
+        p.release(crate::revision::ReleaseKind::Project, "first issue", "QA").unwrap();
+        assert!(!p.revisions.is_empty());
+        let keep: Vec<Id> = p.sheets.iter().filter(|s| s.name != "GA1").map(|s| s.id).collect();
+        let t = TemplateDef { name: "Panel".into(), description: String::new(), project: Box::new(p.to_template(Some(&keep))) };
+        let mut lib = Library::default();
+        lib.save_template(t.clone());
+        lib.save_template(t);
+        assert_eq!(lib.templates.len(), 1, "same name replaces");
+        let json = serde_json::to_string(&lib).unwrap();
+        let lib: Library = serde_json::from_str(&json).unwrap();
+        let q = seed::project_from_template(&lib.templates[0], None);
+        assert!(q.revisions.is_empty() && q.change_marks.is_empty());
+        assert!(!q.sheets.iter().any(|s| s.name == "GA1"));
+        assert!(q.sheets.iter().any(|s| s.name == "AB3"));
+        assert_eq!(q.attributes.get("Client").map(String::as_str), Some("Sample client"));
+        assert_eq!(q.frame.name, "DACI A3");
+        assert!(q.report_data.contains_key(&ReportKind::Contents), "lists regenerated");
+        // another frame: sheets that used the template's frame take it
+        let r = seed::project_from_template(&lib.templates[0], Some(FrameDef::default()));
+        assert_eq!(r.frame.name, FrameDef::default().name);
+    }
+
+    /// Visual check: `OHM_TPL_PDF=out.pdf cargo test --bins dump_daci_template -- --ignored`
+    #[test]
+    #[ignore]
+    fn dump_daci_template() {
+        let p = seed::new_project(ProjectTemplate::DaciPanel);
+        let d = crate::engine::compute(&p);
+        let ids: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+        let out = std::env::var("OHM_TPL_PDF").unwrap();
+        std::fs::write(out, crate::render::export_pdf_sheets(&p, &d, &ids)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use crate::model::*;
+    use crate::render::{Pen, Rgb};
+
+    /// Records what is drawn: rectangles by fill colour, texts by content.
+    struct Log(Vec<String>);
+    impl Pen for Log {
+        fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb) {}
+        fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: Rgb, f: Option<Rgb>) {
+            if let Some(c) = f {
+                self.0.push(format!("fill{}", c[0]));
+            }
+        }
+        fn text(&mut self, _: [f32; 2], _: f32, s: &str, _: Align, _: bool, _: Rgb, _: bool) {
+            self.0.push(s.to_string());
+        }
+    }
+
+    fn setup() -> (Project, Id, Id, Id) {
+        let mut p = Project::new("t");
+        let sh = p.add_sheet("1", "x", DocType::Schematic);
+        let mut rect = |p: &mut Project, red: u8| {
+            let id = p.alloc();
+            let style = ShapeStyle { fill: Some([red, 0, 0]), ..Default::default() };
+            p.shapes.insert(id, SheetShape { id, sheet: sh, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
+            id
+        };
+        let (a, b) = (rect(&mut p, 101), rect(&mut p, 102));
+        let t = p.alloc();
+        p.texts.insert(t, FreeText { id: t, sheet: sh, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        (p, sh, a, b)
+    }
+
+    fn drawn(p: &Project, sh: Id) -> Vec<String> {
+        let d = crate::engine::compute(p);
+        let mut log = Log(vec![]);
+        crate::render::draw_sheet(p, &d, sh, &mut log);
+        log.0.into_iter().filter(|s| s.starts_with("fill10") || s == "NOTE").collect()
+    }
+
+    #[test]
+    fn shapes_go_in_front_of_and_behind_the_drawing() {
+        let (mut p, sh, a, b) = setup();
+        assert_eq!(drawn(&p, sh), ["fill101", "fill102", "NOTE"], "shapes behind the drawing by default");
+        assert!(p.arrange(sh, &[LayerItem::Shape(a)], Arrange::ToFront));
+        assert_eq!(drawn(&p, sh), ["fill102", "NOTE", "fill101"], "brought in front of the text");
+        // one step back crosses the drawing again
+        assert!(p.arrange(sh, &[LayerItem::Shape(a)], Arrange::Backward));
+        assert_eq!(drawn(&p, sh), ["fill102", "fill101", "NOTE"]);
+        assert!(p.arrange(sh, &[LayerItem::Shape(a)], Arrange::ToBack));
+        assert_eq!(drawn(&p, sh), ["fill101", "fill102", "NOTE"]);
+        assert!(!p.arrange(sh, &[LayerItem::Shape(a)], Arrange::ToBack), "already at the back");
+        assert!(p.arrange(sh, &[LayerItem::Shape(b)], Arrange::Forward));
+        assert!(p.shapes[&b].layer.front);
+        // the layer survives a save
+        let q: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(drawn(&q, sh), ["fill101", "NOTE", "fill102"]);
     }
 }

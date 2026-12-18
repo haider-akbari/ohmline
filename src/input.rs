@@ -1593,7 +1593,7 @@ impl App {
                     self.checkpoint();
                     let id = self.project.alloc();
                     let sheet = self.cur_sheet;
-                    self.project.shapes.insert(id, SheetShape { id, sheet, kind, pts: std::mem::take(&mut pts), style: self.shape_style });
+                    self.project.shapes.insert(id, SheetShape { id, sheet, kind, pts: std::mem::take(&mut pts), style: self.shape_style, layer: Default::default() });
                     self.project.touch();
                     self.clear_selection();
                     self.sel = Some(Sel::Shape(id));

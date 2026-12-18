@@ -1773,26 +1773,9 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         draw_report(p, d, sheet, kind, pen);
     }
     draw_fields(p, sheet_id, pen);
-    // sheet bitmap images (G47)
-    for im in p.images.values().filter(|im| im.sheet == sheet_id) {
-        match &im.dxf {
-            Some(dg) => {
-                let nat = dg.natural_size();
-                let (sx, sy) = (im.w / nat[0].max(0.1), im.h / nat[1].max(0.1));
-                for g in &dg.graphics {
-                    draw_frame_graphic(g, im.x, im.y, sx, sy, pen);
-                }
-                for t in &dg.texts {
-                    draw_frame_text_item(p, sheet, t, im.x, im.y, sx, sy, false, pen);
-                }
-            }
-            None => pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image),
-        }
-    }
-    // drawn shapes, in the order they were drawn
-    for sh in p.shapes.values().filter(|s| s.sheet == sheet_id) {
-        crate::shapes::draw(sh, pen, None);
-    }
+    // placed images (G47) and drawn shapes behind the drawing, in their stacking order (U21)
+    let stack = p.layer_order(sheet_id);
+    draw_layer(p, sheet, stack.iter().filter(|(l, _)| !l.front).map(|x| x.1), pen);
     // wires
     let mut marked_nets = std::collections::HashSet::new();
     let labels = wire_labels(p, d, sheet_id);
@@ -1866,6 +1849,8 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         }
         set_text_width(before);
     }
+    // images and shapes brought in front of the drawing (U21)
+    draw_layer(p, sheet, stack.iter().filter(|(l, _)| l.front).map(|x| x.1), pen);
     // change marks of the last modification release: a revision cloud round the changed
     // objects with the index in a triangle at its corner (unless the project leaves clouds off
     // the schematics; the title block still shows the release)
@@ -1878,6 +1863,35 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         let tri = [[c[0], c[1] - 2.6], [c[0] - 3.0, c[1] + 2.2], [c[0] + 3.0, c[1] + 2.2]];
         pen.poly(&tri, true, 0.3, MARK_INK, Some([255, 255, 255]));
         pen.text([c[0], c[1] + 0.6], 1.6, &m.index, Align::Center, false, MARK_INK, false);
+    }
+}
+
+/// Placed images and drawn shapes, bottom first (U21).
+fn draw_layer(p: &Project, sheet: &Sheet, items: impl Iterator<Item = LayerItem>, pen: &mut dyn Pen) {
+    for it in items {
+        match it {
+            LayerItem::Image(id) => {
+                let Some(im) = p.images.get(&id) else { continue };
+                match &im.dxf {
+                    Some(dg) => {
+                        let nat = dg.natural_size();
+                        let (sx, sy) = (im.w / nat[0].max(0.1), im.h / nat[1].max(0.1));
+                        for g in &dg.graphics {
+                            draw_frame_graphic(g, im.x, im.y, sx, sy, pen);
+                        }
+                        for t in &dg.texts {
+                            draw_frame_text_item(p, sheet, t, im.x, im.y, sx, sy, false, pen);
+                        }
+                    }
+                    None => pen.image([im.x, im.y], [im.x + im.w, im.y + im.h], &im.image),
+                }
+            }
+            LayerItem::Shape(id) => {
+                if let Some(sh) = p.shapes.get(&id) {
+                    crate::shapes::draw(sh, pen, None);
+                }
+            }
+        }
     }
 }
 

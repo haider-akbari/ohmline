@@ -15,6 +15,7 @@
 #[path = "../src/revision.rs"] mod revision;
 #[path = "../src/seed.rs"] mod seed;
 #[path = "../src/shapes.rs"] mod shapes;
+#[path = "../src/stdsheets.rs"] mod stdsheets;
 #[path = "../src/wiring.rs"] mod wiring;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

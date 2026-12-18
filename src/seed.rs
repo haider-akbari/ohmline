@@ -2038,7 +2038,7 @@ pub fn add_missing_frames(lib: &mut Library) -> usize {
 }
 
 pub fn library() -> Library {
-    Library { symbols: symbols(), components: components(), frames: frames(), macros: macros() }
+    Library { symbols: symbols(), components: components(), frames: frames(), macros: macros(), templates: vec![] }
 }
 
 // ───────────────────────────── demo project ─────────────────────────────
@@ -2592,13 +2592,82 @@ fn starter_sd(d: &mut Demo, s1: Id, s2: Id) {
 
 /// A new project from one of the File ▸ New templates (G13). The template also sets the tree
 /// layout (G17) and the bill-of-material layout (G18).
+#[allow(dead_code)]
 pub fn new_project(t: ProjectTemplate) -> Project {
+    new_project_on(t, None)
+}
+
+/// The DACI A3 frame (with its cover), the default for the DACI templates.
+pub fn daci_a3() -> FrameDef {
+    crate::frames_daci::frames().into_iter().find(|f| f.name == "DACI A3").unwrap_or_default()
+}
+
+/// Bring the generated lists of a project fresh from a template up to date.
+fn refresh_lists(p: &mut Project) {
+    let kinds: Vec<ReportKind> = ReportKind::ALL.iter().copied().filter(|k| p.sheets.iter().any(|s| s.report == Some(*k))).collect();
+    let d = engine::compute(p);
+    for k in kinds {
+        crate::reports::update_report_sheets(p, &d, k);
+    }
+    crate::reports::regenerate_reports(p, &[]);
+}
+
+/// Put frame `f` on a project: every sheet that used the project's frame takes it (G57).
+pub fn use_frame(p: &mut Project, f: FrameDef) {
+    let old = p.frame.name.clone();
+    for s in p.sheets.iter_mut().filter(|s| s.frame_name.as_deref() == Some(old.as_str())) {
+        s.frame_name = None;
+    }
+    p.library.save_frame(f.clone());
+    p.frame = f;
+}
+
+/// A new project from a template kept in the library (G57), optionally on another frame.
+pub fn project_from_template(t: &TemplateDef, frame: Option<FrameDef>) -> Project {
+    let mut p = (*t.project).clone();
+    p.name = "Untitled".into();
+    p.revisions.clear();
+    p.change_marks.clear();
+    p.library.templates.clear();
+    if let Some(f) = frame {
+        use_frame(&mut p, f);
+    }
+    refresh_lists(&mut p);
+    p.touch();
+    p
+}
+
+/// A new project from a built-in template, on frame `frame` instead of the template's own
+/// (the DACI panel template lays its standard sheets out for the frame it gets).
+pub fn new_project_on(t: ProjectTemplate, frame: Option<FrameDef>) -> Project {
+    if t == ProjectTemplate::DaciPanel {
+        let mut p = crate::stdsheets::daci_panel_project(frame.unwrap_or_else(daci_a3), &library());
+        for (k, v) in utility_attributes() {
+            p.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
+        }
+        // list of documents after the cover, equipment list and terminal diagrams at the end
+        let d = engine::compute(&p);
+        for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Terminals] {
+            crate::reports::update_report_sheets(&mut p, &d, k);
+        }
+        crate::reports::regenerate_reports(&mut p, &[]);
+        return p;
+    }
+    let mut p = new_project_builtin(t);
+    if let Some(f) = frame {
+        use_frame(&mut p, f);
+        p.touch();
+    }
+    p
+}
+
+fn new_project_builtin(t: ProjectTemplate) -> Project {
     if t == ProjectTemplate::StartersSample {
         return starters_project(&library());
     }
     let mut p = Project::new("Untitled");
     match t {
-        ProjectTemplate::StartersSample => unreachable!(),
+        ProjectTemplate::StartersSample | ProjectTemplate::DaciPanel => unreachable!(),
         ProjectTemplate::ReferenceA3 => {
             p.add_sheet("0", "Cover sheet", DocType::Cover);
             p.add_sheet("1", "Circuit diagram", DocType::Schematic);

@@ -416,6 +416,36 @@ pub struct SheetShape {
     pub pts: Vec<[f32; 2]>,
     #[serde(default)]
     pub style: ShapeStyle,
+    /// U21: behind or in front of the drawing, and the place in that stack
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub layer: Layer,
+}
+
+/// U21: where a drawn shape or placed image sits in the sheet's stack: behind the drawing
+/// (wires, symbols, texts; the default) or in front of it, and its order within that layer
+/// (higher `z` on top).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layer {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub front: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub z: i32,
+}
+
+/// A shape or image of a sheet's stack (U21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LayerItem {
+    Image(Id),
+    Shape(Id),
+}
+
+/// Arrange ▸ Bring to Front / Bring Forward / Send Backward / Send to Back (U21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    ToFront,
+    Forward,
+    Backward,
+    ToBack,
 }
 
 /// Placed raster image on a cover or schematic sheet (G47).
@@ -433,6 +463,9 @@ pub struct SheetImage {
     /// item's box; `image` is then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dxf: Option<DxfGroup>,
+    /// U21: behind or in front of the drawing, and the place in that stack
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub layer: Layer,
 }
 
 impl ComponentDef {
@@ -483,6 +516,20 @@ pub struct Library {
     /// Reusable wired subcircuits (G37): symbols with their connections, inserted as a group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub macros: Vec<MacroDef>,
+    /// Project templates (G57): a frame with its standard sheets (cover, notes, legends, lists),
+    /// offered by File ▸ New. Saved with File ▸ Save as Template.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub templates: Vec<TemplateDef>,
+}
+
+/// A project template (G57): a project kept as the start of new ones, with its frame, standard
+/// sheets, attributes and settings. Revisions, change marks and frozen list data are not kept.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemplateDef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub project: Box<Project>,
 }
 
 /// One symbol of a macro: a gate of a macro-local device `dev` (symbols with the same `dev`
@@ -1053,6 +1100,13 @@ impl Library {
         }
     }
     /// Save or update a named plot frame in the library.
+    /// Store a project template, replacing one of the same name (G57).
+    pub fn save_template(&mut self, t: TemplateDef) {
+        match self.templates.iter_mut().find(|x| x.name == t.name) {
+            Some(x) => *x = t,
+            None => self.templates.push(t),
+        }
+    }
     pub fn save_frame(&mut self, mut f: FrameDef) {
         if f.name.trim().is_empty() {
             f.name = "Custom Frame".into();
@@ -1265,6 +1319,9 @@ pub enum BomLayout {
 /// Starting templates offered by File ▸ New (G13).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectTemplate {
+    /// G57: DACI control and protection panel: cover, list of documents, designation system,
+    /// graphical symbols, general notes, first circuit sheets, equipment list and terminals.
+    DaciPanel,
     /// Cover sheet + circuit diagram, structure tree, reference BOM layout.
     ReferenceA3,
     /// One circuit sheet "1" (=A1 +CAB), flat tree, BOM_1 layout (IEC new-project template).
@@ -1277,9 +1334,10 @@ pub enum ProjectTemplate {
 }
 
 impl ProjectTemplate {
-    pub const ALL: [ProjectTemplate; 4] = [ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet, ProjectTemplate::StartersSample];
+    pub const ALL: [ProjectTemplate; 5] = [ProjectTemplate::DaciPanel, ProjectTemplate::ReferenceA3, ProjectTemplate::IecA3, ProjectTemplate::UtilitySet, ProjectTemplate::StartersSample];
     pub fn label(self) -> &'static str {
         match self {
+            ProjectTemplate::DaciPanel => "DACI panel – standard sheets, designation system, symbols, notes, lists",
             ProjectTemplate::ReferenceA3 => "Reference A3 – cover + circuit diagram",
             ProjectTemplate::IecA3 => "IEC A3 – one circuit sheet (=A1 +CAB), flat tree",
             ProjectTemplate::UtilitySet => "Utility A3 set – cover, contents, circuit, BOM, terminals",
@@ -4009,6 +4067,106 @@ impl Project {
         let mut v: Vec<&GateInst> = self.gates.values().filter(|g| g.device == dev).collect();
         v.sort_by_key(|g| g.gate_no);
         v
+    }
+
+    /// A copy of the project to keep as a template (G57): only the sheets in `keep` (all when
+    /// `None`), with what is on them; devices drawn only on dropped sheets go. Revisions,
+    /// change marks and frozen list data are left out (a project from the template starts
+    /// unreleased and regenerates its lists), and so are templates nested in its library and
+    /// frames no sheet uses.
+    pub fn to_template(&self, keep: Option<&[Id]>) -> Project {
+        let mut p = self.clone();
+        if let Some(keep) = keep {
+            let drop: Vec<Id> = p.sheets.iter().filter(|s| !keep.contains(&s.id)).map(|s| s.id).collect();
+            let on_dropped: BTreeSet<Id> = p.gates.values().filter(|g| g.sheet.map(|s| drop.contains(&s)).unwrap_or(false)).map(|g| g.device).collect();
+            for id in &drop {
+                p.clear_sheet_content(*id);
+            }
+            p.sheets.retain(|s| !drop.contains(&s.id));
+            for dev in on_dropped {
+                if !p.gates.values().any(|g| g.device == dev && g.sheet.is_some()) {
+                    p.delete_device(dev);
+                }
+            }
+        }
+        p.revisions.clear();
+        p.change_marks.clear();
+        p.report_data.clear();
+        p.library.templates.clear();
+        let used: BTreeSet<String> = p.sheets.iter().filter_map(|s| s.frame_name.clone()).chain([p.frame.name.clone()]).collect();
+        p.library.frames.retain(|f| used.contains(&f.name));
+        p
+    }
+
+    /// The shapes and images of `sheet` in drawing order, bottom first: those behind the
+    /// drawing, then those in front of it (U21). Images come before shapes of the same place
+    /// (as they were drawn before layers existed).
+    pub fn layer_order(&self, sheet: Id) -> Vec<(Layer, LayerItem)> {
+        let mut v: Vec<(Layer, LayerItem)> = self.images.values().filter(|i| i.sheet == sheet).map(|i| (i.layer, LayerItem::Image(i.id))).collect();
+        v.extend(self.shapes.values().filter(|s| s.sheet == sheet).map(|s| (s.layer, LayerItem::Shape(s.id))));
+        v.sort_by_key(|(l, it)| (l.front, l.z, *it));
+        v
+    }
+
+    fn layer_mut(&mut self, it: LayerItem) -> Option<&mut Layer> {
+        match it {
+            LayerItem::Image(id) => self.images.get_mut(&id).map(|i| &mut i.layer),
+            LayerItem::Shape(id) => self.shapes.get_mut(&id).map(|s| &mut s.layer),
+        }
+    }
+
+    /// Move shapes and images of `sheet` up or down its stack (U21). The drawing (wires,
+    /// symbols, texts) is one place in that stack: Bring Forward from the top of the layer
+    /// behind it puts an item in front of the drawing, Send Backward from the bottom of the
+    /// front layer puts it behind. Returns whether anything moved.
+    pub fn arrange(&mut self, sheet: Id, items: &[LayerItem], how: Arrange) -> bool {
+        // the stack with the drawing as `None`
+        let order = self.layer_order(sheet);
+        let split = order.iter().position(|(l, _)| l.front).unwrap_or(order.len());
+        let mut st: Vec<Option<LayerItem>> = order.iter().map(|(_, it)| Some(*it)).collect();
+        st.insert(split, None);
+        let before = st.clone();
+        let sel = |x: &Option<LayerItem>| x.map(|it| items.contains(&it)).unwrap_or(false);
+        match how {
+            Arrange::ToFront => {
+                let (mut moved, rest): (Vec<_>, Vec<_>) = st.into_iter().partition(sel);
+                st = rest;
+                st.append(&mut moved);
+            }
+            Arrange::ToBack => {
+                let (mut moved, mut rest): (Vec<_>, Vec<_>) = st.into_iter().partition(sel);
+                moved.append(&mut rest);
+                st = moved;
+            }
+            Arrange::Forward => {
+                for i in (0..st.len().saturating_sub(1)).rev() {
+                    if sel(&st[i]) && !sel(&st[i + 1]) {
+                        st.swap(i, i + 1);
+                    }
+                }
+            }
+            Arrange::Backward => {
+                for i in 1..st.len() {
+                    if sel(&st[i]) && !sel(&st[i - 1]) {
+                        st.swap(i, i - 1);
+                    }
+                }
+            }
+        }
+        if st == before {
+            return false;
+        }
+        let split = st.iter().position(|x| x.is_none()).unwrap_or(st.len());
+        for (i, x) in st.iter().enumerate() {
+            if let Some(it) = x {
+                let l = Layer { front: i > split, z: i as i32 - split as i32 };
+                if let Some(m) = self.layer_mut(*it) {
+                    *m = l;
+                }
+            }
+        }
+        self.touch();
+        true
     }
 
     pub fn delete_device(&mut self, dev: Id) {

@@ -91,6 +91,9 @@ impl App {
                 if item(ui, "Save As...", "F12", true) {
                     self.save(true);
                 }
+                if item(ui, "Save as Template...", "", true) {
+                    self.save_tpl = Some(crate::app::SaveTpl { name: self.project.name.clone(), selected_only: self.sheet_sel.len() > 1, ..Default::default() });
+                }
                 #[cfg(target_arch = "wasm32")]
                 ui.menu_button("Component Database", |ui| {
                     if item(ui, "Open Library File on this PC...", "", true) {
@@ -959,8 +962,21 @@ impl App {
                     }
                 });
             });
-            ui.add_enabled_ui(false, |ui| {
-                ui.menu_button("Display Order", |_ui| {});
+            // U21: shapes and images in front of or behind the drawing
+            let layered = !self.selected_shapes().is_empty() || !self.selected_images().is_empty();
+            ui.add_enabled_ui(layered, |ui| {
+                ui.menu_button("Display Order", |ui| {
+                    for (label, how) in [
+                        ("Bring to Front", Arrange::ToFront),
+                        ("Bring Forward", Arrange::Forward),
+                        ("Send Backward", Arrange::Backward),
+                        ("Send to Back", Arrange::ToBack),
+                    ] {
+                        if item(ui, label, "", true) {
+                            self.arrange_selected(how);
+                        }
+                    }
+                });
             });
             ui.separator();
             if item(ui, "Delete", "Delete", any) {
