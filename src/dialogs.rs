@@ -107,19 +107,19 @@ impl App {
             self.refresh();
             let mut open = true;
             let tables = self.all_reports();
-            let mut tab = self.report_tab.min(tables.len() - 1);
+            let mut tab = self.report_tab;
             let mut term_rename: Option<(Id, String)> = None;
             let mut term_reorder: Option<(Id, usize)> = None;
             let mut strip_renum: Option<(String, u32)> = None;
             let mut open_tp_cfg = false;
             crate::dialog::Dialog::new("Reports").open(&mut open).default_size([980.0, 520.0]).resizable(true).show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (i, t) in tables.iter().enumerate() {
-                        ui.selectable_value(&mut tab, i, t.title);
+                    for (kind, t) in &tables {
+                        ui.selectable_value(&mut tab, *kind, t.title);
                     }
                     ui.separator();
                     if ui.button("Export this table as CSV…").clicked() {
-                        let t = &tables[tab];
+                        let t = &tables[&tab];
                         #[cfg(target_arch = "wasm32")]
                         crate::web::download(&format!("{}.csv", t.title), "text/csv", t.to_csv().as_bytes(), false);
                         #[cfg(not(target_arch = "wasm32"))]
@@ -129,7 +129,7 @@ impl App {
                     }
                 });
                 ui.separator();
-                if tab == crate::app::REPORT_TERMINALS {
+                if tab == ReportKind::Terminals {
                     // G33: Interactive Terminal Plan editing (rename terminal, reorder without renaming, renumber strip from chosen start)
                     let mut strips: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
                     for d in self.project.devices.values() {
@@ -167,7 +167,7 @@ impl App {
                         m.insert_temp(start_id, renum_start);
                     });
                     ui.separator();
-                    let t = &tables[tab];
+                    let t = &tables[&tab];
                     let mut row_meta: Vec<(String, Id, usize, usize)> = vec![];
                     {
                         let mut by_strip: std::collections::BTreeMap<(String, u64, String), String> = Default::default();
@@ -231,7 +231,7 @@ impl App {
                         });
                     });
                 } else {
-                    let t = &tables[tab];
+                    let t = &tables[&tab];
                     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                         egui::Grid::new("report_grid").striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
                             for h in &t.header {

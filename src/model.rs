@@ -1485,6 +1485,25 @@ pub enum AlignMode {
 }
 
 impl AlignMode {
+    pub const ALL: [AlignMode; 8] = [
+        AlignMode::Left,
+        AlignMode::CenterH,
+        AlignMode::Right,
+        AlignMode::Top,
+        AlignMode::MiddleV,
+        AlignMode::Bottom,
+        AlignMode::DistributeH,
+        AlignMode::DistributeV,
+    ];
+
+    /// Minimum full multi-selection needed by this command (G77/G79).
+    pub fn min_selection(self) -> usize {
+        match self {
+            AlignMode::DistributeH | AlignMode::DistributeV => 3,
+            _ => 2,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             AlignMode::Left => "Align Left",
@@ -5360,13 +5379,27 @@ impl Project {
         (made, skipped)
     }
 
-    pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
-        let lo = [a[0].min(b[0]), a[1].min(b[1])];
-        let hi = [a[0].max(b[0]), a[1].max(b[1])];
+    /// Whether the current sheet has at least one valid pair for this route direction.
+    /// Menu gates and the handler share the same pair finder (G83).
+    pub fn has_autoconnect_candidates(&self, sheet: Id, vertical: bool, horizontal: bool) -> bool {
+        !self.autoconnect_pairs(sheet, None, vertical, horizontal).is_empty()
+    }
+
+    fn autoconnect_pairs(
+        &self,
+        sheet: Id,
+        area: Option<([f32; 2], [f32; 2])>,
+        vertical: bool,
+        horizontal: bool,
+    ) -> Vec<([f32; 2], [f32; 2])> {
         let all: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| p.sheet == sheet).collect();
         let free: Vec<&crate::engine::PinPoint> = all
             .iter()
-            .filter(|p| p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01)
+            .filter(|p| {
+                area.map(|(lo, hi)| {
+                    p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01
+                }).unwrap_or(true)
+            })
             .filter(|p| self.node_at(sheet, p.pos).is_none())
             .collect();
         let mut pairs: Vec<([f32; 2], [f32; 2])> = vec![];
@@ -5395,6 +5428,13 @@ impl Project {
                 }
             }
         }
+        pairs
+    }
+
+    pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
+        let lo = [a[0].min(b[0]), a[1].min(b[1])];
+        let hi = [a[0].max(b[0]), a[1].max(b[1])];
+        let pairs = self.autoconnect_pairs(sheet, Some((lo, hi)), vertical, horizontal);
         let mut made = 0;
         for (p, q) in pairs {
             let before = self.conflicts(sheet);

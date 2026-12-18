@@ -31,6 +31,43 @@ impl Table {
         }
         out
     }
+
+    /// Fixed-width plain text for the E³ ASCII report commands (G80).
+    /// Embedded line breaks become spaces so every record stays on one line.
+    pub fn to_ascii(&self) -> String {
+        let clean = |s: &str| s.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect::<String>();
+        let header: Vec<String> = self.header.iter().map(|h| clean(h)).collect();
+        let rows: Vec<Vec<String>> = self.rows.iter().map(|r| r.iter().map(|c| clean(c)).collect()).collect();
+        let columns = self.header.len();
+        let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+        for row in &rows {
+            for (i, cell) in row.iter().enumerate().take(columns) {
+                widths[i] = widths[i].max(cell.chars().count());
+            }
+        }
+        let mut out = String::new();
+        let mut write_row = |cells: &[String]| {
+            for (i, cell) in cells.iter().enumerate().take(columns) {
+                if i > 0 {
+                    out.push_str("  ");
+                }
+                out.push_str(cell);
+                if i + 1 < columns {
+                    for _ in cell.chars().count()..widths[i] {
+                        out.push(' ');
+                    }
+                }
+            }
+            out.push('\n');
+        };
+        write_row(&header);
+        let separator: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+        write_row(&separator);
+        for row in &rows {
+            write_row(row);
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -51,6 +88,16 @@ mod csv_tests {
             ],
         };
         assert_eq!(t.to_csv(), "Value\n'=1+1\n'  +SUM(A1:A2)\n\"'@HYPERLINK(\"\"x\"\")\"\n-12.5\n\"a\rb\"\n");
+    }
+
+    #[test]
+    fn g80_ascii_is_aligned_and_keeps_records_on_single_lines() {
+        let t = Table {
+            title: "test",
+            header: vec!["Name", "Value"],
+            rows: vec![vec!["A".into(), "12".into()], vec!["Long".into(), "x\ny".into()]],
+        };
+        assert_eq!(t.to_ascii(), "Name  Value\n----  -----\nA     12\nLong  x y\n");
     }
 }
 

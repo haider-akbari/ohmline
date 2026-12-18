@@ -14,13 +14,6 @@ use std::sync::{Arc, Mutex};
 const SEL: Rgb = [230, 110, 0];
 const NET_HI: Rgb = [0, 150, 60];
 
-pub(crate) const REPORT_BOM: usize = 0;
-pub(crate) const REPORT_DEVICES: usize = 1;
-pub(crate) const REPORT_WIRES: usize = 2;
-pub(crate) const REPORT_PANEL_WIRING: usize = 3;
-pub(crate) const REPORT_TERMINALS: usize = 4;
-pub(crate) const REPORT_SHEETS: usize = 5;
-
 /// Select the first imported sheet that contains actual schematic content, not merely a
 /// legend/layout page that E³ leaves classified as a schematic.
 fn initial_e3_sheet(project: &Project) -> Id {
@@ -300,7 +293,8 @@ pub struct App {
     pub(crate) center_on: Option<[f32; 2]>,
     pub(crate) tool: Tool,
     pub(crate) sel: Option<Sel>,
-    pub(crate) hi_net: Option<usize>,
+    /// All potentials highlighted by the signal command (G79); tree commands toggle one member.
+    pub(crate) hi_nets: std::collections::BTreeSet<usize>,
     pub(crate) drag: Option<Drag>,
     pub(crate) left_tab: LeftTab,
     pub(crate) right_tab: RightTab,
@@ -318,7 +312,7 @@ pub struct App {
     /// Revision Management → Clear All Releases asks first
     pub(crate) rev_clear_confirm: bool,
     pub(crate) frame_cp: bool,
-    pub(crate) report_tab: usize,
+    pub(crate) report_tab: ReportKind,
     pub(crate) props: Option<Props>,
     pub(crate) editor: CompEditor,
     pub(crate) mouse_mm: Option<[f32; 2]>,
@@ -333,6 +327,8 @@ pub struct App {
     pub(crate) shot: Option<Shot>,
     pub(crate) last_title: String,
     pub(crate) focus_canvas: bool,
+    /// Shape Properties reveals and focuses the existing shape-style bar (G78).
+    pub(crate) focus_shape_bar: bool,
     pub(crate) sheet_sel: std::collections::BTreeSet<Id>,
     /// Last sheet clicked without Shift: the start of a Shift+click range.
     pub(crate) sheet_anchor: Option<Id>,
@@ -637,7 +633,7 @@ impl App {
             center_on: None,
             tool: Tool::Select,
             sel: None,
-            hi_net: None,
+            hi_nets: Default::default(),
             drag: None,
             left_tab: if args.iter().any(|a| a == "--devices") { LeftTab::Devices } else { LeftTab::Sheet },
             right_tab: RightTab::Component,
@@ -653,7 +649,7 @@ impl App {
             show_rev_status: false,
             rev_clear_confirm: false,
             frame_cp: false,
-            report_tab: 0,
+            report_tab: ReportKind::Bom,
             props: None,
             editor: CompEditor::default(),
             mouse_mm: None,
@@ -666,6 +662,7 @@ impl App {
             shot: shot.map(|path| Shot { path, frame: 0, requested: false, done: Arc::new(Mutex::new(None)) }),
             last_title: String::new(),
             focus_canvas: false,
+            focus_shape_bar: false,
             sheet_sel: Default::default(),
             sheet_anchor: None,
             sheet_drag: None,
@@ -933,6 +930,24 @@ impl App {
             if self.project.park_inactive_members() > 0 {
                 self.clear_selection();
             }
+            // Potential indices are recomputed, not persistent IDs. Remember the highlighted
+            // nets by stable pin and wire identities so an unrelated edit cannot move the
+            // highlight to a different signal (G79).
+            let highlighted_pins: std::collections::BTreeSet<(Id, u32)> = self
+                .hi_nets
+                .iter()
+                .filter_map(|k| self.derived.potentials.get(*k))
+                .flat_map(|pot| pot.pins.iter())
+                .filter_map(|i| self.derived.pins.get(*i))
+                .map(|pin| (pin.gate, pin.node_no))
+                .collect();
+            let highlighted_wires: std::collections::BTreeSet<Id> = self
+                .project
+                .wires
+                .values()
+                .filter(|w| self.derived.pot_of_node.get(&w.a).is_some_and(|k| self.hi_nets.contains(k)))
+                .map(|w| w.id)
+                .collect();
             self.derived = engine::compute(&self.project);
             // signal references follow their signal
             if engine::sync_signal_refs(&mut self.project, &self.derived) {
@@ -953,11 +968,18 @@ impl App {
                     at: None,
                 });
             }
-            if let Some(k) = self.hi_net {
-                if k >= self.derived.potentials.len() {
-                    self.hi_net = None;
+            let mut remapped = std::collections::BTreeSet::new();
+            for (k, potential) in self.derived.potentials.iter().enumerate() {
+                if potential.pins.iter().filter_map(|i| self.derived.pins.get(*i)).any(|pin| highlighted_pins.contains(&(pin.gate, pin.node_no))) {
+                    remapped.insert(k);
                 }
             }
+            for wire in self.project.wires.values().filter(|w| highlighted_wires.contains(&w.id)) {
+                if let Some(k) = self.derived.pot_of_node.get(&wire.a).copied() {
+                    remapped.insert(k);
+                }
+            }
+            self.hi_nets = remapped;
         }
     }
 
@@ -1634,7 +1656,7 @@ impl App {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
         {
-            let files = self.all_reports().iter().map(|t| (format!("{} - {}.csv", self.project.name, t.title), t.to_csv())).collect();
+            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", self.project.name, t.title), t.to_csv())).collect();
             crate::web::write_folder(files);
             return;
         }
@@ -1645,7 +1667,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let mut n = 0;
         #[cfg(not(target_arch = "wasm32"))]
-        for t in tables {
+        for t in tables.values() {
             let file = dir.join(format!("{} - {}.csv", self.project.name, t.title));
             if std::fs::write(&file, t.to_csv()).is_ok() {
                 n += 1;
@@ -1655,15 +1677,39 @@ impl App {
         self.log(format!("I - {n} reports written as CSV to {}", dir.display()));
     }
 
-    pub(crate) fn all_reports(&self) -> Vec<reports::Table> {
-        vec![
-            reports::bom(&self.project),
-            reports::devices(&self.project),
-            reports::wires(&self.project, &self.derived),
-            reports::panel_wiring(&self.project, &self.derived),
-            reports::terminals(&self.project, &self.derived),
-            reports::sheets(&self.project),
-        ]
+    /// Every report kind has exactly one dialog/export entry (G80).
+    pub(crate) fn all_reports(&self) -> std::collections::BTreeMap<ReportKind, reports::Table> {
+        ReportKind::ALL
+            .into_iter()
+            .map(|kind| (kind, reports::table(&self.project, &self.derived, kind)))
+            .collect()
+    }
+
+    /// Write the selected report as a real plain-text table, not just open its tab.
+    pub(crate) fn export_ascii_report(&mut self, kind: ReportKind) {
+        self.refresh();
+        let table = reports::table(&self.project, &self.derived, kind);
+        let name = format!("{} - {}.txt", self.project.name, table.title);
+        let ascii = table.to_ascii();
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::web::download(&name, "text/plain", ascii.as_bytes(), false);
+            self.log(format!("I - {} written as ASCII to {name}", table.title));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(file) = rfd::FileDialog::new()
+                .set_file_name(&name)
+                .add_filter("Plain text", &["txt"])
+                .save_file()
+            else {
+                return;
+            };
+            match std::fs::write(&file, ascii) {
+                Ok(()) => self.log(format!("I - {} written as ASCII to {}", table.title, file.display())),
+                Err(e) => self.log(format!("E - ASCII report not written: {e}")),
+            }
+        }
     }
 
     pub(crate) fn save_library(&mut self) {
@@ -1784,19 +1830,59 @@ impl App {
         self.log(format!("I - Wire numbering ({mode}) completed: {} new numbers{rep}", n.new));
     }
 
-    pub(crate) fn open_props_for_sel(&mut self) {
-        self.props = match self.sel {
-            Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
-            Some(Sel::Wire(w)) => Some(Props::Wire(w)),
-            Some(Sel::Text(t)) => Some(Props::Text(t)),
-            Some(Sel::Field(f)) => Some(Props::Field(f)),
-            Some(Sel::Image(i)) => Some(Props::Image(i)),
-            // a shape's look is on the shape bar
-            Some(Sel::Shape(_)) => None,
-            Some(Sel::Label(g, _)) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
-            Some(Sel::FrameAttr(idx)) if self.cur_sheet != 0 => Some(Props::FrameAttr(self.cur_sheet, idx)),
-            Some(Sel::FrameAttr(_)) | None => None,
+    /// Modify uses the existing selection-handle interaction for resizable objects.
+    /// Other object types keep their established property dialog (G78).
+    pub(crate) fn modify_selected(&mut self) {
+        let Some(sel) = self.selection_snapshot().single() else {
+            self.log("I - Modify works on one object; select a single object to drag its handles");
+            return;
         };
+        match sel {
+            Sel::Field(_) | Sel::Image(_) | Sel::Text(_) | Sel::Shape(_) => {
+                if self.selection_handles().is_empty() {
+                    self.log("W - The selected object has no resize handles on this sheet");
+                    return;
+                }
+                self.tool = Tool::Select;
+                self.focus_canvas = true;
+                self.log("I - Modify: drag a selection handle on the canvas");
+            }
+            _ => self.open_props_for_sel(),
+        }
+    }
+
+    /// Shape styling lives in the existing contextual shape bar, not a second editor.
+    pub(crate) fn open_shape_properties(&mut self) {
+        if self.selected_shapes().is_empty() {
+            self.log("W - Select a shape on the current sheet first");
+            return;
+        }
+        self.tool = Tool::Select;
+        self.focus_shape_bar = true;
+        self.log("I - Shape properties: edit width, colour, line type and fill in the Shape bar");
+    }
+
+    pub(crate) fn open_props_for_sel(&mut self) {
+        let Some(sel) = self.selection_snapshot().single() else {
+            self.log("I - Properties requires exactly one selected object");
+            return;
+        };
+        let props = match sel {
+            Sel::Gate(g) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
+            Sel::Wire(w) => Some(Props::Wire(w)),
+            Sel::Text(t) => Some(Props::Text(t)),
+            Sel::Field(f) => Some(Props::Field(f)),
+            Sel::Image(i) => Some(Props::Image(i)),
+            // a shape's look is on the existing contextual shape bar (G78)
+            Sel::Shape(_) => {
+                self.open_shape_properties();
+                return;
+            }
+            Sel::Label(g, _) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
+            Sel::FrameAttr(idx) if self.cur_sheet != 0 => Some(Props::FrameAttr(self.cur_sheet, idx)),
+            Sel::FrameAttr(_) => None,
+        };
+        self.props = props;
         if self.props.is_some() {
             self.checkpoint();
         }
@@ -1839,10 +1925,12 @@ impl App {
 
     /// Arrange the selected shapes and images (U21): in front of or behind the drawing.
     pub(crate) fn arrange_selected(&mut self, how: Arrange) {
-        let items: Vec<LayerItem> = self.selected_images().into_iter().map(LayerItem::Image).chain(self.selected_shapes().into_iter().map(LayerItem::Shape)).collect();
-        if items.is_empty() {
+        let selection = self.selection_snapshot();
+        if !selection.layered_only() {
+            self.log("W - Display Order requires a selection of shapes and/or images only");
             return;
         }
+        let items: Vec<LayerItem> = selection.images.into_iter().map(LayerItem::Image).chain(selection.shapes.into_iter().map(LayerItem::Shape)).collect();
         self.checkpoint();
         if !self.project.arrange(self.cur_sheet, &items, how) {
             self.cancel_checkpoint();
@@ -1990,12 +2078,11 @@ impl App {
 
     /// PowerPoint-style alignment & distribution of selected devices on the current sheet.
     pub(crate) fn align_selected(&mut self, mode: crate::model::AlignMode) {
-        let gates = self.selected_gates();
-        let min_count = match mode {
-            crate::model::AlignMode::DistributeH | crate::model::AlignMode::DistributeV => 3,
-            _ => 2,
-        };
-        if gates.len() < min_count {
+        let selection = self.selection_snapshot();
+        let selection_len = selection.len();
+        let gates = selection.gates;
+        let min_count = mode.min_selection();
+        if selection_len != gates.len() || gates.len() < min_count {
             self.log(format!("I - Select at least {min_count} devices to {}", mode.label()));
             return;
         }
@@ -2012,30 +2099,52 @@ impl App {
         }
     }
 
-    /// Rotate or mirror the selected symbol; wires attached to its pins follow orthogonally.
+    /// Rotate or mirror every selected gate; attached wires follow orthogonally.
+    /// Mixed selections are refused rather than silently ignoring their other objects (G79).
     pub(crate) fn reorient_selected(&mut self, f: fn(u8) -> u8) {
-        let Some(Sel::Gate(gid)) = self.sel else { return };
-        self.checkpoint();
-        let att = self.attached_nodes(gid);
-        if let Some(g) = self.project.gates.get(&gid) {
-            let look = f(self.project.gate_look(g));
-            self.project.orient_gate(gid, look);
+        self.reorient_selected_with(f);
+    }
+
+    pub(crate) fn reorient_selected_with(&mut self, f: impl Fn(u8) -> u8) {
+        let selection = self.selection_snapshot();
+        let gates = selection.gates;
+        if !selection.gates_only() {
+            self.log("W - Rotate / Mirror requires a selection of symbols only");
+            return;
         }
-        let Some(g) = self.project.gates.get(&gid).cloned() else { return };
-        let pos = self.gate_pin_positions(&g);
+        let attachments: Vec<(Id, Vec<(Id, u32)>)> = gates.iter().map(|gid| (*gid, self.attached_nodes(*gid))).collect();
+        self.checkpoint();
         let mut moved = vec![];
-        for (nid, no) in att {
-            if let Some(p) = pos.iter().find(|x| x.0 == no) {
-                if let Some(n) = self.project.nodes.get_mut(&nid) {
-                    moved.push((nid, [n.x, n.y]));
-                    n.x = p.1[0];
-                    n.y = p.1[1];
+        for (gid, att) in attachments {
+            if let Some(g) = self.project.gates.get(&gid) {
+                let look = f(self.project.gate_look(g));
+                self.project.orient_gate(gid, look);
+            }
+            let Some(g) = self.project.gates.get(&gid).cloned() else { continue };
+            let pos = self.gate_pin_positions(&g);
+            for (nid, no) in att {
+                if let Some(p) = pos.iter().find(|x| x.0 == no) {
+                    if let Some(n) = self.project.nodes.get_mut(&nid) {
+                        moved.push((nid, [n.x, n.y]));
+                        n.x = p.1[0];
+                        n.y = p.1[1];
+                    }
                 }
             }
         }
         let grid = self.project.settings.grid_mm;
         self.project.orthogonalize(&moved, grid);
-        self.settle_symbols(&[gid], "Rotating/mirroring");
+        let kept = self.settle_symbols(&gates, "Rotating/mirroring");
+        if kept && self.undo.last().is_some_and(|before| before == &self.project) {
+            self.cancel_checkpoint();
+            return;
+        }
+        if kept {
+            self.project.touch();
+        }
+        // A refused edit restores the snapshot with a fresh revision; a kept edit needs its
+        // derived pins and potentials recomputed just like every other project edit.
+        self.refresh();
     }
 
     /// Draw a placed symbol `scale` times its size. Its pins move with the scale, so the wires
@@ -2066,132 +2175,71 @@ impl App {
     }
 
     pub(crate) fn delete_selected(&mut self) {
-        let reconnect = self.project.settings.reconnect_after_delete;
-        let mut closed = 0;
-        let extra = std::mem::take(&mut self.extra_sel);
-        let extra_w = std::mem::take(&mut self.extra_wires);
-        let extra_t = std::mem::take(&mut self.extra_texts);
-        let extra_f = std::mem::take(&mut self.extra_fields);
-        let extra_i = std::mem::take(&mut self.extra_images);
-        let extra_s = std::mem::take(&mut self.extra_shapes);
-        let has_extra = !extra.is_empty() || !extra_w.is_empty() || !extra_t.is_empty() || !extra_f.is_empty() || !extra_i.is_empty() || !extra_s.is_empty();
-        if has_extra {
-            self.checkpoint();
-            for sid in extra_s {
-                if Some(Sel::Shape(sid)) != self.sel {
-                    self.project.shapes.remove(&sid);
-                }
-            }
-            // a connection is deleted whole: all its segments from pin to pin
-            let mut whole: Vec<Id> = vec![];
-            for wid in extra_w {
-                if Some(Sel::Wire(wid)) != self.sel && !whole.contains(&wid) {
-                    whole.extend(crate::engine::connection_of_wire(&self.project, wid));
-                }
-            }
-            for wid in whole {
-                if Some(Sel::Wire(wid)) != self.sel {
-                    self.project.delete_wire(wid);
-                }
-            }
-            for tid in extra_t {
-                if Some(Sel::Text(tid)) != self.sel {
-                    self.project.texts.remove(&tid);
-                }
-            }
-            for fid in extra_f {
-                if Some(Sel::Field(fid)) != self.sel {
-                    self.project.fields.remove(&fid);
-                }
-            }
-            for iid in extra_i {
-                if Some(Sel::Image(iid)) != self.sel {
-                    self.project.images.remove(&iid);
-                }
-            }
-            // symbols leave the sheet; their devices stay in the project, not placed (QT p. 19)
-            let mut kept = 0;
-            for gid in extra {
-                if self.project.gates.contains_key(&gid) {
-                    let (c, removed) = self.project.delete_symbol(gid, reconnect);
-                    closed += c;
-                    kept += usize::from(!removed);
-                }
-            }
-            if kept > 0 {
-                self.log(format!("I - {kept} symbol(s) removed from the sheet; their devices stay in the project as not placed (Delete Forced or Purge Unused Objects removes devices)"));
-            }
-            self.project.touch();
-            if let Some(Sel::Gate(g)) = self.sel {
-                if !self.project.gates.contains_key(&g) {
-                    self.sel = None;
-                }
-            }
-        }
-        let Some(sel) = self.sel else {
-            self.log_reconnect(closed);
+        let selection = self.selection_snapshot();
+        if selection.is_empty() {
             return;
-        };
-        if let Sel::Gate(g) = sel {
-            if !self.project.gates.contains_key(&g) {
-                self.sel = None;
-                self.log_reconnect(closed);
-                return;
+        }
+        if !selection.frame_attrs.is_empty() {
+            // Refuse the whole mixed selection before taking an undo snapshot: cover/title-block
+            // attributes are edited, not deleted, and must not leave a partial undeletable edit.
+            self.log("I - Cover/title-block attributes cannot be deleted; press F2 to edit or clear the value");
+            return;
+        }
+        let reconnect = self.project.settings.reconnect_after_delete;
+        self.checkpoint();
+        let mut closed = 0;
+
+        for (gid, slot) in &selection.labels {
+            if let Some(gate) = self.project.gates.get_mut(gid) {
+                gate.hidden.insert(*slot);
             }
         }
-        if !has_extra {
-            self.checkpoint();
+        for sid in &selection.shapes {
+            self.project.shapes.remove(sid);
         }
-        match sel {
-            Sel::Gate(gid) => {
-                // the symbol leaves the sheet; the device stays in the project, not placed
-                // (QT p. 19). Delete Forced in the Devices tree removes the device itself.
-                let Some(dev) = self.project.gates.get(&gid).map(|g| g.device) else { return };
-                let name = self.project.devices.get(&dev).map(|d| self.project.designation(d)).unwrap_or_default();
-                let (c, removed) = self.project.delete_symbol(gid, reconnect);
+        for tid in &selection.texts {
+            self.project.texts.remove(tid);
+        }
+        for fid in &selection.fields {
+            self.project.fields.remove(fid);
+        }
+        for iid in &selection.images {
+            self.project.images.remove(iid);
+        }
+
+        // A connection is deleted whole: all its segments from pin to pin, with duplicate
+        // segments removed when several selected wires belong to the same connection.
+        let mut whole = std::collections::BTreeSet::new();
+        for wid in &selection.wires {
+            whole.extend(crate::engine::connection_of_wire(&self.project, *wid));
+        }
+        for wid in whole {
+            self.project.delete_wire(wid);
+        }
+
+        // Symbols leave the sheet; their devices stay in the project unless deleting the last
+        // signal reference removes that reference device itself (Delete Forced is separate).
+        let mut kept = 0;
+        for gid in &selection.gates {
+            if self.project.gates.contains_key(gid) {
+                let (c, removed) = self.project.delete_symbol(*gid, reconnect);
                 closed += c;
-                if !removed {
-                    let left = self.project.device_gates(dev).iter().filter(|g| g.sheet.is_some()).count();
-                    if left == 0 {
-                        self.log(format!("I - {name}: symbol removed from the sheet; the device stays in the project, not placed (Delete Forced or Purge Unused Objects removes it)"));
-                    } else {
-                        self.log(format!("I - {name}: symbol removed from the sheet ({left} still placed)"));
-                    }
-                }
+                kept += usize::from(!removed);
             }
-            // the whole connection between its pins, not just the clicked segment
-            Sel::Wire(wid) => {
-                for w in crate::engine::connection_of_wire(&self.project, wid) {
-                    self.project.delete_wire(w);
-                }
-            }
-            Sel::Text(tid) => {
-                self.project.texts.remove(&tid);
-            }
-            // a symbol text: left out of this placement (Device Properties shows it again)
-            Sel::Label(g, slot) => {
-                if let Some(gi) = self.project.gates.get_mut(&g) {
-                    gi.hidden.insert(slot);
-                    self.log("I - Text hidden on this symbol (Device Properties ▸ Show hidden texts brings it back)");
-                }
-            }
-            Sel::Field(fid) => {
-                self.project.fields.remove(&fid);
-            }
-            Sel::Image(iid) => {
-                self.project.images.remove(&iid);
-            }
-            Sel::Shape(sid) => {
-                self.project.shapes.remove(&sid);
-            }
-            Sel::FrameAttr(_) => {
-                self.cancel_checkpoint();
-                self.log("I - Cover/title-block attributes cannot be deleted; press F2 to edit or clear the value");
-                return;
-            }
+        }
+        if kept > 0 {
+            self.log(format!("I - {kept} symbol(s) removed from the sheet; their devices stay in the project (Delete Forced or Purge Unused Objects removes devices)"));
+        }
+        if !selection.labels.is_empty() {
+            self.log("I - Selected symbol text hidden (Device Properties ▸ Show hidden texts brings it back)");
+        }
+
+        if self.undo.last().is_some_and(|before| before == &self.project) {
+            self.cancel_checkpoint();
+            return;
         }
         self.project.touch();
-        self.sel = None;
+        self.clear_selection();
         self.log_reconnect(closed);
     }
 
@@ -2231,7 +2279,7 @@ impl App {
             self.log("W - Open a schematic sheet first before placing symbols");
             return;
         }
-        let dev = match self.sel {
+        let dev = match self.selection_snapshot().single() {
             Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device),
             _ => None,
         };
@@ -2690,7 +2738,7 @@ impl App {
             render::draw_sheet(&self.project, &self.derived, self.cur_sheet, &mut pen);
         });
 
-        if let Some(k) = self.hi_net {
+        for k in self.hi_nets.iter().copied() {
             for w in self.project.wires.values().filter(|w| w.sheet == self.cur_sheet) {
                 if self.derived.pot_of_node.get(&w.a) == Some(&k) {
                     let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) else { continue };
@@ -4023,9 +4071,22 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         app.hi_gates = app.project.gates.keys().copied().take(2).collect();
-        app.hi_net = Some(0);
+        app.hi_nets.insert(0);
         app.run_key_cmd(crate::keymap::Cmd::ResetHighlight, true, &ctx);
-        assert!(app.hi_gates.is_empty() && app.hi_net.is_none());
+        assert!(app.hi_gates.is_empty() && app.hi_nets.is_empty());
+    }
+
+    #[test]
+    fn g79_signal_member_toggles_preserve_unrelated_highlights() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.hi_nets.extend([0, 1]);
+        app.toggle_signal_highlight_member(0);
+        assert_eq!(app.hi_nets, [1].into_iter().collect());
+        app.set_signal_highlight_member(0, true);
+        assert_eq!(app.hi_nets, [0, 1].into_iter().collect());
+        app.set_signal_highlight_member(1, false);
+        assert_eq!(app.hi_nets, [0].into_iter().collect());
     }
 
     #[test]
@@ -5417,6 +5478,13 @@ mod tests {
         app.sel = Some(Sel::Shape(id));
         let hs = app.selection_handles();
         assert_eq!(hs.len(), 8);
+        // G78: Modify and Properties reuse these handles and the contextual shape bar.
+        app.modify_selected();
+        assert!(app.focus_canvas);
+        assert!(matches!(app.tool, super::Tool::Select));
+        app.open_props_for_sel();
+        assert!(app.focus_shape_bar);
+        assert!(app.props.is_none());
         app.resize = Some(Resize { what: ResizeWhat::Shape(id, 3), before: app.project.clone() });
         app.resize_to([360.0, 50.0]);
         assert_eq!(app.project.shapes[&id].pts, vec![[300.0, 40.0], [360.0, 60.0]]);
@@ -5579,8 +5647,85 @@ mod tests {
     }
 
     #[test]
-    fn align_and_distribute_selected_devices() {
-        use crate::model::{AlignMode, DocType};
+    fn g83_route_gate_uses_the_same_candidates_as_the_handler() {
+        use crate::model::{
+            CompKind, ComponentDef, DocType, GateDef, PinDef, PinDir, Project, SymKind, SymNode, SymbolDef, VersionStatus,
+        };
+        let mut p = Project::new("route-test");
+        let sheet = p.add_sheet("1", "Route test", DocType::Schematic);
+        let symbol = SymbolDef {
+            name: "ROUTE_PIN".into(),
+            version: 1,
+            class: "Test".into(),
+            description: String::new(),
+            kind: SymKind::Normal,
+            graphics: vec![],
+            nodes: vec![SymNode { no: 1, x: 0.0, y: 0.0, dir: PinDir::Up }],
+            texts: vec![],
+            bounds: None,
+        };
+        let component = ComponentDef {
+            name: "ROUTE_DEVICE".into(),
+            version: 1,
+            status: VersionStatus::Current,
+            kind: CompKind::Device,
+            part_number: String::new(),
+            supplier: String::new(),
+            description: String::new(),
+            class_path: vec!["Test".into()],
+            letter_code: "R".into(),
+            price: 0.0,
+            attributes: Default::default(),
+            pins: vec![PinDef { no: 1, name: "1".into() }],
+            gates: vec![GateDef {
+                no: 1,
+                symbol: symbol.name.clone(),
+                map: vec![(1, 1)],
+                slaves: vec![],
+                text_pins: Default::default(),
+                ref_slots: Default::default(),
+                editor_pos: None,
+                is_master_role: false,
+            }],
+            image_path: String::new(),
+            picture: None,
+            parts: vec![],
+            descriptions: Default::default(),
+        };
+        p.library.save_symbol(symbol);
+        p.library.save_component_version(component);
+        let devices = [p.create_device("ROUTE_DEVICE", 1).unwrap(), p.create_device("ROUTE_DEVICE", 1).unwrap()];
+        let gates: Vec<_> = devices.iter().map(|d| p.device_gates(*d)[0].id).collect();
+        for (gid, x) in [(gates[0], 0.0), (gates[1], 10.0)] {
+            let gate = p.gates.get_mut(&gid).unwrap();
+            gate.sheet = Some(sheet);
+            gate.x = x;
+        }
+
+        assert!(!p.has_autoconnect_candidates(sheet, true, false));
+        assert!(p.has_autoconnect_candidates(sheet, false, true));
+        assert!(p.has_autoconnect_candidates(sheet, true, true));
+        assert_eq!(p.autoconnect(sheet, [20.0, 20.0], [30.0, 30.0], false, true), 0);
+        assert!(p.has_autoconnect_candidates(sheet, false, true), "a valid area remains available");
+        assert_eq!(p.autoconnect(sheet, [-1.0, -1.0], [11.0, 1.0], false, true), 1);
+        assert!(p.node_at(sheet, [0.0, 0.0]).is_some());
+        assert!(!p.has_autoconnect_candidates(sheet, false, true), "connected pins are no longer candidates");
+    }
+
+    #[test]
+    fn g77_align_menu_and_handler_share_modes_and_thresholds() {
+        use crate::model::AlignMode;
+        assert_eq!(AlignMode::ALL.len(), 8);
+        for mode in AlignMode::ALL {
+            let expected = if matches!(mode, AlignMode::DistributeH | AlignMode::DistributeV) { 3 } else { 2 };
+            assert_eq!(mode.min_selection(), expected, "{}", mode.label());
+            assert!(!mode.label().is_empty());
+        }
+    }
+
+    #[test]
+    fn g79_g77_selection_scoped_rotation_zoom_align_and_distribute() {
+        use crate::model::{AlignMode, DocType, FreeText};
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let sheet = app.project.add_sheet("A1", "Align Test", DocType::Schematic);
@@ -5603,6 +5748,116 @@ mod tests {
         let g1 = place(&mut app, [40.0, 40.0]);
         let g2 = place(&mut app, [96.0, 64.0]);
         let g3 = place(&mut app, [160.0, 100.0]);
+        app.sel = Some(super::Sel::Gate(g1));
+        app.extra_sel = vec![g2, g3];
+
+        let snapshot = app.selection_snapshot();
+        assert_eq!(snapshot.gates, vec![g1, g2, g3]);
+        assert_eq!(snapshot.len(), 3);
+        let gate_ids = [g1, g2, g3];
+        // Give every selected symbol one open-ended connection, producing distinct connected
+        // potentials without joining the three devices to one another.
+        for gid in gate_ids {
+            let pin = app.gate_pin_positions(&app.project.gates[&gid])[0].1;
+            app.project.add_wire_path(sheet, &[pin, [pin[0] + 5.0, pin[1]]]);
+        }
+        app.project.touch();
+        app.refresh();
+        let expected_nets: std::collections::BTreeSet<usize> = app
+            .derived
+            .pins
+            .iter()
+            .enumerate()
+            .filter(|(index, pin)| gate_ids.contains(&pin.gate) && app.derived.pin_connected[*index])
+            .filter_map(|(index, _)| app.derived.pot_of_pin.get(index).copied())
+            .collect();
+        assert!(expected_nets.len() > 1, "the fixture needs distinct connected potentials");
+        app.highlight_selected_signal();
+        assert_eq!(app.hi_nets, expected_nets);
+        let highlighted_pins: std::collections::BTreeSet<(Id, u32)> = app
+            .hi_nets
+            .iter()
+            .flat_map(|k| app.derived.potentials[*k].pins.iter())
+            .map(|i| {
+                let pin = &app.derived.pins[*i];
+                (pin.gate, pin.node_no)
+            })
+            .collect();
+        // This earlier pin shifts potential indices. Highlighting must follow the old pins,
+        // rather than retaining integers that now identify different nets.
+        place(&mut app, [0.0, 0.0]);
+        let remapped_pins: std::collections::BTreeSet<(Id, u32)> = app
+            .hi_nets
+            .iter()
+            .flat_map(|k| app.derived.potentials[*k].pins.iter())
+            .map(|i| {
+                let pin = &app.derived.pins[*i];
+                (pin.gate, pin.node_no)
+            })
+            .collect();
+        assert_eq!(remapped_pins, highlighted_pins);
+        app.clear_highlight();
+        assert!(app.hi_nets.is_empty());
+        app.highlight_selected_devices();
+        assert_eq!(app.hi_gates, vec![g1, g2, g3]);
+        app.clear_highlight();
+        // Rotation is checked independently of the open-ended highlight fixture wires.
+        let fixture_wires: Vec<Id> = app.project.wires.values().filter(|w| w.sheet == sheet).map(|w| w.id).collect();
+        for wire in fixture_wires {
+            app.project.delete_wire(wire);
+        }
+        app.project.touch();
+        app.refresh();
+        let rotations: Vec<u8> = gate_ids.iter().map(|gid| app.project.gates[gid].rot).collect();
+        let undo_len = app.undo.len();
+        app.rotate_selected();
+        assert_eq!(app.undo.len(), undo_len + 1, "one undo step for all three gates");
+        for (index, gid) in gate_ids.iter().enumerate() {
+            assert_ne!(app.project.gates[gid].rot, rotations[index]);
+        }
+        app.do_undo();
+        for (index, gid) in gate_ids.iter().enumerate() {
+            assert_eq!(app.project.gates[gid].rot, rotations[index]);
+        }
+        app.sel = Some(super::Sel::Gate(g1));
+        app.extra_sel.clear();
+        let target = crate::geom::rot_next(app.project.gate_look(&app.project.gates[&g1]));
+        let undo_len = app.undo.len();
+        app.set_orientation(target);
+        assert_eq!(app.project.gate_look(&app.project.gates[&g1]), target);
+        assert_eq!(app.undo.len(), undo_len + 1, "an absolute orientation is one undo step");
+        app.do_undo();
+        app.sel = Some(super::Sel::Gate(g1));
+        app.extra_sel = vec![g2, g3];
+
+        // A mixed selection is included in zoom but never silently ignored by gate-only commands.
+        let text = app.project.alloc();
+        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        app.extra_texts = vec![text];
+        let pin = app.derived.pins.iter().position(|pin| pin.gate == g1).unwrap();
+        let potential = app.derived.pot_of_pin[pin];
+        app.hi_nets.insert(potential);
+        app.hi_gates = vec![g1];
+        let old_nets = app.hi_nets.clone();
+        app.highlight_selected_signal();
+        app.highlight_selected_devices();
+        assert_eq!(app.hi_nets, old_nets, "a mixed selection must not be partially highlighted");
+        assert_eq!(app.hi_gates, vec![g1]);
+        app.clear_highlight();
+        app.adjust_zoom();
+        let (_, hi) = app.zoom_req.expect("selection zoom");
+        assert!(hi[0] >= 500.0 && hi[1] >= 500.0, "text bounds must be included: {hi:?}");
+        assert!(!app.copy_selection());
+        let before = app.project.clone();
+        let undo_len = app.undo.len();
+        app.rotate_selected();
+        app.align_selected(AlignMode::Top);
+        assert_eq!(app.project, before, "mixed gate/text selection is refused");
+        assert_eq!(app.undo.len(), undo_len);
+        app.extra_texts.clear();
+        app.project.texts.remove(&text);
+        app.project.touch();
+        app.zoom_req = None;
         app.sel = Some(super::Sel::Gate(g1));
         app.extra_sel = vec![g2, g3];
 
@@ -5637,6 +5892,68 @@ mod tests {
         app.align_selected(AlignMode::DistributeV);
         let mid_y = app.project.gates[&g2].y;
         assert!((mid_y - 70.0).abs() <= app.project.settings.grid_mm * 0.5 + 1e-3, "dist V mid_y={mid_y}");
+    }
+
+    #[test]
+    fn g79_single_commands_ignore_a_stale_primary_id() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let first = app.project.gates.values().find(|g| g.sheet.is_some()).unwrap().clone();
+        let other = app
+            .project
+            .gates
+            .values()
+            .find(|g| {
+                g.sheet.is_some()
+                    && g.sheet != first.sheet
+                    && g.id != first.id
+                    && app.project.devices.get(&g.device).and_then(|d| app.project.device_comp(d)).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)
+            })
+            .unwrap()
+            .clone();
+        let first_sheet = first.sheet.unwrap();
+        let other_sheet = other.sheet.unwrap();
+        let other_device = other.device;
+        app.cur_sheet = other_sheet;
+        app.open_sheets = vec![other_sheet];
+        app.sel = Some(super::Sel::Gate(first.id));
+        app.extra_sel = vec![other.id];
+
+        let snapshot = app.selection_snapshot();
+        assert_eq!(snapshot.gates, vec![other.id]);
+        assert_eq!(snapshot.single(), Some(super::Sel::Gate(other.id)));
+        app.open_props_for_sel();
+        assert_eq!(app.props, Some(super::Props::Device(other_device)));
+        app.props = None;
+        app.delete_selected();
+        assert_eq!(app.project.gates[&first.id].sheet, Some(first_sheet));
+        assert_eq!(app.project.gates[&other.id].sheet, None);
+    }
+
+    #[test]
+    fn g79_copy_and_cut_keep_primary_clipboard_order() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.gates.values().find_map(|g| g.sheet).unwrap();
+        let mut gates: Vec<GateInst> = app.project.gates.values().filter(|g| g.sheet == Some(sheet)).cloned().collect();
+        gates.sort_by_key(|g| g.id);
+        assert!(gates.len() >= 2);
+        let low = gates[0].clone();
+        let high = gates[1].clone();
+        app.cur_sheet = sheet;
+        app.sel = Some(super::Sel::Gate(high.id));
+        app.extra_sel = vec![low.id];
+
+        assert!(app.copy_selection());
+        assert_eq!(app.clipboard[0].dev_key, high.device);
+        assert!(app.cut_selection());
+        assert_eq!(app.clipboard.len(), 2);
+        for item in &app.clipboard {
+            let gid = item.cut_gate.expect("every copied gate is marked as cut");
+            assert_eq!(app.project.gates[&gid].device, item.dev_key, "clipboard and cut IDs must not be zipped in different orders");
+        }
+        assert_eq!(app.project.gates[&high.id].sheet, None);
+        assert_eq!(app.project.gates[&low.id].sheet, None);
     }
 
     #[test]
@@ -5963,16 +6280,20 @@ mod tests {
     }
 
     #[test]
-    fn report_tab_indices_and_utf8_builder_safety() {
+    fn g80_report_registry_and_utf8_builder_safety() {
+        use crate::model::ReportKind;
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         let tables = app.all_reports();
-        assert_eq!(tables[super::REPORT_BOM].title, "Bill of materials");
-        assert_eq!(tables[super::REPORT_DEVICES].title, "Device list");
-        assert_eq!(tables[super::REPORT_WIRES].title, "Connection list");
-        assert_eq!(tables[super::REPORT_PANEL_WIRING].title, "Wire list for panel builder");
-        assert_eq!(tables[super::REPORT_TERMINALS].title, "Terminal plan");
-        assert_eq!(tables[super::REPORT_SHEETS].title, "Table of contents");
+        assert_eq!(tables.len(), ReportKind::ALL.len());
+        assert_eq!(tables[&ReportKind::Bom].title, "Bill of materials");
+        assert_eq!(tables[&ReportKind::Devices].title, "Device list");
+        assert_eq!(tables[&ReportKind::Connections].title, "Connection list");
+        assert_eq!(tables[&ReportKind::WireList].title, "Wire list for panel builder");
+        assert_eq!(tables[&ReportKind::Terminals].title, "Terminal plan");
+        assert_eq!(tables[&ReportKind::Contents].title, "Table of contents");
+        assert_eq!(tables[&ReportKind::Changes].title, "Modification list");
+        assert_eq!(tables[&ReportKind::Cables].title, "Cable list");
 
         // C3: UTF-8 multi-byte pin names & >14-byte multi-byte symbol names must not panic
         use crate::compedit::{add_gate_from_symbol, duplicate_gate};

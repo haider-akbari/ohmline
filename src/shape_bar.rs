@@ -58,6 +58,7 @@ impl App {
     /// line width, colour, line type and fill (of the selected shapes, else of the next ones).
     pub(crate) fn shape_bar(&mut self, ui: &mut egui::Ui) {
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
+        let focus_properties = std::mem::take(&mut self.focus_shape_bar);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for k in ShapeKind::ALL {
@@ -74,7 +75,10 @@ impl App {
             let st0 = st;
             let tip = if sel.is_empty() { "for the next shapes" } else { "for the selected shape(s)" };
             ui.label("Width");
-            ui.add(egui::DragValue::new(&mut st.width).range(0.05..=10.0).speed(0.01).max_decimals(2).suffix(" mm")).on_hover_text(format!("Line width {tip}"));
+            let width = ui.add(egui::DragValue::new(&mut st.width).range(0.05..=10.0).speed(0.01).max_decimals(2).suffix(" mm")).on_hover_text(format!("Line width {tip}"));
+            if focus_properties {
+                width.request_focus();
+            }
             egui::ComboBox::from_id_salt("sh_w").width(14.0).selected_text("").show_ui(ui, |ui| {
                 for v in [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0] {
                     ui.selectable_value(&mut st.width, v, format!("{v} mm"));

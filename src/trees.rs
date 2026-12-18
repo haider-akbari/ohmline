@@ -92,13 +92,16 @@ enum DevCmd {
     DeleteUnplaced(Id),
     Copy(Id),
     Highlight(Id),
+    /// Insert Terminal Plan: the interactive strip editor.
     TermReport,
+    /// Terminal Table: the generated Terminals report tab (G83).
+    TerminalTable,
     NewTerminal(Id),
     PurgeStrip(String, String, String),
     SortStrip(String, String, String),
     DeleteStrip(String, String, String),
-    /// highlight the signal at this symbol's first pin (F6)
-    Signal(Id),
+    /// Highlight every connected potential at these explicitly placed symbols (G79/G82).
+    Signal(Vec<Id>),
     /// Ctrl+click: add or remove a device from the selection
     ToggleDev(Id),
     /// start dragging this device (with the other selected ones)
@@ -419,7 +422,7 @@ impl App {
         let mut dbl: Option<(Id, bool)> = None;
         let mut toggled_open: Option<Id> = None;
         let n_sel = self.sheet_sel.len();
-        let has_hi = self.hi_net.is_some() || !self.hi_gates.is_empty();
+        let has_hi = !self.hi_nets.is_empty() || !self.hi_gates.is_empty();
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
 
         // ── =HLA folders (also those only devices or fields use), each with its sheets by
@@ -810,8 +813,8 @@ impl App {
                         crate::menus::planned(ui, "Open read only", "");
                         crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                         ui.separator();
-                        crate::menus::planned(ui, "Export Drawing...", "");
-                        crate::menus::planned(ui, "Export DXF/DWG...", "");
+                        crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
+                        crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
@@ -909,8 +912,8 @@ impl App {
                             cmd = Some(SheetCmd::CloseAll(members.clone()));
                         }
                         ui.separator();
-                        crate::menus::planned(ui, "Export Drawing...", "");
-                        crate::menus::planned(ui, "Export DXF/DWG...", "");
+                        crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
+                        crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
@@ -1019,8 +1022,8 @@ impl App {
                             crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                         }
                         ui.separator();
-                        crate::menus::planned(ui, "Export Drawing...", "");
-                        crate::menus::planned(ui, "Export DXF/DWG...", "");
+                        crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
+                        crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf);
                         }
@@ -1039,9 +1042,12 @@ impl App {
                         if item(ui, "Rename", "F2", true) {
                             cmd = Some(SheetCmd::Rename(id));
                         }
-                        ui.add_enabled_ui(false, |ui| {
-                            ui.menu_button("Jump", |_ui| {});
-                        });
+                        if crate::menus::show_planned() {
+                            ui.menu_button("Jump", |ui| {
+                                crate::menus::planned(ui, "Previous Sheet", "");
+                                crate::menus::planned(ui, "Next Sheet", "");
+                            });
+                        }
                         crate::menus::planned(ui, "Mark for Hyperlink", "");
                         ui.separator();
                         crate::menus::planned(ui, "Group Objects", "");
@@ -1257,7 +1263,7 @@ impl App {
                 self.devtable_sheets = if self.sheet_sel.len() > 1 { Some(self.sheet_sel.iter().copied().collect()) } else { None };
                 self.show_device_table = true;
             }
-            Some(SheetCmd::TerminalTable) => self.open_report(crate::app::REPORT_TERMINALS),
+            Some(SheetCmd::TerminalTable) => self.open_report(ReportKind::Terminals),
             Some(SheetCmd::ProjectProps) => {
                 self.checkpoint();
                 self.props = Some(Props::Project);
@@ -1276,10 +1282,7 @@ impl App {
                 }
                 self.sel = None;
             }
-            Some(SheetCmd::ResetHighlight) => {
-                self.hi_net = None;
-                self.hi_gates.clear();
-            }
+            Some(SheetCmd::ResetHighlight) => self.clear_highlight(),
             None => {}
         }
     }
@@ -2164,9 +2167,10 @@ impl App {
             if item(ui, "Highlight all symbols", "", true) {
                 *cmd = Some(DevCmd::Highlight(id));
             }
-            if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", !placed.is_empty()) {
-                *cmd = placed.first().map(|g| DevCmd::Signal(g.id));
+            if item(ui, "Highlight Signal", "", !placed.is_empty()) {
+                *cmd = Some(DevCmd::Signal(placed.iter().map(|g| g.id).collect()));
             }
+            crate::menus::planned(ui, "Highlight Conductor Logic Lines of Signal", "F6");
             crate::menus::planned(ui, "Save to Database...", "");
             ui.separator();
             // assemblies: several devices grouped under one (E³ assemblies)
@@ -2276,7 +2280,7 @@ impl App {
                 *cmd = Some(DevCmd::Table);
             }
             if item(ui, "Terminal Table...", "", true) {
-                *cmd = Some(DevCmd::TermReport);
+                *cmd = Some(DevCmd::TerminalTable);
             }
             ui.separator();
             if item(ui, "Tree Control Properties...", "", true) {
@@ -2344,9 +2348,10 @@ impl App {
                 if item(ui, "Highlight all symbols", "", true) {
                     *cmd = Some(DevCmd::Highlight(*id));
                 }
-                if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", g.sheet.is_some()) {
-                    *cmd = Some(DevCmd::Signal(g.id));
+                if item(ui, "Highlight Signal", "", g.sheet.is_some()) {
+                    *cmd = Some(DevCmd::Signal(vec![g.id]));
                 }
+                crate::menus::planned(ui, "Highlight Conductor Logic Lines of Signal", "F6");
                 crate::menus::planned(ui, "Save to Database...", "");
                 ui.separator();
                 crate::menus::planned(ui, "Ignore for Cabling Table", "");
@@ -2359,7 +2364,7 @@ impl App {
                     *cmd = Some(DevCmd::Table);
                 }
                 if item(ui, "Terminal Table...", "", true) {
-                    *cmd = Some(DevCmd::TermReport);
+                    *cmd = Some(DevCmd::TerminalTable);
                 }
                 ui.separator();
                 if item(ui, "Tree Control Properties...", "", true) {
@@ -2431,14 +2436,11 @@ impl App {
                     self.save_library();
                 }
             }
-            DevCmd::Signal(g) => {
-                if let Some(gi) = self.project.gates.get(&g).cloned() {
-                    if let Some(s) = gi.sheet {
-                        self.goto_sheet(s);
-                    }
-                    self.sel = Some(Sel::Gate(g));
-                    self.highlight_selected_signal();
+            DevCmd::Signal(gates) => {
+                if let Some(sheet) = gates.iter().find_map(|g| self.project.gates.get(g).and_then(|gi| gi.sheet)) {
+                    self.goto_sheet(sheet);
                 }
+                self.highlight_gate_signals(&gates);
             }
             DevCmd::ToggleDev(id) => {
                 if !self.dev_sel.remove(&id) {
@@ -2486,7 +2488,7 @@ impl App {
                             }
                             None => self.center_on = Some([gi.x, gi.y]),
                         }
-                        self.hi_net = None;
+                        self.hi_nets.clear();
                         self.hi_gates = vec![g];
                     }
                 }
@@ -2538,6 +2540,7 @@ impl App {
             DevCmd::Copy(d) => {
                 let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
                 if let Some(first) = gates.first() {
+                    self.clear_selection();
                     self.sel = Some(Sel::Gate(*first));
                     self.extra_sel = gates[1..].to_vec();
                     self.copy_selection();
@@ -2551,6 +2554,7 @@ impl App {
                 self.log(format!("I - {n} symbols highlighted (Shift+F3 resets)"));
             }
             DevCmd::TermReport => self.open_terminal_plan_dialog(),
+            DevCmd::TerminalTable => self.open_report(ReportKind::Terminals),
             DevCmd::NewTerminal(t) => self.start_terminal_placement(t),
             DevCmd::PurgeStrip(s, h, l) => {
                 self.checkpoint();
@@ -2911,5 +2915,47 @@ impl App {
         } else {
             self.tree_draft = Some(d);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g83_terminal_table_and_plan_editor_are_distinct() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::new(&ctx, None, None);
+        app.apply_dev_cmd(Some(DevCmd::TerminalTable));
+        assert!(app.show_reports);
+        assert_eq!(app.report_tab, ReportKind::Terminals);
+        assert!(app.term_plan_dialog.is_none());
+
+        app.show_reports = false;
+        app.apply_dev_cmd(Some(DevCmd::TermReport));
+        assert!(!app.show_reports);
+        assert!(app.term_plan_dialog.is_some());
+    }
+
+    #[test]
+    fn g79_device_signal_command_uses_all_placed_gates_on_all_sheets() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::new(&ctx, None, None);
+        let k1 = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let gates: Vec<Id> = app.project.device_gates(k1).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
+        let sheets: std::collections::BTreeSet<Id> = gates.iter().filter_map(|g| app.project.gates[g].sheet).collect();
+        assert!(gates.len() > 1 && sheets.len() > 1, "the demo needs a multi-sheet device");
+        let expected: std::collections::BTreeSet<usize> = app
+            .derived
+            .pins
+            .iter()
+            .enumerate()
+            .filter(|(i, pin)| gates.contains(&pin.gate) && app.derived.pin_connected[*i])
+            .map(|(i, _)| app.derived.pot_of_pin[i])
+            .collect();
+        assert!(expected.len() > 1, "the coil and contact need distinct connected potentials");
+
+        app.apply_dev_cmd(Some(DevCmd::Signal(gates)));
+        assert_eq!(app.hi_nets, expected);
     }
 }
