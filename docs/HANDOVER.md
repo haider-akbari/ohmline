@@ -4,18 +4,12 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
-- PR #68 (`arena/a1fc39dd-ohmline`): step 2 of the work list (G75–G83, G103). Not merged.
-- Review fixes added on the branch (19 Dec 2026):
-  - G76: Unconnect no longer copies the old signal name onto every remaining pin. A name held only by a selected pin moves to one remaining pin; Delete Signals also clears a kept name when no wire is left.
-  - G77: Align objects works on the symbols of a mixed selection (wires and texts stay put), from the menu and the toolbar. Rotate / Mirror / Rotation dialog are back on the right-click menu.
-  - Tools ▸ Reports ▸ Sheet ▸ Terminals opens the Configure Terminal Plan dialog again.
-  - Unused `unconnect`, `print_now`, `export_pdf_now` removed.
-- Open: pin signal names kept by Keep Signals are not shown anywhere in the UI (only Delete Signals clears them); sheet menu has no Terminal Table; desktop app not tried.
+- Step 3 of the work list (PR open, not merged): G137 stored =HLA / +LOC nodes (empty folders, New Assignment / New Location, Delete Empty Node) and G114 Structure Node Properties (description, attributes). Lock Structure, Group Objects and Search Configuration (rest of G114) stay open.
+- Known gaps from PR #68: pin signal names kept by Unconnect Keep Signal are not shown in the UI; G82 only relabelled; sheet menu has no Terminal Table; desktop app not tried.
 
 ## State of `main`
 
-- Head: `b17a258`, the merge of PR #67 (this note). PR #65 and #66 are merged / folded in.
-- Tests on `39bd380`: 216 / 141 / 133 / 133 passed, 9 ignored (E³ checks that need a real `.e3s`).
+- Head: `41f0882`, the merge of PR #68 (step 2 of the work list). CI passed.
 
 ## Delivered recently
 
@@ -26,6 +20,8 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 | #65 | U27: user-defined hierarchy for the Sheets, Devices and Signals trees (Tree Control Properties ▸ Sort by, up to five keys, presets, Devices info column and placed filter; saved in `settings.trees`; code in `src/treecfg.rs`) |
 | #65 | Two audits against the E³ help, merged into one register: doc 18 (menus and context menus, G75–G136) and doc 19 (project window, B8 and G137–G149) |
 | #65 | Fixes: B8 (Delete / Ctrl+C / X / V in a focused tree no longer hit the drawing), G140 (delete query with "Don't show again"), G142 (device Delete for unplaced devices), G138 (folder Open / Close all its sheets), G117 folder part (Rename on =HLA folders, Highlight, Reset Highlight), G139 (new sheet number per =HLA / +LOC) |
+| #66, #67 | Menu audit folded into #65; this handover note |
+| #68 | Step 2: empty menu containers, Keep / Delete Signals, Align objects, multi-selection, report dispatch, command scope, honest export labels (G75–G81, G83, G103) |
 | #68 (open WIP) | G75–G83 / G103 menu and selection corrections; invoked-object scoping and empty-scope warnings under G81. Native/web CI green at `1ef3137`; interactive frontend verification pending. |
 
 ## Where the status lives
@@ -43,7 +39,7 @@ Other open items in doc 11: G18 (BOM sheet layout of the E³ template), G19 (par
 
 ## Next
 
-Finish and merge PR #68 (step 2), then step 3: stored =HLA / +LOC nodes (G137, G114), which step 4 (tree Cut / Copy / Paste, G84, G117, G132) needs. G82 (logic lines) is only relabelled as planned in #68.
+Merge step 3, then step 4: tree Cut / Copy / Paste of sheets, folders and devices (G84, G117, G132), which can now use the stored structure nodes.
 
 ## Decisions already made
 

@@ -63,6 +63,75 @@ enum SheetCmd {
     RenameHla(String),
     /// G117: a folder's Highlight: every placed symbol on its sheets
     Highlight(Vec<Id>),
+    /// G137 / G114: structure nodes
+    Struct(StructCmd),
+}
+
+/// G137 / G114: what the structure-node dialog does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum StructKind {
+    NewHla,
+    NewLoc,
+    Props,
+}
+
+/// The New Assignment / New Location / Structure Node Properties dialog's content.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct StructDraft {
+    pub kind: StructKind,
+    pub hla: String,
+    pub loc: String,
+    pub description: String,
+    pub attrs: Vec<(String, String)>,
+}
+
+impl StructDraft {
+    pub(crate) fn new(p: &Project, kind: StructKind, hla: &str, loc: &str) -> Self {
+        let node = p.struct_node(hla, loc);
+        StructDraft {
+            kind,
+            hla: hla.into(),
+            loc: loc.into(),
+            description: if kind == StructKind::Props { node.map(|n| n.description.clone()).unwrap_or_default() } else { String::new() },
+            attrs: if kind == StructKind::Props { node.map(|n| n.attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default() } else { vec![] },
+        }
+    }
+}
+
+/// New Object ▸ Assignment (a sibling =HLA, or a sibling +LOC under a +LOC folder) and
+/// New Sub-Object ▸ Location (under an =HLA folder): the entries a folder menu adds (G137).
+fn new_node_item(app: &App, ui: &mut egui::Ui, hla: &str, loc: Option<&str>, sub: bool) -> Option<StructCmd> {
+    let p = &app.project;
+    let (label, kind) = match (sub, loc) {
+        (false, None) => ("Assignment...", StructKind::NewHla),
+        _ => ("Location...", StructKind::NewLoc),
+    };
+    // a sub-object of a +LOC folder: none (the structure has two levels)
+    let ok = !(sub && loc.is_some()) && (kind == StructKind::NewHla || !hla.is_empty());
+    (ok && item(ui, label, "", true)).then(|| StructCmd::Open(StructDraft::new(p, kind, if kind == StructKind::NewHla { "" } else { hla }, "")))
+}
+
+/// The structure-node entries of a folder menu (Sheets and Devices trees): Structure Node
+/// Properties and Delete of an empty node (G137, G114).
+fn struct_items(app: &App, ui: &mut egui::Ui, hla: &str, loc: Option<&str>) -> Option<StructCmd> {
+    let mut out = None;
+    let p = &app.project;
+    let l = loc.unwrap_or("");
+    if item(ui, "Structure Node Properties...", "", !hla.is_empty()) {
+        out = Some(StructCmd::Open(StructDraft::new(p, StructKind::Props, hla, l)));
+    }
+    let empty = !hla.is_empty() && p.struct_node(hla, l).is_some() && !p.area_in_use(hla, loc);
+    if item(ui, "Delete Empty Node", "", empty) {
+        out = Some(StructCmd::Remove(hla.to_string(), l.to_string()));
+    }
+    out
+}
+
+/// A structure-node command from a tree menu.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum StructCmd {
+    Open(StructDraft),
+    Remove(String, String),
 }
 
 /// Where sheets dragged in the Sheets tree are dropped.
@@ -76,6 +145,8 @@ pub(crate) enum SheetDrop {
 }
 
 enum DevCmd {
+    /// G137 / G114: structure nodes
+    Struct(StructCmd),
     /// select a device or symbol in the tree (the Preview shows it), no jump
     Pick(TreePick),
     /// a folder that names no = / + picked: nothing stays picked (B8)
@@ -176,6 +247,24 @@ fn folder_menu(app: &App, r: &egui::Response, hla: &str, loc: Option<&str>, cmd:
         }
         if item(ui, "Rename", "F2", true) {
             *cmd = Some(DevCmd::RenameFolder(hla.to_string(), loc.map(str::to_string)));
+        }
+        ui.separator();
+        if !hla.is_empty() {
+            ui.menu_button("New Object", |ui| {
+                if let Some(c) = new_node_item(app, ui, hla, loc, false) {
+                    *cmd = Some(DevCmd::Struct(c));
+                }
+            });
+            if loc.is_none() {
+                ui.menu_button("New Sub-Object", |ui| {
+                    if let Some(c) = new_node_item(app, ui, hla, loc, true) {
+                        *cmd = Some(DevCmd::Struct(c));
+                    }
+                });
+            }
+        }
+        if let Some(c) = struct_items(app, ui, hla, loc) {
+            *cmd = Some(DevCmd::Struct(c));
         }
         ui.separator();
         // the guide: change = and + of all devices in a folder through its Properties
@@ -329,6 +418,10 @@ pub(crate) fn sheet_groups(p: &Project) -> Vec<(String, Vec<SheetGroup>)> {
     }
     for f in p.fields.values().filter(|f| !f.hla.is_empty()) {
         hla(&f.hla, &mut out);
+    }
+    // G137: =HLA nodes created on their own, empty until something takes them
+    for n in &p.structure {
+        hla(&n.hla, &mut out);
     }
     out
 }
@@ -806,6 +899,10 @@ impl App {
                             if item(ui, "Sheet...", "", true) {
                                 cmd = Some(SheetCmd::NewSheet(None));
                             }
+                            // G137: an =HLA folder before any sheet has it
+                            if item(ui, "Assignment...", "", true) {
+                                cmd = Some(SheetCmd::Struct(StructCmd::Open(StructDraft::new(&self.project, StructKind::NewHla, "", ""))));
+                            }
                         });
                         if item(ui, "Purge Unused Objects", "", true) {
                             cmd = Some(SheetCmd::Purge);
@@ -897,14 +994,25 @@ impl App {
                     let invoked_scope = ProjectScope::Folder { name: key.clone(), sheets: members.clone(), devices: vec![] };
                     if !is_long_touch {
                     resp.context_menu(|ui| {
+                        let node_hla = areas.get(key).filter(|_| key.starts_with('h') && code.is_none()).map(|(h, _)| h.clone());
                         ui.menu_button("New Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
                                 cmd = new_sheet.take();
+                            }
+                            if let Some(h) = &node_hla {
+                                if let Some(c) = new_node_item(self, ui, h, None, false) {
+                                    cmd = Some(SheetCmd::Struct(c));
+                                }
                             }
                         });
                         ui.menu_button("New Sub-Object", |ui| {
                             if item(ui, "Sheet...", "", true) {
                                 cmd = new_sheet.take();
+                            }
+                            if let Some(h) = &node_hla {
+                                if let Some(c) = new_node_item(self, ui, h, None, true) {
+                                    cmd = Some(SheetCmd::Struct(c));
+                                }
                             }
                         });
                         ui.separator();
@@ -960,7 +1068,15 @@ impl App {
                         if item(ui, "Sheet Properties...", "", first.is_some()) {
                             cmd = Some(if members.len() > 1 { SheetCmd::PropsOf(members.clone()) } else { first.map(SheetCmd::Props).unwrap_or(SheetCmd::PropsOf(vec![])) });
                         }
-                        crate::menus::planned(ui, "Structure Node Properties...", "");
+                        // G137 / G114: =HLA folders of the given structure are structure nodes
+                        match &node_hla {
+                            Some(h) => {
+                                if let Some(c) = struct_items(self, ui, h, None) {
+                                    cmd = Some(SheetCmd::Struct(c));
+                                }
+                            }
+                            None => crate::menus::planned(ui, "Structure Node Properties...", ""),
+                        }
                         if item(ui, "Properties of All Sheets...", "", !self.project.sheets.is_empty()) {
                             cmd = Some(SheetCmd::AllProps);
                         }
@@ -1229,6 +1345,7 @@ impl App {
                 }
             }
             Some(SheetCmd::Highlight(ids)) => self.highlight_sheets(&ids),
+            Some(SheetCmd::Struct(c)) => self.struct_cmd(c),
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
@@ -1347,10 +1464,22 @@ impl App {
                 slot.0.push((d.name.clone(), d.id));
             }
         }
+        // G137: stored =HLA / +LOC nodes show as folders while nothing uses them
+        for n in &self.project.structure {
+            let e = tree.entry(n.hla.clone()).or_default();
+            if !n.loc.is_empty() {
+                e.entry(n.loc.clone()).or_default();
+            }
+        }
         let mut cmd: Option<DevCmd> = None;
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
         let pr = row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
         pr.context_menu(|ui| {
+            ui.menu_button("New Sub-Object", |ui| {
+                if item(ui, "Assignment...", "", true) {
+                    cmd = Some(DevCmd::Struct(StructCmd::Open(StructDraft::new(&self.project, StructKind::NewHla, "", ""))));
+                }
+            });
             if item(ui, "Device Table...", "", true) {
                 cmd = Some(DevCmd::Table(ProjectScope::Project));
             }
@@ -2419,6 +2548,7 @@ impl App {
     fn apply_dev_cmd(&mut self, cmd: Option<DevCmd>) {
         let Some(cmd) = cmd else { return };
         match cmd {
+            DevCmd::Struct(c) => self.struct_cmd(c),
             DevCmd::Rename(id) => self.tree_rename = Some(TreeRename::Device(id)),
             DevCmd::RenameFolder(h, l) => {
                 self.tree_rename = Some(match l {
@@ -2756,6 +2886,119 @@ impl App {
     }
 
     /// The Delete query: Yes / No, and "Don't show this message again" (kept per user).
+    /// G137 / G114: a structure-node command from a tree menu.
+    pub(crate) fn struct_cmd(&mut self, c: StructCmd) {
+        match c {
+            StructCmd::Open(d) => self.struct_draft = Some(d),
+            StructCmd::Remove(h, l) => {
+                self.checkpoint();
+                match self.project.remove_struct_node(&h, &l) {
+                    Ok(()) => self.log(format!("I - Structure node {} deleted", self.node_label(&h, &l))),
+                    Err(e) => {
+                        self.cancel_checkpoint();
+                        self.log(format!("W - {} not deleted: {e}", self.node_label(&h, &l)));
+                    }
+                }
+            }
+        }
+    }
+
+    fn node_label(&self, hla: &str, loc: &str) -> String {
+        let st = &self.project.settings;
+        if loc.is_empty() {
+            format!("{}{hla}", st.sep_hla)
+        } else {
+            format!("{}{hla}{}{loc}", st.sep_hla, st.sep_loc)
+        }
+    }
+
+    /// The New Assignment / New Location / Structure Node Properties dialog (G137, G114).
+    pub(crate) fn struct_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.struct_draft.take() else { return };
+        let title = match d.kind {
+            StructKind::NewHla => "New Assignment",
+            StructKind::NewLoc => "New Location",
+            StructKind::Props => "Structure Node Properties",
+        };
+        let mut open = true;
+        let mut answer = None;
+        crate::dialog::Dialog::new(title).open(&mut open).resizable(false).default_width(380.0).show(ctx, |ui| {
+            egui::Grid::new("struct_node_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                ui.label("Assignment (=)");
+                if d.kind == StructKind::NewHla {
+                    ui.text_edit_singleline(&mut d.hla);
+                } else {
+                    ui.label(&d.hla);
+                }
+                ui.end_row();
+                if d.kind == StructKind::NewLoc || !d.loc.is_empty() {
+                    ui.label("Location (+)");
+                    if d.kind == StructKind::NewLoc {
+                        ui.text_edit_singleline(&mut d.loc);
+                    } else {
+                        ui.label(&d.loc);
+                    }
+                    ui.end_row();
+                }
+                ui.label("Description");
+                ui.text_edit_singleline(&mut d.description);
+                ui.end_row();
+            });
+            if d.kind == StructKind::Props {
+                ui.separator();
+                ui.label("Attributes");
+                let mut drop = None;
+                egui::Grid::new("struct_node_attrs").num_columns(3).show(ui, |ui| {
+                    for (i, (k, v)) in d.attrs.iter_mut().enumerate() {
+                        ui.add(egui::TextEdit::singleline(k).hint_text("Name").desired_width(130.0));
+                        ui.add(egui::TextEdit::singleline(v).hint_text("Value").desired_width(170.0));
+                        if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                            drop = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+                if let Some(i) = drop {
+                    d.attrs.remove(i);
+                }
+                if ui.button("Add Attribute").clicked() {
+                    d.attrs.push((String::new(), String::new()));
+                }
+            }
+            ui.add_space(6.0);
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
+        });
+        match answer {
+            Some(0) => {
+                self.checkpoint();
+                let res = match d.kind {
+                    StructKind::NewHla => self.project.add_struct_node(&d.hla, "", &d.description),
+                    StructKind::NewLoc => self.project.add_struct_node(&d.hla, &d.loc, &d.description),
+                    StructKind::Props => {
+                        self.project.set_struct_node(&d.hla, &d.loc, &d.description, d.attrs.iter().cloned().collect());
+                        Ok(())
+                    }
+                };
+                let label = self.node_label(d.hla.trim(), d.loc.trim());
+                match res {
+                    Ok(()) => self.log(match d.kind {
+                        StructKind::Props => format!("I - Structure node {label} updated"),
+                        StructKind::NewLoc if self.left_tab == LeftTab::Sheet => format!("I - Location {label} created (the Devices tree shows locations)"),
+                        _ => format!("I - Structure node {label} created"),
+                    }),
+                    Err(e) => {
+                        self.cancel_checkpoint();
+                        self.log(format!("W - {e}"));
+                        self.struct_draft = Some(d);
+                    }
+                }
+            }
+            Some(_) => {}
+            None if open => self.struct_draft = Some(d),
+            None => {}
+        }
+    }
+
     pub(crate) fn tree_delete_window(&mut self, ctx: &egui::Context) {
         let Some(req) = self.tree_delete.clone() else { return };
         let names = self.tree_delete_names(&req);

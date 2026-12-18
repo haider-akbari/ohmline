@@ -3228,9 +3228,26 @@ pub struct Project {
     /// step with the terminals' designations by `sync_strips`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub strips: BTreeMap<Id, Strip>,
+    /// =HLA and +LOC structure nodes created on their own (G137): they show as folders while
+    /// nothing uses them yet, and carry a description and attributes (Structure Node
+    /// Properties, G114). In creation order; `loc` empty is an =HLA node.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structure: Vec<StructNode>,
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
+}
+
+/// An =HLA (`loc` empty) or =HLA +LOC structure node kept in the project (G137, G114).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct StructNode {
+    pub hla: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub loc: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub attrs: BTreeMap<String, String>,
 }
 
 /// How Edit → Unconnect treats the signal assignments on the selected pins.
@@ -3275,6 +3292,7 @@ impl Project {
             wire_orders: vec![],
             plates: vec![],
             strips: BTreeMap::new(),
+            structure: vec![],
             next_id: 1,
             rev: 1,
         }
@@ -4108,9 +4126,89 @@ impl Project {
         for st in self.strips.values_mut().filter(|st| hit(&st.hla, &st.loc)) {
             (st.hla, st.loc) = to(&st.hla, &st.loc);
         }
+        // stored structure nodes follow; a node that lands on an existing one merges into it
+        let mut nodes: Vec<StructNode> = vec![];
+        for mut n in std::mem::take(&mut self.structure) {
+            if hit(&n.hla, &n.loc) {
+                (n.hla, n.loc) = to(&n.hla, &n.loc);
+            }
+            match nodes.iter_mut().find(|x| x.hla == n.hla && x.loc == n.loc) {
+                Some(x) => {
+                    if x.description.is_empty() {
+                        x.description = n.description;
+                    }
+                    for (k, v) in n.attrs {
+                        x.attrs.entry(k).or_insert(v);
+                    }
+                }
+                None => nodes.push(n),
+            }
+        }
+        self.structure = nodes;
         self.sync_strips();
         self.touch();
         Ok((sheets, moving.len()))
+    }
+
+    /// G137: something in the project carries this = (and this +, when `loc` is given).
+    pub fn area_in_use(&self, hla: &str, loc: Option<&str>) -> bool {
+        let hit = |h: &str, l: &str| h == hla && loc.map(|x| x == l).unwrap_or(true);
+        self.sheets.iter().any(|s| hit(&s.hla, &s.loc)) || self.devices.values().any(|d| hit(&d.hla, &d.loc)) || self.fields.values().any(|f| hit(&f.hla, &f.loc)) || self.cables.values().any(|c| hit(&c.hla, &c.loc))
+    }
+
+    /// G137: the stored node of =`hla` (+`loc`; "" for the =HLA itself).
+    pub fn struct_node(&self, hla: &str, loc: &str) -> Option<&StructNode> {
+        self.structure.iter().find(|n| n.hla == hla && n.loc == loc)
+    }
+
+    /// G137: New Object ▸ Assignment / Location: keep =`hla` (+`loc`) as a node so its empty
+    /// folder shows. An +LOC node also keeps its =HLA. Refused for an empty name or a node
+    /// that already exists (stored or in use).
+    pub fn add_struct_node(&mut self, hla: &str, loc: &str, description: &str) -> Result<(), String> {
+        let (hla, loc) = (hla.trim(), loc.trim());
+        if hla.is_empty() {
+            return Err("an =HLA needs a name".into());
+        }
+        let exists = self.struct_node(hla, loc).is_some() || self.area_in_use(hla, (!loc.is_empty()).then_some(loc));
+        if exists {
+            return Err(if loc.is_empty() { format!("={hla} already exists") } else { format!("={hla}+{loc} already exists") });
+        }
+        if !loc.is_empty() && self.struct_node(hla, "").is_none() && !self.area_in_use(hla, None) {
+            self.structure.push(StructNode { hla: hla.into(), ..Default::default() });
+        }
+        self.structure.push(StructNode { hla: hla.into(), loc: loc.into(), description: description.trim().into(), attrs: BTreeMap::new() });
+        self.touch();
+        Ok(())
+    }
+
+    /// G114: Structure Node Properties: set the description and attributes of a node (stored
+    /// on first use, also for a node only derived from the sheets and devices using it).
+    pub fn set_struct_node(&mut self, hla: &str, loc: &str, description: &str, attrs: BTreeMap<String, String>) {
+        let attrs: BTreeMap<String, String> = attrs.into_iter().map(|(k, v)| (k.trim().to_string(), v)).filter(|(k, _)| !k.is_empty()).collect();
+        match self.structure.iter_mut().find(|n| n.hla == hla && n.loc == loc) {
+            Some(n) => {
+                n.description = description.trim().into();
+                n.attrs = attrs;
+            }
+            None => self.structure.push(StructNode { hla: hla.into(), loc: loc.into(), description: description.trim().into(), attrs }),
+        }
+        self.touch();
+    }
+
+    /// G137: Delete on an empty structure folder: forget the stored node (an =HLA node takes
+    /// its +LOC nodes with it). Refused while sheets, devices, fields or cables use it.
+    pub fn remove_struct_node(&mut self, hla: &str, loc: &str) -> Result<(), String> {
+        let loc_opt = (!loc.is_empty()).then_some(loc);
+        if self.area_in_use(hla, loc_opt) {
+            return Err("it is still used by sheets or devices".into());
+        }
+        let before = self.structure.len();
+        self.structure.retain(|n| !(n.hla == hla && (loc.is_empty() || n.loc == loc)));
+        if self.structure.len() == before {
+            return Err("no such structure node".into());
+        }
+        self.touch();
+        Ok(())
     }
 
     /// Rename a sheet (F2 in the Sheets tree). Refused when the name is empty or another sheet

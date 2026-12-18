@@ -287,6 +287,8 @@ pub struct App {
     pub(crate) tree_draft: Option<crate::trees::TreeDraft>,
     /// B8 / G140: sheets or devices waiting for the Delete query
     pub(crate) tree_delete: Option<crate::trees::TreeDelete>,
+    /// G137 / G114: the open New Assignment / New Location / Structure Node Properties dialog
+    pub(crate) struct_draft: Option<crate::trees::StructDraft>,
     /// "Don't show this message again" in the Delete query (kept per user)
     pub(crate) skip_delete_query: bool,
     /// a PDF just written, waiting for "Show the exported PDF file?"
@@ -634,6 +636,7 @@ impl App {
             tree_props: false,
             tree_draft: None,
             tree_delete: None,
+            struct_draft: None,
             skip_delete_query: crate::prefs::load("skip_delete_query").unwrap_or(false),
             pdf_written: None,
             close_ok: false,
@@ -4008,6 +4011,46 @@ mod tests {
         assert_eq!(app.project.sheets.len(), 4);
         assert_eq!(app.project.frame.name, other);
         assert!(app.undo.is_empty() && app.path.is_none());
+    }
+
+    #[test]
+    fn g137_g114_structure_nodes_show_empty_folders_carry_properties_and_follow_renames() {
+        use crate::trees::{sheet_groups, StructCmd};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let p = &mut app.project;
+        // an =HLA and a +LOC before anything uses them
+        p.add_struct_node("PUMP", "", "Pump station").unwrap();
+        p.add_struct_node("FAN", "CAB2", "").unwrap();
+        assert!(p.struct_node("FAN", "").is_some(), "a +LOC node keeps its =HLA");
+        assert!(p.add_struct_node("PUMP", "", "").is_err(), "no duplicates");
+        assert!(p.add_struct_node(" ", "", "").is_err(), "no empty name");
+        let hlas: Vec<String> = sheet_groups(p).into_iter().map(|(h, _)| h).collect();
+        assert!(hlas.contains(&"PUMP".to_string()) && hlas.contains(&"FAN".to_string()), "empty =HLA folders show: {hlas:?}");
+        // Structure Node Properties, also on a node only sheets use
+        p.set_struct_node("PUMP", "", "Pumps", [("Owner".to_string(), "DACI".to_string()), (" ".to_string(), "x".to_string())].into_iter().collect());
+        assert_eq!(p.struct_node("PUMP", "").unwrap().attrs.len(), 1, "blank attribute names are dropped");
+        // a sheet takes =PUMP; F2 rename carries the node and its properties
+        let sid = p.sheets[0].id;
+        p.sheets[0].hla = "PUMP".into();
+        p.rename_hla("PUMP", "PUMP1").unwrap();
+        assert_eq!(p.struct_node("PUMP1", "").map(|n| n.description.as_str()), Some("Pumps"));
+        assert!(p.struct_node("PUMP", "").is_none());
+        // in use: not deleted; empty: deleted, with its locations
+        assert!(p.remove_struct_node("PUMP1", "").is_err());
+        p.sheets.iter_mut().find(|s| s.id == sid).unwrap().hla = String::new();
+        app.struct_cmd(StructCmd::Remove("FAN".into(), String::new()));
+        assert!(app.project.struct_node("FAN", "CAB2").is_none() && app.project.struct_node("FAN", "").is_none());
+        app.do_undo();
+        assert!(app.project.struct_node("FAN", "CAB2").is_some(), "undo brings it back");
+        // saved with the project; older projects load without nodes
+        let json = serde_json::to_string(&app.project).unwrap();
+        let back: crate::model::Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.structure, app.project.structure);
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v.as_object_mut().unwrap().remove("structure");
+        let old: crate::model::Project = serde_json::from_value(v).unwrap();
+        assert!(old.structure.is_empty());
     }
 
     #[test]
