@@ -251,12 +251,13 @@ pub(crate) struct Shot {
 }
 
 /// PDF/print options plus the object scope captured from the invoking command (G81).
+/// `None` is a global File command; `Some` is a project/tree invocation.
 #[derive(Clone)]
 pub(crate) struct PdfDialog {
     range: u8,
     show: bool,
     opts: render::PdfOptions,
-    invoked_scope: ProjectScope,
+    invoked_scope: Option<ProjectScope>,
 }
 
 pub struct App {
@@ -1332,39 +1333,37 @@ impl App {
 
     /// File ▸ Print… (G47): range and colour, then the browser / system print dialog.
     pub(crate) fn print_dialog(&mut self) {
-        let scope = self.default_pdf_scope();
-        self.print_dialog_scoped(scope);
+        self.open_pdf_dialog(true, None);
     }
 
     pub(crate) fn print_dialog_scoped(&mut self, scope: ProjectScope) {
-        self.open_pdf_dialog(true, scope);
+        self.open_pdf_dialog(true, Some(scope));
     }
 
-    fn default_pdf_scope(&self) -> ProjectScope {
-        if !self.sheet_sel.is_empty() {
-            ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect())
-        } else {
-            ProjectScope::Project
-        }
-    }
-
-    fn open_pdf_dialog(&mut self, printing: bool, scope: ProjectScope) {
-        let range = if scope == ProjectScope::Project { 0 } else { 3 };
-        let empty = scope.sheet_ids(&self.project).is_empty();
+    fn open_pdf_dialog(&mut self, printing: bool, invoked_scope: Option<ProjectScope>) {
+        // Global File commands keep their original default: Selected for a multi-selection,
+        // otherwise All. A tree invocation instead defaults to its captured object scope.
+        let range = match invoked_scope.as_ref() {
+            Some(scope) if scope == &ProjectScope::Project => 0,
+            Some(_) => 3,
+            None if self.sheet_sel.len() > 1 => 2,
+            None => 0,
+        };
+        let empty = self.pdf_scope_for_range(range, &invoked_scope).sheet_ids(&self.project).is_empty();
         if empty {
             self.log(if printing { "W - Print scope contains no sheets; choose another range or cancel" } else { "W - PDF export scope contains no sheets; choose another range or cancel" });
         }
         self.print_mode = printing;
-        self.pdf_dialog = Some(PdfDialog { range, show: false, opts: render::PdfOptions::default(), invoked_scope: scope });
+        self.pdf_dialog = Some(PdfDialog { range, show: false, opts: render::PdfOptions::default(), invoked_scope });
     }
 
-    fn pdf_scope_for_range(&self, range: u8, invoked: &ProjectScope) -> ProjectScope {
+    fn pdf_scope_for_range(&self, range: u8, invoked: &Option<ProjectScope>) -> ProjectScope {
         match range {
             0 => ProjectScope::Project,
             1 if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() => ProjectScope::Sheets(vec![self.cur_sheet]),
             1 => ProjectScope::Sheets(vec![]),
             2 => ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()),
-            3 => invoked.clone(),
+            3 => invoked.clone().unwrap_or_else(|| ProjectScope::Sheets(vec![])),
             _ => ProjectScope::Sheets(vec![]),
         }
     }
@@ -1372,7 +1371,7 @@ impl App {
     /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
     /// system's print command for PDF files (G47).
     pub(crate) fn print_now(&mut self, range: u8, opts: render::PdfOptions) {
-        let scope = self.pdf_scope_for_range(range, &ProjectScope::Project);
+        let scope = self.pdf_scope_for_range(range, &None);
         self.print_now_scoped(scope, opts);
     }
 
@@ -1408,13 +1407,12 @@ impl App {
 
     /// File ▸ Export ▸ PDF: first the options (G19), then the file.
     pub(crate) fn export_pdf(&mut self) {
-        let scope = self.default_pdf_scope();
-        self.export_pdf_scoped(scope);
+        self.open_pdf_dialog(false, None);
     }
 
     /// Export exactly the scope captured from a project/tree command (G81).
     pub(crate) fn export_pdf_scoped(&mut self, scope: ProjectScope) {
-        self.open_pdf_dialog(false, scope);
+        self.open_pdf_dialog(false, Some(scope));
     }
 
     /// Insert ▸ Graphic / Image…: pick a PNG file and place it onto the current sheet (G47).
@@ -1534,7 +1532,7 @@ impl App {
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
     pub(crate) fn export_pdf_now(&mut self, range: u8, show: bool, opts: render::PdfOptions) {
-        let scope = self.pdf_scope_for_range(range, &ProjectScope::Project);
+        let scope = self.pdf_scope_for_range(range, &None);
         self.export_pdf_now_scoped(scope, show, opts);
     }
 
@@ -1589,9 +1587,9 @@ impl App {
             let has_cur = self.project.sheet(self.cur_sheet).is_some();
             let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
-            let invoked_description = invoked_scope.description(&self.project);
-            let invoked_count = invoked_scope.sheet_ids(&self.project).len();
-            let has_invoked_scope = invoked_scope != ProjectScope::Project;
+            let invoked_description = invoked_scope.as_ref().map(|scope| scope.description(&self.project)).unwrap_or_default();
+            let invoked_count = invoked_scope.as_ref().map(|scope| scope.sheet_ids(&self.project).len()).unwrap_or(0);
+            let has_invoked_scope = invoked_scope.as_ref().is_some_and(|scope| scope != &ProjectScope::Project);
             let printing = self.print_mode;
             crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
                 ui.strong("Range");
@@ -3876,8 +3874,8 @@ mod tests {
         app.export_pdf_scoped(single.clone());
         let dialog = app.pdf_dialog.clone().unwrap();
         assert_eq!(dialog.range, 3, "a single invoked sheet must not default to All");
-        assert_eq!(&dialog.invoked_scope, &single);
-        assert!(dialog.invoked_scope.description(&app.project).contains("Sheet scope:"));
+        assert_eq!(dialog.invoked_scope, Some(single.clone()));
+        assert!(dialog.invoked_scope.as_ref().unwrap().description(&app.project).contains("Sheet scope:"));
         assert!(!app.print_mode);
         app.sheet_sel = app.project.sheets.iter().map(|s| s.id).collect();
         let resolved = app.pdf_scope_for_range(dialog.range, &dialog.invoked_scope);
@@ -3904,13 +3902,20 @@ mod tests {
         app.sheet_sel = ids.iter().copied().collect();
         app.export_pdf();
         let selected = app.pdf_dialog.clone().unwrap();
-        assert_eq!(selected.range, 3);
-        assert_eq!(selected.invoked_scope, ProjectScope::Sheets(expected.clone()), "a global command captures the current sheet selection");
-        assert_eq!(app.pdf_scope_for_range(2, &selected.invoked_scope).sheet_ids(&app.project), expected, "global Selected uses the live tree selection");
+        assert_eq!(selected.range, 2, "a global multi-selection keeps the original Selected default");
+        assert!(selected.invoked_scope.is_none());
+        assert_eq!(app.pdf_scope_for_range(selected.range, &selected.invoked_scope).sheet_ids(&app.project), expected, "global Selected uses the live tree selection");
         app.sheet_sel.clear();
-        let resolved = app.pdf_scope_for_range(selected.range, &selected.invoked_scope);
-        assert_eq!(resolved.sheet_ids(&app.project), expected, "main-menu multi-selection is captured too");
-        assert!(app.pdf_scope_for_range(2, &selected.invoked_scope).sheet_ids(&app.project).is_empty(), "an emptied global Selected scope must not fall back to All");
+        assert!(app.pdf_scope_for_range(selected.range, &selected.invoked_scope).sheet_ids(&app.project).is_empty(), "an emptied global Selected scope must not fall back to All");
+
+        app.sheet_sel = ids.iter().copied().collect();
+        let invoked_selection = ProjectScope::Sheets(ids.clone());
+        app.export_pdf_scoped(invoked_selection.clone());
+        let captured = app.pdf_dialog.clone().unwrap();
+        assert_eq!(captured.range, 3);
+        assert_eq!(captured.invoked_scope, Some(invoked_selection));
+        app.sheet_sel.clear();
+        assert_eq!(app.pdf_scope_for_range(captured.range, &captured.invoked_scope).sheet_ids(&app.project), expected, "a tree sheet-selection is captured rather than read later");
 
         app.print_dialog_scoped(ProjectScope::Sheets(vec![]));
         let empty = app.pdf_dialog.clone().unwrap();
@@ -3920,13 +3925,13 @@ mod tests {
         app.sheet_sel = [ids[0]].into_iter().collect();
         app.export_pdf();
         let selected_single = app.pdf_dialog.clone().unwrap();
-        assert_eq!(selected_single.range, 3, "a selected sheet defaults to its own scope");
-        assert_eq!(selected_single.invoked_scope, single);
+        assert_eq!(selected_single.range, 0, "a global single-selection keeps the original All default");
+        assert!(selected_single.invoked_scope.is_none());
         app.sheet_sel.clear();
         app.export_pdf();
         let all = app.pdf_dialog.clone().unwrap();
         assert_eq!(all.range, 0, "no selection preserves the global All default");
-        assert_eq!(all.invoked_scope, ProjectScope::Project);
+        assert!(all.invoked_scope.is_none());
         let current = app.cur_sheet;
         app.cur_sheet = 0;
         assert!(app.pdf_scope_for_range(1, &all.invoked_scope).sheet_ids(&app.project).is_empty(), "an unavailable Current sheet must not fall back to All");
