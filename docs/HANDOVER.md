@@ -2,12 +2,20 @@
 
 Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or an agent. It covers where the project stands, what to do next and the decisions already made. Read [AGENTS.md](../AGENTS.md) first for the hard rules, commands and code map.
 
+## Current work in progress
+
+- PR #68 (`arena/a1fc39dd-ohmline`): step 2 of the work list (G75–G83, G103). Not merged.
+- Review fixes added on the branch (19 Dec 2026):
+  - G76: Unconnect no longer copies the old signal name onto every remaining pin. A name held only by a selected pin moves to one remaining pin; Delete Signals also clears a kept name when no wire is left.
+  - G77: Align objects works on the symbols of a mixed selection (wires and texts stay put), from the menu and the toolbar. Rotate / Mirror / Rotation dialog are back on the right-click menu.
+  - Tools ▸ Reports ▸ Sheet ▸ Terminals opens the Configure Terminal Plan dialog again.
+  - Unused `unconnect`, `print_now`, `export_pdf_now` removed.
+- Open: pin signal names kept by Keep Signals are not shown anywhere in the UI (only Delete Signals clears them); sheet menu has no Terminal Table; desktop app not tried.
+
 ## State of `main`
 
-- Head: `fd3a6d6`, the merge of PR #65. CI passed (test, build) and GitHub Pages redeployed behind the site password.
-- No pull requests are open. PR #66 (menu audit from another session) was folded into #65 and closed.
-- Tests: `cargo test --bins --examples` passed 216 / 141 / 133 / 133 on `39bd380`, with 9 ignored (E³ checks that need a real `.e3s` file).
-- Not tried this round: the Windows desktop build. All runtime checks were made in the web app.
+- Head: `b17a258`, the merge of PR #67 (this note). PR #65 and #66 are merged / folded in.
+- Tests on `39bd380`: 216 / 141 / 133 / 133 passed, 9 ignored (E³ checks that need a real `.e3s`).
 
 ## Delivered recently
 
@@ -18,6 +26,7 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 | #65 | U27: user-defined hierarchy for the Sheets, Devices and Signals trees (Tree Control Properties ▸ Sort by, up to five keys, presets, Devices info column and placed filter; saved in `settings.trees`; code in `src/treecfg.rs`) |
 | #65 | Two audits against the E³ help, merged into one register: doc 18 (menus and context menus, G75–G136) and doc 19 (project window, B8 and G137–G149) |
 | #65 | Fixes: B8 (Delete / Ctrl+C / X / V in a focused tree no longer hit the drawing), G140 (delete query with "Don't show again"), G142 (device Delete for unplaced devices), G138 (folder Open / Close all its sheets), G117 folder part (Rename on =HLA folders, Highlight, Reset Highlight), G139 (new sheet number per =HLA / +LOC) |
+| #68 (open WIP) | G75–G83 / G103 menu and selection corrections; invoked-object scoping and empty-scope warnings under G81. Native/web CI green at `1ef3137`; interactive frontend verification pending. |
 
 ## Where the status lives
 
@@ -32,24 +41,9 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 Other open items in doc 11: G18 (BOM sheet layout of the E³ template), G19 (partial: PDF security and compression not done) and G47 (partial: image import done; see its row for the rest).
 
-## Next: step 2 of the work list
+## Next
 
-The P0 slice of doc 18. Each row in doc 18 has the source trace and a "done when" line.
-
-| ID | What |
-|---|---|
-| G75 | Empty menu containers (six containers, seven buttons) that show nothing. **Scope narrowed by the user's decision below**: give each its greyed planned entries, or remove it if it has none |
-| G76 | Unconnect Keep Signals and Delete Signals do the same thing; Keep is not implemented |
-| G77 | The drawing's Align objects submenu holds Rotate / Mirror; `align_selected()` already has the six align and two distribute modes |
-| G78 | Edit ▸ Modify opens properties instead of resizing; Graphic Properties is image-only |
-| G79 | Commands read the primary selection, not the whole multi-selection |
-| G80 | Report dispatch by position; Changes and Cables reports left out of `all_reports()` |
-| G81 | Export PDF / Print / Device Table do not take the scope of the folder or sheet they were called on |
-| G83 | Mislabelled or always-on drawing commands (Auto Route, Place New Device View, Cabling Table) |
-| G103 | Export entries that suggest DXF / DWG / E³ export exists. Keep them greyed (decision below) but make the labels honest |
-| G110 | Every fix carries tests and a web check; desktop where files or windows are touched |
-
-After step 2: step 3 is stored =HLA / +LOC nodes (G137, G114), which step 4 (tree Cut / Copy / Paste, G84, G117, G132) needs.
+Finish and merge PR #68 (step 2), then step 3: stored =HLA / +LOC nodes (G137, G114), which step 4 (tree Cut / Copy / Paste, G84, G117, G132) needs. G82 (logic lines) is only relabelled as planned in #68.
 
 ## Decisions already made
 
@@ -67,5 +61,5 @@ After step 2: step 3 is stored =HLA / +LOC nodes (G137, G114), which step 4 (tre
 - Wasm check: `cargo check --target wasm32-unknown-unknown`.
 - Web check: `bash tools/build-web.sh`, serve `dist/` on port 8080 and drive it with Playwright. egui repaints only on input, so move the mouse before a screenshot and leave about 1 s between clicks.
 - The E³ help is online at the link in AGENTS.md; doc 19 cites the pages used.
-- `docs/README.md` is empty although AGENTS.md says to start there. It should become an index of `docs/`.
+- `docs/README.md` is empty; it should become an index of `docs/`.
 - Update the G / U rows in docs 11, 18 or 19, 13 and the gap log with each fix, and put the IDs in the commit message.

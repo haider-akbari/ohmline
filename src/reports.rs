@@ -2,7 +2,7 @@
 
 use crate::engine::{gate_ref, Derived};
 use crate::model::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Table {
     pub title: &'static str,
@@ -31,6 +31,43 @@ impl Table {
         }
         out
     }
+
+    /// Fixed-width plain text for the E³ ASCII report commands (G80).
+    /// Embedded line breaks become spaces so every record stays on one line.
+    pub fn to_ascii(&self) -> String {
+        let clean = |s: &str| s.chars().map(|c| if c == '\r' || c == '\n' { ' ' } else { c }).collect::<String>();
+        let header: Vec<String> = self.header.iter().map(|h| clean(h)).collect();
+        let rows: Vec<Vec<String>> = self.rows.iter().map(|r| r.iter().map(|c| clean(c)).collect()).collect();
+        let columns = self.header.len();
+        let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+        for row in &rows {
+            for (i, cell) in row.iter().enumerate().take(columns) {
+                widths[i] = widths[i].max(cell.chars().count());
+            }
+        }
+        let mut out = String::new();
+        let mut write_row = |cells: &[String]| {
+            for (i, cell) in cells.iter().enumerate().take(columns) {
+                if i > 0 {
+                    out.push_str("  ");
+                }
+                out.push_str(cell);
+                if i + 1 < columns {
+                    for _ in cell.chars().count()..widths[i] {
+                        out.push(' ');
+                    }
+                }
+            }
+            out.push('\n');
+        };
+        write_row(&header);
+        let separator: Vec<String> = widths.iter().map(|w| "-".repeat(*w)).collect();
+        write_row(&separator);
+        for row in &rows {
+            write_row(row);
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -51,6 +88,16 @@ mod csv_tests {
             ],
         };
         assert_eq!(t.to_csv(), "Value\n'=1+1\n'  +SUM(A1:A2)\n\"'@HYPERLINK(\"\"x\"\")\"\n-12.5\n\"a\rb\"\n");
+    }
+
+    #[test]
+    fn g80_ascii_is_aligned_and_keeps_records_on_single_lines() {
+        let t = Table {
+            title: "test",
+            header: vec!["Name", "Value"],
+            rows: vec![vec!["A".into(), "12".into()], vec!["Long".into(), "x\ny".into()]],
+        };
+        assert_eq!(t.to_ascii(), "Name  Value\n----  -----\nA     12\nLong  x y\n");
     }
 }
 
@@ -116,7 +163,17 @@ pub fn bom(p: &Project) -> Table {
 }
 
 pub fn devices(p: &Project) -> Table {
-    let mut list: Vec<&Device> = p.devices.values().collect();
+    devices_filtered(p, None)
+}
+
+/// Device list restricted to the tree node that invoked the command (G81).
+pub fn devices_scoped(p: &Project, scope: &ProjectScope) -> Table {
+    let ids = scope.device_ids(p);
+    devices_filtered(p, Some(&ids))
+}
+
+fn devices_filtered(p: &Project, scope: Option<&BTreeSet<Id>>) -> Table {
+    let mut list: Vec<&Device> = p.devices.values().filter(|d| scope.map(|ids| ids.contains(&d.id)).unwrap_or(true)).collect();
     list.sort_by_key(|d| natural_key(&p.designation(d)));
     let mut rows = vec![];
     let mut gates_of: std::collections::HashMap<Id, Vec<&GateInst>> = Default::default();
@@ -307,9 +364,19 @@ pub fn terminal_sides_dev(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device,
 }
 
 pub fn terminals(p: &Project, d: &Derived) -> Table {
+    terminals_filtered(p, d, None)
+}
+
+/// Terminal plan restricted to the invoking sheet, folder, device, or strip (G81).
+pub fn terminals_scoped(p: &Project, d: &Derived, scope: &ProjectScope) -> Table {
+    let ids = scope.device_ids(p);
+    terminals_filtered(p, d, Some(&ids))
+}
+
+fn terminals_filtered(p: &Project, d: &Derived, scope: Option<&BTreeSet<Id>>) -> Table {
     let mut strips: BTreeMap<(String, u64, String), String> = BTreeMap::new();
     for dev in p.devices.values() {
-        if p.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+        if scope.map(|ids| ids.contains(&dev.id)).unwrap_or(true) && p.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
             let des = p.designation(dev);
             strips.entry(natural_key(&des)).or_insert(des);
         }
@@ -321,6 +388,9 @@ pub fn terminals(p: &Project, d: &Derived) -> Table {
     for (_, strip) in strips {
         let term_ids = by_strip.get(&strip).cloned().unwrap_or_default();
         for id in term_ids {
+            if scope.map(|ids| !ids.contains(&id)).unwrap_or(false) {
+                continue;
+            }
             let Some(t) = p.devices.get(&id) else { continue };
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
             let gate = placed.get(&t.id).and_then(|v| v.first().copied());

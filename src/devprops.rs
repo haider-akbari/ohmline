@@ -6,6 +6,14 @@ use crate::model::*;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke};
 use std::collections::BTreeSet;
 
+/// Whether a strip-level Device Table edit may include every terminal (G81).
+fn strip_fully_in_scope(p: &Project, scope: Option<&BTreeSet<Id>>, term: Id) -> bool {
+    let Some(ids) = scope else { return true };
+    let Some(d) = p.devices.get(&term) else { return false };
+    let members = p.strip_terminals(&d.name, &d.hla, &d.loc);
+    !members.is_empty() && members.iter().all(|id| ids.contains(id))
+}
+
 impl App {
     /// Components the device may be switched to: the same kind and device structure (the same
     /// symbol in every slot), see `ComponentDef::same_structure`.
@@ -749,14 +757,15 @@ impl App {
             let mut shown: Vec<Id> = vec![];
             crate::dialog::Dialog::new("Device Table").open(&mut open).default_size([760.0, 440.0]).resizable(true).show(ctx, |ui| {
                 ui.label("Edit designation, assignment, location, component, article number or function directly; the drawing updates at once. A terminal strip is one row: its component and article number apply to all its terminals. Type in the first row to filter (* = any text). Tick rows to change their = / + together.");
-                // preselected from sheets chosen in the Sheets tree
-                let on_sheets: Option<Vec<Id>> = self.devtable_sheets.clone();
-                if let Some(ss) = &on_sheets {
-                    let names: Vec<String> = self.project.sheets.iter().filter(|s| ss.contains(&s.id)).map(|s| s.name.clone()).collect();
+                // The invoking tree node, not a later drawing/sheet selection (G81).
+                let scope: Option<ProjectScope> = self.devtable_scope.clone();
+                let scoped_ids: Option<std::collections::BTreeSet<Id>> = scope.as_ref().map(|s| s.device_ids(&self.project));
+                if let Some(s) = &scope {
                     ui.horizontal(|ui| {
-                        ui.label(format!("Devices on sheets {}", names.join(", ")));
+                        ui.label(format!("Scope: {}", s.description(&self.project)));
+                        ui.label(egui::RichText::new("Partial terminal-strip cells are read-only; batch actions affect shown terminals only.").small());
                         if ui.link("Show all devices").clicked() {
-                            self.devtable_sheets = None;
+                            self.devtable_scope = None;
                         }
                     });
                 }
@@ -776,7 +785,7 @@ impl App {
                         self.devtable_sel.clear();
                     }
                 });
-                let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).filter(|d| on_sheets.as_ref().map(|ss| self.project.device_gates(d.id).iter().any(|g| g.sheet.map(|s| ss.contains(&s)).unwrap_or(false))).unwrap_or(true)).collect();
+                let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).filter(|d| scoped_ids.as_ref().map(|ids| ids.contains(&d.id)).unwrap_or(true)).collect();
                 list.sort_by(|a, b| natural(&self.project.designation(a)).cmp(&natural(&self.project.designation(b))));
                 // rows with the text of each column, filtered and sorted like a spreadsheet; the
                 // terminals of a strip make one row (the strip, of one component type)
@@ -857,6 +866,7 @@ impl App {
                     }
                     for (n, (ids, vals, is_strip)) in rows.iter().enumerate() {
                         let id = &ids[0];
+                        let whole_strip = strip_fully_in_scope(&self.project, scoped_ids.as_ref(), *id);
                         shown.extend(ids.iter().copied());
                         let cells = grid_row(ui, if n % 2 == 1 { row_alt } else { row_bg });
                         let mut on = ids.iter().all(|i| self.devtable_sel.contains(i));
@@ -874,6 +884,10 @@ impl App {
                             // a strip's function belongs to each terminal (Device Properties)
                             if col == 5 && *is_strip {
                                 ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, format!("({} terminals)", ids.len()), FontId::proportional(12.0), ink.gamma_multiply(0.6));
+                                continue;
+                            }
+                            if *is_strip && !whole_strip {
+                                ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, v, FontId::proportional(12.0), ink);
                                 continue;
                             }
                             let cell_id = ui.make_persistent_id(("devtable_cell", *id, col));
@@ -900,11 +914,31 @@ impl App {
             match batch {
                 Some(ids) if ids.is_empty() => self.devtable_sel.extend(shown.iter().copied()),
                 Some(ids) => {
-                    let (h, l) = self.devtable_batch.clone();
-                    self.move_devices(&ids, &h, Some(&l));
+                    let allowed: Option<BTreeSet<Id>> = self.devtable_scope.as_ref().map(|scope| scope.device_ids(&self.project));
+                    let ids: Vec<Id> = ids.into_iter().filter(|id| allowed.as_ref().map(|scope| scope.contains(id)).unwrap_or(true)).collect();
+                    if ids.is_empty() {
+                        self.log("I - No ticked devices belong to this table scope");
+                    } else {
+                        let (h, l) = self.devtable_batch.clone();
+                        self.move_devices(&ids, &h, Some(&l));
+                    }
                 }
                 None => {}
             }
+            let edit = edit.filter(|(ids, _, _)| {
+                let Some(id) = ids.first().copied() else { return false };
+                let is_strip = self.project.devices.get(&id).map(|d| self.project.is_terminal(d)).unwrap_or(false);
+                if !is_strip {
+                    return true;
+                }
+                let scoped_ids: Option<BTreeSet<Id>> = self.devtable_scope.as_ref().map(|scope| scope.device_ids(&self.project));
+                if strip_fully_in_scope(&self.project, scoped_ids.as_ref(), id) {
+                    true
+                } else {
+                    self.log("W - Partial terminal-strip cells are read-only; show the whole strip to edit them");
+                    false
+                }
+            });
             if let Some((ids, col, s)) = edit {
                 if !self.devtable_cp {
                     self.checkpoint();
@@ -912,10 +946,13 @@ impl App {
                 }
                 let id = ids[0];
                 let is_strip = self.project.devices.get(&id).map(|d| self.project.is_terminal(d)).unwrap_or(false);
-                // a strip's row stands for the whole strip, also terminals the table does not show
-                let ids = if is_strip { self.strip_terminals_of(id) } else { ids };
+                let scoped_ids: Option<BTreeSet<Id>> = self.devtable_scope.as_ref().map(|scope| scope.device_ids(&self.project));
+                let whole_strip = strip_fully_in_scope(&self.project, scoped_ids.as_ref(), id);
+                // A complete strip row stands for the whole strip. A partial scoped row never
+                // expands to terminals hidden by that scope (G81).
+                let ids = if is_strip && whole_strip { self.strip_terminals_of(id) } else { ids };
                 match col {
-                    0 if is_strip => self.rename_whole_strip(id, s.trim()),
+                    0 if is_strip && whole_strip => self.rename_whole_strip(id, s.trim()),
                     0 => {
                         if let Some(d) = self.project.devices.get(&id).cloned() {
                             let s = s.trim().to_string();
@@ -972,6 +1009,9 @@ impl App {
                 self.devtable_cp = false;
             }
             self.show_device_table = open;
+            if !open {
+                self.devtable_scope = None;
+            }
         }
     }
 }
@@ -1071,4 +1111,22 @@ pub(crate) fn device_attr_keys(d: &Device, comp: &std::collections::BTreeMap<Str
 pub(crate) fn find_component(lib: &crate::model::Library, own: &crate::model::Library, key: &str, by_article: bool, kind: CompKind) -> Option<(String, u32)> {
     let hit = |c: &&crate::model::ComponentDef| c.kind == kind && if by_article { c.part_number.trim().eq_ignore_ascii_case(key) } else { c.name.eq_ignore_ascii_case(key) };
     lib.components.iter().filter(hit).max_by_key(|c| c.version).or_else(|| own.components.iter().filter(hit).max_by_key(|c| c.version)).map(|c| (c.name.clone(), c.version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g81_partial_strip_scope_cannot_expand_a_device_table_edit() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let (_, terminals) = p.terminal_strips().into_iter().find(|(_, ids)| ids.len() > 1).expect("a multi-terminal strip");
+        let first = terminals[0];
+        let all: BTreeSet<Id> = terminals.iter().copied().collect();
+        let one: BTreeSet<Id> = [first].into_iter().collect();
+        assert!(strip_fully_in_scope(&p, None, first), "legacy project table keeps whole-strip editing");
+        assert!(strip_fully_in_scope(&p, Some(&all), first));
+        assert!(!strip_fully_in_scope(&p, Some(&one), first), "hidden siblings must not be edited");
+    }
 }

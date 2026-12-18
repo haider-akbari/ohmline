@@ -1485,6 +1485,25 @@ pub enum AlignMode {
 }
 
 impl AlignMode {
+    pub const ALL: [AlignMode; 8] = [
+        AlignMode::Left,
+        AlignMode::CenterH,
+        AlignMode::Right,
+        AlignMode::Top,
+        AlignMode::MiddleV,
+        AlignMode::Bottom,
+        AlignMode::DistributeH,
+        AlignMode::DistributeV,
+    ];
+
+    /// Minimum full multi-selection needed by this command (G77/G79).
+    pub fn min_selection(self) -> usize {
+        match self {
+            AlignMode::DistributeH | AlignMode::DistributeV => 3,
+            _ => 2,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             AlignMode::Left => "Align Left",
@@ -2502,6 +2521,11 @@ pub struct Device {
     /// Per-device pin name overrides (terminal numbers).
     #[serde(default)]
     pub pin_names: BTreeMap<u32, String>,
+    /// Explicit signal names assigned to device pins (G76).  Unlike a derived potential
+    /// name, these assignments survive removing the graphical connection.  Signal-reference
+    /// devices continue to use their designation (`name`) as the reference's signal name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_signals: BTreeMap<u32, String>,
     /// Optional explicit sort position on a terminal strip (G33); None uses natural terminal number order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strip_order: Option<u32>,
@@ -3052,6 +3076,86 @@ impl TextStyle {
     }
 }
 
+/// The object scope captured when a project/tree command is invoked (G81).
+///
+/// IDs are resolved against the current project when the command runs, never replaced by
+/// whichever sheet or drawing selection happens to be active at that later time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectScope {
+    Project,
+    /// A tree folder. Sheet folders populate `sheets`; device folders populate `devices`.
+    Folder { name: String, sheets: Vec<Id>, devices: Vec<Id> },
+    Sheets(Vec<Id>),
+    Devices(Vec<Id>),
+    Strip { strip: String, hla: String, loc: String },
+}
+
+impl ProjectScope {
+    /// Sheets in project order. An explicitly empty scope stays empty.
+    pub fn sheet_ids(&self, p: &Project) -> Vec<Id> {
+        let requested: BTreeSet<Id> = match self {
+            ProjectScope::Project => return p.sheets.iter().map(|s| s.id).collect(),
+            ProjectScope::Folder { sheets, devices, .. } => {
+                if !sheets.is_empty() {
+                    sheets.iter().copied().collect()
+                } else {
+                    devices.iter().flat_map(|id| p.device_gates(*id)).filter_map(|g| g.sheet).collect()
+                }
+            }
+            ProjectScope::Sheets(ids) => ids.iter().copied().collect(),
+            ProjectScope::Devices(ids) => ids.iter().flat_map(|id| p.device_gates(*id)).filter_map(|g| g.sheet).collect(),
+            ProjectScope::Strip { strip, hla, loc } => p
+                .strip_terminals(strip, hla, loc)
+                .iter()
+                .flat_map(|id| p.device_gates(*id))
+                .filter_map(|g| g.sheet)
+                .collect(),
+        };
+        p.sheets.iter().map(|s| s.id).filter(|id| requested.contains(id)).collect()
+    }
+
+    /// Devices belonging to this scope. Sheet scopes include devices placed on those sheets.
+    pub fn device_ids(&self, p: &Project) -> BTreeSet<Id> {
+        match self {
+            ProjectScope::Project => p.devices.keys().copied().collect(),
+            ProjectScope::Devices(ids) => ids.iter().copied().filter(|id| p.devices.contains_key(id)).collect(),
+            ProjectScope::Strip { strip, hla, loc } => p.strip_terminals(strip, hla, loc).into_iter().collect(),
+            ProjectScope::Folder { sheets, devices, .. } if !devices.is_empty() && sheets.is_empty() => {
+                devices.iter().copied().filter(|id| p.devices.contains_key(id)).collect()
+            }
+            ProjectScope::Folder { .. } | ProjectScope::Sheets(_) => {
+                let sheets: BTreeSet<Id> = self.sheet_ids(p).into_iter().collect();
+                p.gates.values().filter(|g| g.sheet.map(|s| sheets.contains(&s)).unwrap_or(false)).map(|g| g.device).collect()
+            }
+        }
+    }
+
+    /// Short, explicit description shown in export and table dialogs.
+    pub fn description(&self, p: &Project) -> String {
+        match self {
+            ProjectScope::Project => format!("Whole project ({} sheets)", p.sheets.len()),
+            ProjectScope::Folder { name, .. } => format!("Folder {name} ({} sheets, {} devices)", self.sheet_ids(p).len(), self.device_ids(p).len()),
+            ProjectScope::Sheets(ids) => {
+                let names: Vec<String> = p.sheets.iter().filter(|s| ids.contains(&s.id)).map(|s| s.name.clone()).collect();
+                format!("Sheet scope: {}", names.join(", "))
+            }
+            ProjectScope::Devices(ids) => {
+                let names: Vec<String> = ids.iter().filter_map(|id| p.devices.get(id)).map(|d| p.designation(d)).collect();
+                format!("Device scope: {}", names.join(", "))
+            }
+            ProjectScope::Strip { strip, hla, loc } => {
+                let designation = p
+                    .strip_terminals(strip, hla, loc)
+                    .first()
+                    .and_then(|id| p.devices.get(id))
+                    .map(|d| p.designation(d))
+                    .unwrap_or_else(|| format!("{}{}{}{}{}{}", p.settings.sep_hla, hla, p.settings.sep_loc, loc, p.settings.sep_dev, strip));
+                format!("Terminal strip {designation}")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub format: String,
@@ -3127,6 +3231,15 @@ pub struct Project {
     pub next_id: Id,
     #[serde(skip)]
     pub rev: u64,
+}
+
+/// How Edit → Unconnect treats the signal assignments on the selected pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnconnectMode {
+    /// Remove the graphical connection but retain the selected pins' signal identity.
+    KeepSignals,
+    /// Remove the graphical connection and the selected pins' explicit signal assignments.
+    DeleteSignals,
 }
 
 impl Project {
@@ -4508,6 +4621,7 @@ impl Project {
             function: String::new(),
             attributes: BTreeMap::new(),
             pin_names: BTreeMap::new(),
+            pin_signals: BTreeMap::new(),
             strip_order: None,
             hide_name: false,
             hide_hla: false,
@@ -5360,13 +5474,27 @@ impl Project {
         (made, skipped)
     }
 
-    pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
-        let lo = [a[0].min(b[0]), a[1].min(b[1])];
-        let hi = [a[0].max(b[0]), a[1].max(b[1])];
+    /// Whether the current sheet has at least one valid pair for this route direction.
+    /// Menu gates and the handler share the same pair finder (G83).
+    pub fn has_autoconnect_candidates(&self, sheet: Id, vertical: bool, horizontal: bool) -> bool {
+        !self.autoconnect_pairs(sheet, None, vertical, horizontal).is_empty()
+    }
+
+    fn autoconnect_pairs(
+        &self,
+        sheet: Id,
+        area: Option<([f32; 2], [f32; 2])>,
+        vertical: bool,
+        horizontal: bool,
+    ) -> Vec<([f32; 2], [f32; 2])> {
         let all: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| p.sheet == sheet).collect();
         let free: Vec<&crate::engine::PinPoint> = all
             .iter()
-            .filter(|p| p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01)
+            .filter(|p| {
+                area.map(|(lo, hi)| {
+                    p.pos[0] >= lo[0] - 0.01 && p.pos[0] <= hi[0] + 0.01 && p.pos[1] >= lo[1] - 0.01 && p.pos[1] <= hi[1] + 0.01
+                }).unwrap_or(true)
+            })
             .filter(|p| self.node_at(sheet, p.pos).is_none())
             .collect();
         let mut pairs: Vec<([f32; 2], [f32; 2])> = vec![];
@@ -5395,6 +5523,13 @@ impl Project {
                 }
             }
         }
+        pairs
+    }
+
+    pub fn autoconnect(&mut self, sheet: Id, a: [f32; 2], b: [f32; 2], vertical: bool, horizontal: bool) -> usize {
+        let lo = [a[0].min(b[0]), a[1].min(b[1])];
+        let hi = [a[0].max(b[0]), a[1].max(b[1])];
+        let pairs = self.autoconnect_pairs(sheet, Some((lo, hi)), vertical, horizontal);
         let mut made = 0;
         for (p, q) in pairs {
             let before = self.conflicts(sheet);
@@ -5412,17 +5547,134 @@ impl Project {
         made
     }
 
-    /// Edit → Unconnect: remove the connection lines attached to the pins of these symbols.
-    /// (Signals in Ohmline follow the connections, so a removed line takes its signal with it.)
-    pub fn unconnect(&mut self, gates: &[Id]) -> usize {
+    /// Remove the connection lines attached to the pins of these symbols.
+    ///
+    /// Signal names in Ohmline are normally derived from the potential.  Keep Signals turns
+    /// the name on each affected selected pin into an explicit assignment before that
+    /// potential can disappear; Delete Signals removes only those selected assignments.
+    /// Other pins and references on the remaining schematic connections are not cleared.
+    pub fn unconnect_with_mode(&mut self, gates: &[Id], mode: UnconnectMode) -> usize {
         let pins: Vec<crate::engine::PinPoint> = crate::engine::pin_points(self).into_iter().filter(|p| gates.contains(&p.gate)).collect();
+        if pins.is_empty() {
+            return 0;
+        }
+        let before = crate::engine::compute(self);
+        let selected: BTreeSet<(Id, u32)> = pins.iter().map(|p| (p.device, p.pin_no)).collect();
+        let mut affected_potentials = BTreeSet::new();
+        for (index, pp) in before.pins.iter().enumerate() {
+            if !selected.contains(&(pp.device, pp.pin_no)) || !before.pin_connected.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            let potential = &before.potentials[before.pot_of_pin[index]];
+            if potential.user && !potential.signal.is_empty() {
+                affected_potentials.insert(before.pot_of_pin[index]);
+            }
+        }
+        let mut members: BTreeMap<usize, BTreeSet<(Id, u32)>> = BTreeMap::new();
+        let mut retained: BTreeMap<(Id, u32), String> = BTreeMap::new();
+        let mut affected = BTreeSet::new();
+        let mut refs_to_clear = BTreeSet::new();
+        for (index, pp) in before.pins.iter().enumerate() {
+            let potential_index = before.pot_of_pin[index];
+            if !affected_potentials.contains(&potential_index) {
+                continue;
+            }
+            let key = (pp.device, pp.pin_no);
+            members.entry(potential_index).or_default().insert(key);
+            if !selected.contains(&key) {
+                continue;
+            }
+            affected.insert(key);
+            retained.insert(key, before.potentials[potential_index].signal.clone());
+            let is_ref = self.devices.get(&pp.device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+            if is_ref {
+                refs_to_clear.insert(pp.device);
+            }
+        }
+
         let mut n = 0;
-        for pp in pins {
+        for pp in &pins {
             if let Some(node) = self.node_at(pp.sheet, pp.pos) {
                 let ws: Vec<Id> = self.wires.values().filter(|w| w.a == node || w.b == node).map(|w| w.id).collect();
                 for w in ws {
                     self.delete_wire(w);
                     n += 1;
+                }
+            }
+        }
+        // A name held only by an assignment on a selected pin moves to ONE remaining pin of the
+        // potential, so the remaining wires keep it. It is never copied to every pin: hidden
+        // copies would join pins across the project with no wire between them.
+        let is_ref = |p: &Self, d: &Id| p.devices.get(d).and_then(|d| p.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+        let mut moves: Vec<((Id, u32), String)> = vec![];
+        for (potential_index, potential_members) in &members {
+            let signal = &before.potentials[*potential_index].signal;
+            let held_by_selected = potential_members.iter().any(|(d, pin)| selected.contains(&(*d, *pin)) && self.devices.get(d).and_then(|d| d.pin_signals.get(pin)) == Some(signal));
+            let named_elsewhere = potential_members.iter().any(|(d, pin)| !selected.contains(&(*d, *pin)) && (is_ref(self, d) || self.devices.get(d).and_then(|d| d.pin_signals.get(pin)).is_some()));
+            if held_by_selected && !named_elsewhere {
+                if let Some(target) = potential_members.iter().find(|(d, pin)| !selected.contains(&(*d, *pin)) && !is_ref(self, d)) {
+                    moves.push((*target, signal.clone()));
+                }
+            }
+        }
+        // Delete Signals also clears a name kept earlier on a selected pin, even when no
+        // connection line is left to remove (otherwise that assignment could never go).
+        let mut cleared = 0;
+        if mode == UnconnectMode::DeleteSignals {
+            for (device, pin) in &selected {
+                if let Some(d) = self.devices.get_mut(device) {
+                    if d.pin_signals.remove(pin).is_some() {
+                        cleared += 1;
+                    }
+                }
+            }
+        }
+        // Direct pin-on-pin contact is not a graphical connection this command can remove.
+        if n == 0 {
+            return cleared;
+        }
+        for ((device, pin), signal) in moves {
+            if let Some(d) = self.devices.get_mut(&device) {
+                d.pin_signals.entry(pin).or_insert(signal);
+            }
+        }
+
+        match mode {
+            UnconnectMode::KeepSignals => {
+                for ((device, pin), signal) in retained {
+                    let is_ref = self.devices.get(&device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                    // A reference's designation is already its persisted signal assignment.
+                    if !is_ref {
+                        if let Some(d) = self.devices.get_mut(&device) {
+                            d.pin_signals.entry(pin).or_insert(signal);
+                        }
+                    }
+                }
+            }
+            UnconnectMode::DeleteSignals => {
+                for (device, pin) in affected {
+                    let is_ref = self.devices.get(&device).and_then(|d| self.device_comp(d)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                    if !is_ref {
+                        if let Some(d) = self.devices.get_mut(&device) {
+                            d.pin_signals.remove(&pin);
+                        }
+                    }
+                }
+                // A reference can have several placements.  Clear its device-level name only
+                // when none of its pins remains physically connected; otherwise the remaining
+                // schematic connection must keep the reference and its signal.
+                let after = crate::engine::compute(self);
+                for device in refs_to_clear {
+                    let still_connected = after.pins.iter().enumerate().any(|(index, pp)| pp.device == device && after.pin_connected.get(index).copied().unwrap_or(false));
+                    if !still_connected {
+                        if let Some(d) = self.devices.get_mut(&device) {
+                            d.name.clear();
+                            d.sig_link = None;
+                            // Do not let automatic reference synchronization recreate the
+                            // assignment that Delete Signals just removed.
+                            d.sig_auto = false;
+                        }
+                    }
                 }
             }
         }

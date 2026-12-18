@@ -12,6 +12,118 @@ use eframe::egui::{self, Key, Rect, Stroke};
 const BLUE: Rgb = [0, 90, 200];
 const SEL: Rgb = [230, 110, 0];
 
+/// Current-sheet objects taking part in a command (G79).  Unlike `sel`, this
+/// includes every typed extra selection and excludes stale/other-sheet IDs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionSnapshot {
+    pub(crate) gates: Vec<Id>,
+    pub(crate) wires: Vec<Id>,
+    pub(crate) texts: Vec<Id>,
+    pub(crate) fields: Vec<Id>,
+    pub(crate) images: Vec<Id>,
+    pub(crate) shapes: Vec<Id>,
+    pub(crate) labels: Vec<(Id, u32)>,
+    pub(crate) frame_attrs: Vec<usize>,
+}
+
+impl SelectionSnapshot {
+    pub(crate) fn len(&self) -> usize {
+        self.gates.len() + self.wires.len() + self.texts.len() + self.fields.len() + self.images.len() + self.shapes.len() + self.labels.len() + self.frame_attrs.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Gate-only commands must not silently drop another selected object type.
+    pub(crate) fn gates_only(&self) -> bool {
+        !self.gates.is_empty() && self.len() == self.gates.len()
+    }
+
+    pub(crate) fn fields_only(&self) -> bool {
+        !self.fields.is_empty() && self.len() == self.fields.len()
+    }
+
+    pub(crate) fn layered_only(&self) -> bool {
+        !self.is_empty() && self.len() == self.shapes.len() + self.images.len()
+    }
+
+    pub(crate) fn deletable(&self) -> bool {
+        !self.is_empty() && self.frame_attrs.is_empty()
+    }
+
+    /// The one valid selected object, independent of a stale primary `sel` ID.
+    pub(crate) fn single(&self) -> Option<Sel> {
+        if self.len() != 1 {
+            return None;
+        }
+        if let Some(id) = self.gates.first() {
+            Some(Sel::Gate(*id))
+        } else if let Some(id) = self.wires.first() {
+            Some(Sel::Wire(*id))
+        } else if let Some(id) = self.texts.first() {
+            Some(Sel::Text(*id))
+        } else if let Some(id) = self.fields.first() {
+            Some(Sel::Field(*id))
+        } else if let Some(id) = self.images.first() {
+            Some(Sel::Image(*id))
+        } else if let Some(id) = self.shapes.first() {
+            Some(Sel::Shape(*id))
+        } else if let Some((gid, slot)) = self.labels.first() {
+            Some(Sel::Label(*gid, *slot))
+        } else {
+            self.frame_attrs.first().copied().map(Sel::FrameAttr)
+        }
+    }
+
+    pub(crate) fn single_gate(&self) -> bool {
+        matches!(self.single(), Some(Sel::Gate(_)))
+    }
+
+    /// Objects for which the existing move interaction has an anchor and a handler.
+    pub(crate) fn movable(&self) -> bool {
+        !self.is_empty() && self.labels.is_empty() && self.frame_attrs.is_empty()
+    }
+
+    /// Signal highlighting accepts electrical objects only; a mixed text/shape selection is
+    /// refused by the handler instead of being partially ignored.
+    pub(crate) fn signal_objects_only(&self) -> bool {
+        !self.is_empty() && self.len() == self.gates.len() + self.wires.len()
+    }
+
+    fn normalized(mut self) -> Self {
+        // Keep the primary object first: clipboard anchoring and cut_gate assignment rely on
+        // the snapshot and the typed selection vectors having the same order.
+        fn dedup<T: Copy + Ord>(values: &mut Vec<T>) {
+            let mut seen = std::collections::BTreeSet::new();
+            values.retain(|value| seen.insert(*value));
+        }
+        dedup(&mut self.gates);
+        dedup(&mut self.wires);
+        dedup(&mut self.texts);
+        dedup(&mut self.fields);
+        dedup(&mut self.images);
+        dedup(&mut self.shapes);
+        dedup(&mut self.labels);
+        dedup(&mut self.frame_attrs);
+        self
+    }
+
+    fn all_on_sheet(p: &Project, sheet: Id) -> Self {
+        Self {
+            gates: p.gates.values().filter(|g| g.sheet == Some(sheet)).map(|g| g.id).collect(),
+            wires: p.wires.values().filter(|w| w.sheet == sheet).map(|w| w.id).collect(),
+            texts: p.texts.values().filter(|t| t.sheet == sheet).map(|t| t.id).collect(),
+            fields: p.fields.values().filter(|f| f.sheet == sheet).map(|f| f.id).collect(),
+            images: p.images.values().filter(|im| im.sheet == sheet).map(|im| im.id).collect(),
+            shapes: p.shapes.values().filter(|s| s.sheet == sheet).map(|s| s.id).collect(),
+            labels: vec![],
+            frame_attrs: vec![],
+        }
+        .normalized()
+    }
+}
+
 impl App {
     // ───────────── keyboard ─────────────
 
@@ -153,7 +265,13 @@ impl App {
                 }
             }
             Cmd::FollowMove if has_sheet => self.start_follow_move(),
-            Cmd::RotationDialog if has_sheet => self.show_rotdlg = true,
+            Cmd::RotationDialog if has_sheet => {
+                if self.selection_snapshot().single_gate() {
+                    self.show_rotdlg = true;
+                } else {
+                    self.log("I - Rotation / Mirroring requires exactly one selected symbol");
+                }
+            }
             Cmd::Connect if has_sheet => self.tool = Tool::Wire(vec![]),
             Cmd::BatchConnect if has_sheet => self.tool = Tool::BatchWire { start: None, pins: vec![], pts: vec![] },
             Cmd::WireCorner => match &mut self.tool {
@@ -203,10 +321,7 @@ impl App {
             Cmd::Properties if self.tree_focus && self.start_tree_rename(ctx) => {}
             Cmd::Properties if has_sheet => self.open_props_for_sel(),
             Cmd::Search => self.show_search = true,
-            Cmd::ResetHighlight => {
-                self.hi_net = None;
-                self.hi_gates.clear();
-            }
+            Cmd::ResetHighlight => self.clear_highlight(),
             Cmd::Refresh => {
                 self.project.touch();
                 self.refresh();
@@ -291,39 +406,103 @@ impl App {
     }
 
     pub(crate) fn set_orientation(&mut self, rot: u8) {
-        let target = rot;
-        if let Some(Sel::Gate(gid)) = self.sel {
-            let cur = self.project.gates.get(&gid).map(|g| self.project.gate_look(g)).unwrap_or(0);
-            if cur == target {
-                return;
-            }
-            // reach the target through quarter turns and one mirror, keeping wires attached
-            let mut steps: Vec<fn(u8) -> u8> = vec![];
-            let mut r = cur;
-            if (r & MIRROR) != (target & MIRROR) {
-                steps.push(mirror_y);
-                r = mirror_y(r);
-            }
-            while r != target && steps.len() < 6 {
-                steps.push(rot_next);
-                r = rot_next(r);
-            }
-            for s in steps {
-                self.reorient_selected(s);
-            }
+        if !self.selection_snapshot().single_gate() {
+            self.log("I - Rotation / Mirroring requires exactly one selected symbol");
+            return;
+        }
+        // Apply the absolute look directly. Replaying quarter-turns used to create several
+        // undo checkpoints and could apply the primary gate's delta to a different multi-selection.
+        self.reorient_selected_with(|_| rot);
+    }
+
+    pub(crate) fn clear_highlight(&mut self) {
+        self.hi_nets.clear();
+        self.hi_gates.clear();
+    }
+
+    pub(crate) fn set_signal_highlight_member(&mut self, potential: usize, on: bool) {
+        if on {
+            self.hi_nets.insert(potential);
+        } else {
+            self.hi_nets.remove(&potential);
         }
     }
 
-    pub(crate) fn highlight_selected_signal(&mut self) {
-        self.hi_net = match self.sel {
-            Some(Sel::Wire(w)) => self.derived.wirenet_of_wire.get(&w).map(|k| self.derived.wirenets[*k].potential),
-            Some(Sel::Gate(g)) => self.derived.pins.iter().position(|pp| pp.gate == g).map(|i| self.derived.pot_of_pin[i]),
-            _ => None,
-        };
-        if let Some(k) = self.hi_net {
-            let s = self.derived.potentials[k].signal.clone();
-            self.log(format!("I - Signal {s} highlighted (Shift+F6 resets)"));
+    pub(crate) fn toggle_signal_highlight_member(&mut self, potential: usize) {
+        if !self.hi_nets.remove(&potential) {
+            self.hi_nets.insert(potential);
         }
+    }
+
+    /// Highlight every placed symbol belonging to every selected gate's device (G79).
+    pub(crate) fn highlight_selected_devices(&mut self) {
+        let selection = self.selection_snapshot();
+        if !selection.gates_only() {
+            self.log("W - Highlight all symbols requires a selection of symbols only");
+            return;
+        }
+        let mut highlighted = vec![];
+        for gid in &selection.gates {
+            if let Some(device) = self.project.gates.get(gid).map(|g| g.device) {
+                highlighted.extend(self.project.device_gates(device).iter().filter(|g| g.sheet.is_some()).map(|g| g.id));
+            }
+        }
+        highlighted.sort_unstable();
+        highlighted.dedup();
+        let n = highlighted.len();
+        self.hi_gates = highlighted;
+        self.log(format!("I - {n} symbols highlighted for {} selected symbol(s) (Shift+F3 resets)", selection.gates.len()));
+    }
+
+    fn signal_nets(&self, gates: &[Id], wires: &[Id]) -> std::collections::BTreeSet<usize> {
+        let mut nets = std::collections::BTreeSet::new();
+        for wid in wires {
+            if let Some(potential) = self.derived.wirenet_of_wire.get(wid).and_then(|k| self.derived.wirenets.get(*k)).map(|net| net.potential) {
+                nets.insert(potential);
+            }
+        }
+        for (index, pin) in self.derived.pins.iter().enumerate() {
+            // An unconnected pin has no conductor logic to reveal. In particular, do not turn
+            // a selected device-tag label into a highlight of every potential on its symbol.
+            if gates.contains(&pin.gate) && self.derived.pin_connected.get(index).copied().unwrap_or(false) {
+                if let Some(k) = self.derived.pot_of_pin.get(index).copied() {
+                    nets.insert(k);
+                }
+            }
+        }
+        nets
+    }
+
+    fn set_signal_highlight(&mut self, nets: std::collections::BTreeSet<usize>) {
+        self.hi_nets = nets;
+        if self.hi_nets.is_empty() {
+            self.log("I - No connected signal in the selection to highlight");
+        } else if self.hi_nets.len() == 1 {
+            let k = *self.hi_nets.first().unwrap();
+            let signal = self.derived.potentials[k].signal.clone();
+            self.log(format!("I - Signal {signal} highlighted (Shift+F3 resets)"));
+        } else {
+            let n = self.hi_nets.len();
+            self.log(format!("I - {n} signals highlighted (Shift+F3 resets)"));
+        }
+    }
+
+    /// Highlight every connected potential touched by the current electrical selection.
+    pub(crate) fn highlight_selected_signal(&mut self) {
+        let selection = self.selection_snapshot();
+        if !selection.signal_objects_only() {
+            self.log("W - Highlight Signal requires symbols and/or connections only");
+            return;
+        }
+        let nets = self.signal_nets(&selection.gates, &selection.wires);
+        self.set_signal_highlight(nets);
+    }
+
+    /// Tree commands can name placed gates on several sheets; unlike the canvas snapshot,
+    /// their explicit IDs must not be filtered down to the sheet being revealed.
+    pub(crate) fn highlight_gate_signals(&mut self, gates: &[Id]) {
+        let nets = self.signal_nets(gates, &[]);
+        self.set_signal_highlight(nets);
     }
 
     pub(crate) fn select_all(&mut self) {
@@ -413,6 +592,36 @@ impl App {
         self.sel = Some(Sel::Gate(ids[next].2));
     }
 
+    /// One consistent selection view for menu gates and object-scoped commands.
+    pub(crate) fn selection_snapshot(&self) -> SelectionSnapshot {
+        let (labels, frame_attrs) = match self.sel {
+            Some(Sel::Label(g, slot)) => (vec![(g, slot)], vec![]),
+            Some(Sel::FrameAttr(index)) => (vec![], vec![index]),
+            _ => (vec![], vec![]),
+        };
+        let mut snapshot = SelectionSnapshot {
+            gates: self.selected_gates(),
+            wires: self.selected_wires(),
+            texts: self.selected_texts(),
+            fields: self.selected_fields(),
+            images: self.selected_images(),
+            shapes: self.selected_shapes(),
+            labels,
+            frame_attrs,
+        }
+        .normalized();
+        snapshot.labels.retain(|(gid, slot)| {
+            self.project.gates.get(gid).filter(|g| g.sheet == Some(self.cur_sheet)).is_some_and(|g| {
+                render::gate_texts(&self.project, &self.derived, g).iter().any(|text| text.slot == *slot && text.movable())
+            })
+        });
+        if !snapshot.frame_attrs.is_empty() {
+            let hits = self.project.sheet(self.cur_sheet).map(|sheet| render::frame_attr_hits(&self.project, sheet)).unwrap_or_default();
+            snapshot.frame_attrs.retain(|index| hits.get(*index).is_some());
+        }
+        snapshot
+    }
+
     pub(crate) fn selected_gates(&self) -> Vec<Id> {
         let mut v = vec![];
         if let Some(Sel::Gate(g)) = self.sel {
@@ -490,14 +699,7 @@ impl App {
     }
 
     pub(crate) fn has_multi_selection(&self) -> bool {
-        let count = usize::from(self.sel.is_some())
-            + self.extra_sel.len()
-            + self.extra_wires.len()
-            + self.extra_texts.len()
-            + self.extra_fields.len()
-            + self.extra_images.len()
-            + self.extra_shapes.len();
-        count > 1
+        self.selection_snapshot().len() > 1
     }
 
     pub(crate) fn selection_anchor(&self) -> Option<[f32; 2]> {
@@ -570,42 +772,119 @@ impl App {
         }
     }
 
+    /// Unconnect the selected symbols while retaining their pin signal assignments (G76).
     pub(crate) fn unconnect_selected(&mut self) {
-        let gates = self.selected_gates();
+        self.unconnect_selected_with_mode(UnconnectMode::KeepSignals);
+    }
+
+    /// Unconnect the selected symbols and clear only their explicit pin assignments (G76).
+    pub(crate) fn unconnect_delete_selected(&mut self) {
+        self.unconnect_selected_with_mode(UnconnectMode::DeleteSignals);
+    }
+
+    fn unconnect_selected_with_mode(&mut self, mode: UnconnectMode) {
+        let selection = self.selection_snapshot();
+        if !selection.gates_only() {
+            self.log("I - Unconnect requires a selection of symbols only");
+            return;
+        }
+        let gates = selection.gates;
         if gates.is_empty() {
             return;
         }
         self.checkpoint();
-        let n = self.project.unconnect(&gates);
-        self.log(format!("Unconnect: {n} connection segment(s) removed"));
+        let n = self.project.unconnect_with_mode(&gates, mode);
+        if n == 0 {
+            self.cancel_checkpoint();
+            self.log("I - No graphical connection to unconnect");
+            return;
+        }
+        // Recompute potentials and automatic references immediately; the next draw must not
+        // show the pre-unconnect signal identities (G76).
+        self.refresh();
+        let action = match mode {
+            UnconnectMode::KeepSignals => "Unconnect Keep Signals",
+            UnconnectMode::DeleteSignals => "Unconnect Delete Signals",
+        };
+        self.log(format!("I - {action}: {n} connection segment(s) or kept signal name(s) removed"));
     }
 
-    /// Zoom to the selection, else to everything drawn on the sheet (J).
+    /// Zoom to every selected object, else to everything drawn on the sheet (J/G79).
     pub(crate) fn adjust_zoom(&mut self) {
+        let selection = self.selection_snapshot();
+        let has_selection = !selection.is_empty();
+        let objects = if has_selection { selection } else { SelectionSnapshot::all_on_sheet(&self.project, self.cur_sheet) };
         let mut lo = [f32::MAX, f32::MAX];
         let mut hi = [f32::MIN, f32::MIN];
         let mut add = |p: [f32; 2]| {
             lo = [lo[0].min(p[0]), lo[1].min(p[1])];
             hi = [hi[0].max(p[0]), hi[1].max(p[1])];
         };
-        let sel = self.selected_gates();
-        let gates: Vec<GateInst> = if sel.is_empty() {
-            self.project.gates.values().filter(|g| g.sheet == Some(self.cur_sheet)).cloned().collect()
-        } else {
-            sel.iter().filter_map(|g| self.project.gates.get(g)).cloned().collect()
+        let mut add_bounds = |a: [f32; 2], b: [f32; 2]| {
+            add(a);
+            add(b);
         };
-        for g in &gates {
-            if let Some((a, b)) = self.gate_bbox(g) {
-                add(a);
-                add(b);
+        for gid in &objects.gates {
+            if let Some((a, b)) = self.project.gates.get(gid).and_then(|g| self.gate_bbox(g)) {
+                add_bounds(a, b);
             }
         }
-        if sel.is_empty() {
+        for wid in &objects.wires {
+            if let Some(w) = self.project.wires.get(wid) {
+                if let (Some(a), Some(b)) = (self.project.nodes.get(&w.a), self.project.nodes.get(&w.b)) {
+                    add_bounds([a.x, a.y], [b.x, b.y]);
+                }
+            }
+        }
+        for tid in &objects.texts {
+            if let Some(t) = self.project.texts.get(tid) {
+                let (a, b) = text_box(t);
+                add_bounds(a, b);
+            }
+        }
+        for fid in &objects.fields {
+            if let Some(f) = self.project.fields.get(fid) {
+                add_bounds(f.lo, f.hi);
+            }
+        }
+        for iid in &objects.images {
+            if let Some(im) = self.project.images.get(iid) {
+                add_bounds([im.x, im.y], [im.x + im.w, im.y + im.h]);
+            }
+        }
+        for sid in &objects.shapes {
+            if let Some(s) = self.project.shapes.get(sid) {
+                let points = crate::shapes::outline(s).0;
+                if !points.is_empty() {
+                    let (a, b) = crate::shapes::bbox(&points);
+                    add_bounds(a, b);
+                }
+            }
+        }
+        for (gid, slot) in &objects.labels {
+            if let Some(g) = self.project.gates.get(gid) {
+                for text in render::gate_texts(&self.project, &self.derived, g).into_iter().filter(|t| t.slot == *slot) {
+                    let (a, b) = text.bbox();
+                    add_bounds(a, b);
+                }
+            }
+        }
+        if !objects.frame_attrs.is_empty() {
+            if let Some(sheet) = self.project.sheet(self.cur_sheet) {
+                let hits = render::frame_attr_hits(&self.project, sheet);
+                for index in &objects.frame_attrs {
+                    if let Some(hit) = hits.get(*index) {
+                        add_bounds(hit.lo, hit.hi);
+                    }
+                }
+            }
+        }
+        if !has_selection {
             for n in self.project.nodes.values().filter(|n| n.sheet == self.cur_sheet) {
                 add([n.x, n.y]);
             }
         }
-        if lo[0] <= hi[0] {
+        if lo[0] <= hi[0] && lo[1] <= hi[1] {
             self.zoom_req = Some(([lo[0] - 8.0, lo[1] - 8.0], [hi[0] + 8.0, hi[1] + 8.0]));
         } else {
             self.need_fit = true;
@@ -615,15 +894,56 @@ impl App {
     // ───────────── clipboard ─────────────
 
     pub(crate) fn copy_selection(&mut self) -> bool {
-        let ids = self.selected_gates();
+        let selection = self.selection_snapshot();
+        let selection_len = selection.len();
+        let ids = selection.gates;
         if ids.is_empty() {
             self.log("I - Select symbols to copy");
             return false;
         }
-        let Some(g0) = self.project.gates.get(&ids[0]).cloned() else { return false };
+        if selection_len != ids.len() {
+            self.log("W - Copy supports a selection of symbols only; mixed object selections are unchanged");
+            return false;
+        }
+        self.copy_gates(ids, self.sel_frame.clone())
+    }
+
+    /// Copy every placed symbol in an invoked project/tree scope (G81), across sheet boundaries.
+    pub(crate) fn copy_device_scope(&mut self, scope: ProjectScope) -> bool {
+        let devices = scope.device_ids(&self.project);
+        let mut gates: Vec<Id> = self
+            .project
+            .gates
+            .values()
+            .filter(|g| devices.contains(&g.device) && g.sheet.is_some())
+            .map(|g| g.id)
+            .collect();
+        gates.sort_by_key(|id| {
+            self.project.gates.get(id).map(|g| (g.sheet.map(|s| self.project.sheet_index(s)).unwrap_or(usize::MAX), g.device, g.gate_no, g.id)).unwrap_or((usize::MAX, 0, 0, 0))
+        });
+        if gates.is_empty() {
+            self.log("W - Copy scope contains no placed symbols; nothing was copied");
+            return false;
+        }
+        self.copy_gates(gates, None)
+    }
+
+    /// Clipboard implementation for an explicit gate list; canvas callers pass their normalized
+    /// snapshot, while tree commands pass the invoked device scope (G79/G81).
+    fn copy_gates(&mut self, ids: Vec<Id>, frame: Option<([f32; 2], [f32; 2], Vec<Id>)>) -> bool {
+        let mut gate_ids = vec![];
+        for id in ids {
+            if self.project.gates.get(&id).map(|g| g.sheet.is_some()).unwrap_or(false) && !gate_ids.contains(&id) {
+                gate_ids.push(id);
+            }
+        }
+        let Some(g0) = gate_ids.first().and_then(|id| self.project.gates.get(id)).cloned() else {
+            self.log("W - Copy scope contains no placed symbols; nothing was copied");
+            return false;
+        };
         let mut items = vec![];
-        for gid in ids {
-            let Some(g) = self.project.gates.get(&gid) else { continue };
+        for gid in &gate_ids {
+            let Some(g) = self.project.gates.get(gid) else { continue };
             let Some(d) = self.project.devices.get(&g.device) else { continue };
             items.push(ClipItem {
                 dev_key: d.id,
@@ -643,28 +963,34 @@ impl App {
         }
         let n = items.len();
         self.clipboard = items;
-        // the wires joining the copied symbols go along (G30)
-        let gate_ids = self.selected_gates();
-        let mut lo = [f32::MAX; 2];
-        let mut hi = [f32::MIN; 2];
-        for gid in &gate_ids {
-            if let Some((l, h)) = self.project.gates.get(gid).and_then(|g| self.gate_bbox(g)) {
-                lo = [lo[0].min(l[0]), lo[1].min(l[1])];
-                hi = [hi[0].max(h[0]), hi[1].max(h[1])];
+        // Wires joining the copied symbols go along (G30), gathered on each source sheet.
+        let sheets: std::collections::BTreeSet<Id> = gate_ids.iter().filter_map(|id| self.project.gates.get(id).and_then(|g| g.sheet)).collect();
+        let mut wires = vec![];
+        for sheet in sheets {
+            let sheet_gates: Vec<Id> = gate_ids.iter().copied().filter(|id| self.project.gates.get(id).and_then(|g| g.sheet) == Some(sheet)).collect();
+            let mut lo = [f32::MAX; 2];
+            let mut hi = [f32::MIN; 2];
+            for gid in &sheet_gates {
+                if let Some((l, h)) = self.project.gates.get(gid).and_then(|g| self.gate_bbox(g)) {
+                    lo = [lo[0].min(l[0]), lo[1].min(l[1])];
+                    hi = [hi[0].max(h[0]), hi[1].max(h[1])];
+                }
             }
-        }
-        // a frame selection also takes the lines lying inside the frame, e.g. outgoing legs
-        if let Some((fl, fh, fg)) = &self.sel_frame {
-            let mut a = fg.clone();
-            let mut b = gate_ids.clone();
-            a.sort();
-            b.sort();
-            if a == b {
-                lo = [lo[0].min(fl[0]), lo[1].min(fl[1])];
-                hi = [hi[0].max(fh[0]), hi[1].max(fh[1])];
+            // A canvas frame also takes lines lying inside it, e.g. outgoing legs.
+            if let Some((fl, fh, fg)) = &frame {
+                let mut a = fg.clone();
+                let mut b = sheet_gates.clone();
+                a.sort();
+                b.sort();
+                if a == b {
+                    lo = [lo[0].min(fl[0]), lo[1].min(fl[1])];
+                    hi = [hi[0].max(fh[0]), hi[1].max(fh[1])];
+                }
             }
+            wires.extend(self.project.wires_for_copy(sheet, &sheet_gates, lo, hi));
         }
-        let wires = self.project.wires_for_copy(self.cur_sheet, &gate_ids, lo, hi);
+        wires.sort();
+        wires.dedup();
         self.clip_wire_ids = wires.clone();
         self.clip_wires = wires
             .iter()
@@ -683,7 +1009,7 @@ impl App {
     /// Ctrl+X: the selected symbols leave the sheet but their devices stay (with their
     /// designations, attributes and other symbols); Ctrl+V puts the same symbols back.
     pub(crate) fn cut_selection(&mut self) -> bool {
-        let ids = self.selected_gates();
+        let ids = self.selection_snapshot().gates;
         if !self.copy_selection() {
             return false;
         }
@@ -838,23 +1164,18 @@ impl App {
     // ───────────── moving ─────────────
 
     pub(crate) fn begin_move(&mut self, start_mm: [f32; 2], follow: bool) {
-        let Some(orig) = self.selection_anchor() else { return };
-        let gates = self.selected_gates();
-        let wires = self.selected_wires();
-        let texts = self.selected_texts();
-        let fields = self.selected_fields();
-        let images = self.selected_images();
-        let shapes = self.selected_shapes();
-        if gates.is_empty() && wires.is_empty() && texts.is_empty() && fields.is_empty() && images.is_empty() && shapes.is_empty() {
+        let selection = self.selection_snapshot();
+        if !selection.movable() {
             return;
         }
+        let Some(orig) = self.selection_anchor() else { return };
         self.drag = Some(Drag {
-            gates,
-            wires,
-            texts,
-            fields,
-            images,
-            shapes,
+            gates: selection.gates,
+            wires: selection.wires,
+            texts: selection.texts,
+            fields: selection.fields,
+            images: selection.images,
+            shapes: selection.shapes,
             start_mm,
             orig,
             last: orig,
@@ -921,6 +1242,10 @@ impl App {
     }
 
     pub(crate) fn start_follow_move(&mut self) {
+        if !self.selection_snapshot().movable() {
+            self.log("I - Select movable drawing objects, then press Ctrl+M with the cursor on the sheet");
+            return;
+        }
         let Some(anchor) = self.selection_anchor() else {
             self.log("I - Select objects, then press Ctrl+M with the cursor on the sheet");
             return;
@@ -2281,8 +2606,9 @@ impl App {
                 self.sel = Some(Sel::Wire(w));
                 self.center_on = Some(pos);
             }
-            if net.is_some() {
-                self.hi_net = net;
+            if let Some(k) = net {
+                self.hi_nets.clear();
+                self.hi_nets.insert(k);
             }
             self.show_search = open;
         }
@@ -2331,12 +2657,12 @@ impl App {
             let mut set: Option<u8> = None;
             let mut f: Option<fn(u8) -> u8> = None;
             crate::dialog::Dialog::new("Rotation / Mirroring").open(&mut open).default_width(260.0).show(ctx, |ui| {
-                let cur = match self.sel {
-                    Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.rot),
+                let cur = match self.selection_snapshot().single() {
+                    Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| self.project.gate_look(g)),
                     _ => None,
                 };
                 let Some(cur) = cur else {
-                    ui.label("Select a symbol first.");
+                    ui.label("Select exactly one symbol first.");
                     return;
                 };
                 ui.label(format!("Current: {}°{}", (cur & 3) as u32 * 90, if cur & MIRROR != 0 { ", mirrored" } else { "" }));
@@ -2399,10 +2725,7 @@ fn norm(lo: [f32; 2], hi: [f32; 2]) -> ([f32; 2], [f32; 2]) {
 impl App {
     /// Handles of the single selected field, image or text: (what, point).
     pub(crate) fn selection_handles(&self) -> Vec<(ResizeWhat, [f32; 2])> {
-        if self.has_multi_selection() {
-            return vec![];
-        }
-        match self.sel {
+        match self.selection_snapshot().single() {
             Some(Sel::Field(id)) => match self.project.fields.get(&id) {
                 Some(f) => {
                     let (lo, hi) = norm(f.lo, f.hi);

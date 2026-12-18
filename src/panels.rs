@@ -139,7 +139,7 @@ impl App {
                 icons::ribbon_sep(ui, pal.border);
 
                 // Group 7: Align & Distribute (PowerPoint-style)
-                let sel_n = self.selected_gates().len();
+                let sel_n = self.selection_snapshot().gates.len();
                 let can_align = has_sheet && sel_n >= 2;
                 let can_dist = has_sheet && sel_n >= 3;
                 for (ico, lbl, tip, mode, en) in [
@@ -242,8 +242,8 @@ impl App {
                     if ui.button("Renumber Devices").on_hover_text("Add-ons ▸ Rename device designation").clicked() {
                         self.renumber_devices();
                     }
-                    if ui.add_enabled(self.hi_net.is_some(), egui::Button::new("Reset Highlight")).clicked() {
-                        self.hi_net = None;
+                    if ui.add_enabled(!self.hi_nets.is_empty() || !self.hi_gates.is_empty(), egui::Button::new("Reset Highlight")).clicked() {
+                        self.clear_highlight();
                     }
                     if ui.button("Wire Labels…").clicked() {
                         self.ribbon_panel = RibbonPanel::WireNum;
@@ -380,7 +380,7 @@ impl App {
                     ui.checkbox(&mut self.crosshair, "Crosshairs");
                 }
                 Tool::Select => {
-                    let sel_gates = self.selected_gates();
+                    let sel_gates = self.selection_snapshot().gates;
                     if sel_gates.len() >= 2 {
                         pill(ui, &format!("{} DEVICES", sel_gates.len()));
                         let can_dist = sel_gates.len() >= 3;
@@ -457,12 +457,12 @@ impl App {
                                     self.project.touch();
                                 }
                             }
-                            let hi = self.hi_net.is_some();
+                            let potential = self.derived.wirenet_of_wire.get(&w).and_then(|k| self.derived.wirenets.get(*k)).map(|net| net.potential);
+                            let hi = potential.is_some_and(|k| self.hi_nets.contains(&k));
                             if ui.button(if hi { "Clear Highlight" } else { "Highlight Net (F6)" }).clicked() {
-                                if hi {
-                                    self.hi_net = None;
-                                } else if let Some(k) = self.derived.wirenet_of_wire.get(&w) {
-                                    self.hi_net = Some(self.derived.wirenets[*k].potential);
+                                // Toggle this wire's potential only; other highlighted signals stay intact.
+                                if let Some(k) = potential {
+                                    self.toggle_signal_highlight_member(k);
                                 }
                             }
                             if ui.button("Delete").clicked() {
@@ -803,7 +803,7 @@ impl App {
             }
         }
         if let Some((k, was)) = act {
-            self.hi_net = if was { None } else { Some(k) };
+            self.set_signal_highlight_member(k, !was);
         }
     }
 
@@ -813,7 +813,7 @@ impl App {
         let w = ui.available_width();
         let (rect, r) = ui.allocate_exact_size(vec2(w.max(200.0), 19.0), Sense::click());
         let p = ui.painter();
-        if self.hi_net == Some(k) {
+        if self.hi_nets.contains(&k) {
             p.rect_filled(rect, 3.0, pal.ok_soft);
             p.line_segment([rect.left_top() + vec2(1.0, 2.0), rect.left_bottom() + vec2(1.0, -2.0)], Stroke::new(2.0, pal.ok));
         } else if r.hovered() {
@@ -825,15 +825,14 @@ impl App {
         p.text(pos2(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, format!("{n} pins"), FontId::proportional(11.0), pal.muted);
         let r = r.on_hover_text(format!("Click to highlight signal {name} ({n} pins)"));
         if r.clicked() {
-            *act = Some((k, self.hi_net == Some(k)));
+            *act = Some((k, self.hi_nets.contains(&k)));
         }
         r.context_menu(|ui| {
             if crate::menus::item(ui, "Highlight", "", true) {
                 *act = Some((k, false));
             }
-            if crate::menus::item(ui, "Highlight Conductor Logic Lines of Signal", "F6", true) {
-                *act = Some((k, false));
-            }
+            // G82: no conductor-logic-line view exists; never alias this label to net highlighting.
+            crate::menus::planned(ui, "Highlight Conductor Logic Lines of Signal", "F6");
             crate::menus::planned(ui, "Place", "");
             crate::menus::planned(ui, "Signal Format...", "");
             crate::menus::planned(ui, "Signal Properties...", "");
@@ -1636,7 +1635,7 @@ impl App {
     /// texts selected it changes them (one undo step per change); otherwise it sets the look of
     /// the next text inserted.
     pub(crate) fn text_format_bar(&mut self, ui: &mut egui::Ui) {
-        let sel = self.selected_texts();
+        let sel = self.selection_snapshot().texts;
         let (mut st, mut h) = match sel.first().and_then(|t| self.project.texts.get(t)) {
             Some(t) => (t.style, t.h),
             None => (self.text_style, self.text_h),

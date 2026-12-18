@@ -6,6 +6,7 @@ use crate::app::*;
 use crate::engine;
 use crate::geom::{mirror_x, mirror_y};
 use crate::model::*;
+use crate::reports;
 use eframe::egui;
 
 /// One menu entry; returns true when clicked (and closes the menu).
@@ -63,10 +64,29 @@ pub(crate) fn check(ui: &mut egui::Ui, label: &str, shortcut: &str, on: &mut boo
 }
 
 impl App {
+    /// Shared Format / canvas alignment entries (G77).  The handler and both
+    /// menus use the same modes and full-selection thresholds.
+    pub(crate) fn align_menu(&mut self, ui: &mut egui::Ui) {
+        let selection = self.selection_snapshot();
+        let n_gates = selection.gates.len();
+        for (index, mode) in AlignMode::ALL.into_iter().enumerate() {
+            if index == 3 || index == 6 {
+                ui.separator();
+            }
+            if item(ui, mode.label(), "", n_gates >= mode.min_selection()) {
+                self.align_selected(mode);
+            }
+        }
+    }
+
     pub(crate) fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let has_sheet = self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some();
-        let gate = has_sheet && matches!(self.sel, Some(Sel::Gate(_)));
-        let any = has_sheet && self.sel.is_some();
+        let selection = self.selection_snapshot();
+        let gates_only = has_sheet && selection.gates_only();
+        let deletable = has_sheet && selection.deletable();
+        let movable = has_sheet && selection.movable();
+        let single = has_sheet && selection.len() == 1;
+        let single_gate = has_sheet && selection.single_gate();
         let pal = self.palette();
         egui::MenuBar::new().ui(ui, |ui| {
             let (badge_rect, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
@@ -124,8 +144,9 @@ impl App {
                     }
                 });
                 ui.menu_button("Export", |ui| {
-                    planned(ui, "Drawing...", "");
-                    planned(ui, "DXF/DWG...", "");
+                    planned(ui, "Drawing Export... (writer not implemented)", "");
+                    planned(ui, "DXF/DWG Export... (not implemented; DXF import only)", "");
+                    planned(ui, "E3 Project (.e3s) Export... (writer not implemented)", "");
                     if item(ui, "PDF...", "", true) {
                         self.export_pdf();
                     }
@@ -159,51 +180,54 @@ impl App {
                     self.do_redo();
                 }
                 ui.separator();
-                if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gate) {
+                if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gates_only) {
                     self.cut_selection();
                 }
-                if item(ui, "Copy", &crate::keymap::label(crate::keymap::Cmd::Copy), gate) {
+                if item(ui, "Copy", &crate::keymap::label(crate::keymap::Cmd::Copy), gates_only) {
                     self.copy_selection();
                 }
                 if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                     self.start_paste();
                 }
                 planned(ui, "Paste Extended", "Ctrl+Shift+V");
-                if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gate) && self.copy_selection() {
+                if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gates_only) && self.copy_selection() {
                     self.start_paste();
                 }
                 ui.separator();
-                if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), gate) {
+                if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), movable) {
                     self.start_follow_move();
                 }
-                if item(ui, "Modify", "", any) {
-                    self.open_props_for_sel();
+                if item(ui, "Modify", "", single) {
+                    self.modify_selected();
                 }
-                if item(ui, "Delete", "Delete", any) {
+                if item(ui, "Delete", "Delete", deletable) {
                     self.delete_selected();
                 }
-                if item(ui, "Unconnect Keep Signals", "", gate) {
+                if item(ui, "Unconnect Keep Signals", "", gates_only) {
                     self.unconnect_selected();
                 }
-                // not built yet: it did the same as "Keep Signals"
-                planned(ui, "Unconnect Delete Signals", "");
+                if item(ui, "Unconnect Delete Signals", "", gates_only) {
+                    self.unconnect_delete_selected();
+                }
                 planned(ui, "Unconnect Conductors/Hoses/Tubes", "");
-                ui.add_enabled_ui(false, |ui| {
-                    ui.menu_button("Node", |_ui| {});
-                });
-                planned(ui, "Adjust Segment Length", "");
-                planned(ui, "Rotate Branch", "");
+                if show_planned() {
+                    ui.menu_button("Node", |ui| {
+                        planned(ui, "Node", "");
+                        planned(ui, "Adjust Segment Length", "");
+                        planned(ui, "Rotate Branch", "");
+                    });
+                }
                 ui.separator();
-                if item(ui, "Rotate", "R", gate) {
+                if item(ui, "Rotate", "R", gates_only) {
                     self.rotate_selected();
                 }
-                if item(ui, "Mirror on X-axis", "X", gate) {
+                if item(ui, "Mirror on X-axis", "X", gates_only) {
                     self.orient(mirror_x);
                 }
-                if item(ui, "Mirror on Y-axis", "Y", gate) {
+                if item(ui, "Mirror on Y-axis", "Y", gates_only) {
                     self.orient(mirror_y);
                 }
-                if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), gate) {
+                if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), single_gate) {
                     self.show_rotdlg = true;
                 }
                 planned(ui, "Change Signals on Selected Pins", "Ctrl+W");
@@ -225,9 +249,8 @@ impl App {
                 if item(ui, "Search...", "F3", true) {
                     self.show_search = true;
                 }
-                if item(ui, "Reset Highlight", "Shift+F3", self.hi_net.is_some() || !self.hi_gates.is_empty()) {
-                    self.hi_net = None;
-                    self.hi_gates.clear();
+                if item(ui, "Reset Highlight", "Shift+F3", !self.hi_nets.is_empty() || !self.hi_gates.is_empty()) {
+                    self.clear_highlight();
                 }
             });
             ui.menu_button("View", |ui| {
@@ -257,9 +280,11 @@ impl App {
                     crate::app::set_high_res_images(hr);
                     crate::prefs::store("high_res_images", &hr);
                 }
-                ui.add_enabled_ui(false, |ui| {
-                    ui.menu_button("Logic Lines", |_ui| {});
-                });
+                if show_planned() {
+                    ui.menu_button("Logic Lines", |ui| {
+                        planned(ui, "Highlight Conductor Logic Lines of Signal", "F6");
+                    });
+                }
                 ui.separator();
                 ui.menu_button("Project Windows", |ui| {
                     if item(ui, "Sheet", "", true) {
@@ -291,14 +316,16 @@ impl App {
                 if item(ui, "Options...", "", true) {
                     self.options_dialog = Some(Default::default());
                 }
-                ui.add_enabled_ui(false, |ui| {
-                    ui.menu_button("Sheet Overview Windows", |_ui| {});
-                });
+                if show_planned() {
+                    ui.menu_button("Sheet Overview Windows", |ui| {
+                        planned(ui, "Sheet Overview", "");
+                    });
+                }
                 if item(ui, "Signal Tree", "", true) {
                     self.left_tab = LeftTab::Signals;
                 }
                 ui.separator();
-                if item(ui, "Properties", "", any) {
+                if item(ui, "Properties", "", single) {
                     self.open_props_for_sel();
                 }
                 planned(ui, "DB Object Relations", "");
@@ -306,21 +333,23 @@ impl App {
                 check(ui, "Preview Window", "", &mut self.show_preview);
                 planned(ui, "3D Preview Window", "");
                 if item(ui, "Device Table", "", true) {
-                    self.show_device_table = true;
+                    self.open_device_table(None);
                 }
                 if item(ui, "Sheet Table", "", true) {
-                    self.open_report(crate::app::REPORT_SHEETS);
+                    self.open_report(ReportKind::Contents);
                 }
                 planned(ui, "Pin Table", "");
                 if item(ui, "Connection Table", "", true) {
-                    self.open_report(crate::app::REPORT_WIRES);
+                    self.open_report(ReportKind::Connections);
                 }
-                planned(ui, "Cabling Table", "");
+                if item(ui, "Cabling Table", "", true) {
+                    self.open_report(ReportKind::Cables);
+                }
                 if item(ui, "Terminal Table", "", true) {
-                    self.open_report(crate::app::REPORT_TERMINALS);
+                    self.open_report(ReportKind::Terminals);
                 }
                 if item(ui, "Bill of Material", "", true) {
-                    self.open_report(crate::app::REPORT_BOM);
+                    self.open_report(ReportKind::Bom);
                 }
                 check(ui, "Status Bar", "", &mut self.show_status);
                 let mut l = self.layout;
@@ -425,15 +454,18 @@ impl App {
                 }
                 planned(ui, "Reconnect Connection", "");
                 planned(ui, "Connect Open End", "");
-                ui.add_enabled_ui(has_sheet, |ui| {
+                let route_both = has_sheet && self.project.has_autoconnect_candidates(self.cur_sheet, true, true);
+                let route_vertical = has_sheet && self.project.has_autoconnect_candidates(self.cur_sheet, true, false);
+                let route_horizontal = has_sheet && self.project.has_autoconnect_candidates(self.cur_sheet, false, true);
+                ui.add_enabled_ui(route_both || route_vertical || route_horizontal, |ui| {
                     ui.menu_button("Autoconnect", |ui| {
-                        if item(ui, "Inside Area", "", true) {
+                        if item(ui, "Inside Area", "", route_both) {
                             self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
                         }
-                        if item(ui, "Inside Area Vertical", "", true) {
+                        if item(ui, "Inside Area Vertical", "", route_vertical) {
                             self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
                         }
-                        if item(ui, "Inside Area Horizontal", "", true) {
+                        if item(ui, "Inside Area Horizontal", "", route_horizontal) {
                             self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
                         }
                     });
@@ -442,7 +474,6 @@ impl App {
                 planned(ui, "Default Hose/Tube", "");
                 planned(ui, "Update connector pin terminal", "");
                 planned(ui, "Cable...", "");
-                planned(ui, "Node", "");
                 planned(ui, "Template Symbol", "/");
                 ui.separator();
                 if item(ui, "Signal Reference (outgoing)", "", has_sheet) {
@@ -459,52 +490,23 @@ impl App {
                 planned(ui, "File...", "");
             });
             ui.menu_button("Format", |ui| {
-                let n_gates = self.selected_gates().len();
-                ui.add_enabled_ui(has_sheet && n_gates >= 2, |ui| {
-                    ui.menu_button("Align", |ui| {
-                        for mode in [
-                            crate::model::AlignMode::Left,
-                            crate::model::AlignMode::CenterH,
-                            crate::model::AlignMode::Right,
-                        ] {
-                            if item(ui, mode.label(), "", true) {
-                                self.align_selected(mode);
-                            }
-                        }
-                        ui.separator();
-                        for mode in [
-                            crate::model::AlignMode::Top,
-                            crate::model::AlignMode::MiddleV,
-                            crate::model::AlignMode::Bottom,
-                        ] {
-                            if item(ui, mode.label(), "", true) {
-                                self.align_selected(mode);
-                            }
-                        }
-                        ui.separator();
-                        for mode in [
-                            crate::model::AlignMode::DistributeH,
-                            crate::model::AlignMode::DistributeV,
-                        ] {
-                            if item(ui, mode.label(), "", n_gates >= 3) {
-                                self.align_selected(mode);
-                            }
-                        }
-                    });
+                let n_gates = selection.gates.len();
+                ui.add_enabled_ui(gates_only && n_gates >= 2, |ui| {
+                    ui.menu_button("Align", |ui| self.align_menu(ui));
                 });
                 ui.separator();
-                if item(ui, "Connection Properties...", "", matches!(self.sel, Some(Sel::Wire(_)))) {
+                if item(ui, "Connection Properties...", "", matches!(selection.single(), Some(Sel::Wire(_)))) {
                     self.open_props_for_sel();
                 }
                 planned(ui, "Assembly Properties...", "");
-                if item(ui, "Device Properties...", "", gate) {
+                if item(ui, "Device Properties...", "", single_gate) {
                     self.open_props_for_sel();
                 }
                 planned(ui, "Symbol Properties...", "");
-                if item(ui, "Text Properties...", "", matches!(self.sel, Some(Sel::Text(_)))) {
+                if item(ui, "Text Properties...", "", matches!(selection.single(), Some(Sel::Text(_)))) {
                     self.open_props_for_sel();
                 }
-                if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
+                if item(ui, "Graphic Properties...", "", matches!(selection.single(), Some(Sel::Image(_) | Sel::Shape(_)))) {
                     self.open_props_for_sel();
                 }
                 if item(ui, "Sheet Properties...", "", has_sheet) {
@@ -514,7 +516,7 @@ impl App {
                 if item(ui, "Properties of Selected Sheets...", "", has_sheet || !self.sheet_sel.is_empty()) {
                     self.open_multi_sheet_props();
                 }
-                if item(ui, "Field Properties...", "", matches!(self.sel, Some(Sel::Field(_)))) {
+                if item(ui, "Field Properties...", "", matches!(selection.single(), Some(Sel::Field(_)))) {
                     self.open_props_for_sel();
                 }
                 planned(ui, "Signal Class Properties...", "");
@@ -541,7 +543,7 @@ impl App {
                 });
                 ui.separator();
                 if item(ui, "Device Table...", "", true) {
-                    self.show_device_table = true;
+                    self.open_device_table(None);
                 }
             });
             ui.menu_button("Tools", |ui| {
@@ -564,25 +566,25 @@ impl App {
                     self.regenerate_reports(true);
                 }
                 ui.menu_button("Reports", |ui| {
+                    ui.menu_button("Open", |ui| {
+                        for kind in ReportKind::ALL {
+                            if item(ui, kind.title(), "", true) {
+                                self.open_report(kind);
+                            }
+                        }
+                    });
                     // Sheet: the lists as sheets of the project (inserted again = brought up to date)
                     ui.menu_button("Sheet", |ui| {
-                        for (label, k) in [
-                            ("Contents", ReportKind::Contents),
-                            ("Bill of Material", ReportKind::Bom),
-                            ("Connections", ReportKind::Connections),
-                            ("Terminals", ReportKind::Terminals),
-                            ("Devices", ReportKind::Devices),
-                            ("Modifications", ReportKind::Changes),
-                        ] {
-                            if item(ui, label, "", true) {
-                                if k == ReportKind::Terminals {
+                        for kind in ReportKind::ALL {
+                            if item(ui, kind.title(), "", true) {
+                                // the terminal plan asks for its strips and layout first
+                                if kind == ReportKind::Terminals {
                                     self.open_terminal_plan_dialog();
                                 } else {
-                                    self.insert_report_sheets(k);
+                                    self.insert_report_sheets(kind);
                                 }
                             }
                         }
-                        planned(ui, "Cables", "");
                         planned(ui, "Hoses/Tubes", "");
                         ui.separator();
                         if item(ui, "Update All Report Sheets", "", true) {
@@ -594,21 +596,18 @@ impl App {
                             self.export_csv();
                         }
                     });
-                    ui.add_enabled_ui(false, |ui| {
-                        ui.menu_button("Word", |_ui| {});
-                        ui.menu_button("Access", |_ui| {});
-                    });
+                    if show_planned() {
+                        ui.menu_button("Word", |ui| {
+                            planned(ui, "Export Report to Word...", "");
+                        });
+                        ui.menu_button("Access", |ui| {
+                            planned(ui, "Export Report to Access...", "");
+                        });
+                    }
                     ui.menu_button("ASCII", |ui| {
-                        for (i, n) in [
-                            (crate::app::REPORT_BOM, "Bill of Material"),
-                            (crate::app::REPORT_DEVICES, "Device List"),
-                            (crate::app::REPORT_WIRES, "Connection List"),
-                            (crate::app::REPORT_PANEL_WIRING, "Panel Wiring List"),
-                            (crate::app::REPORT_TERMINALS, "Terminal Plan"),
-                            (crate::app::REPORT_SHEETS, "Table of Contents"),
-                        ] {
-                            if item(ui, n, "", true) {
-                                self.open_report(i);
+                        for kind in ReportKind::ALL {
+                            if item(ui, kind.title(), "", true) {
+                                self.export_ascii_report(kind);
                             }
                         }
                     });
@@ -648,9 +647,11 @@ impl App {
                         self.insert_report_sheets(ReportKind::Bom);
                     }
                 });
-                ui.add_enabled_ui(false, |ui| {
-                    ui.menu_button("Labeling systems", |_ui| {});
-                });
+                if show_planned() {
+                    ui.menu_button("Labeling systems", |ui| {
+                        planned(ui, "Labeling Settings...", "");
+                    });
+                }
                 ui.menu_button("PLC Interface", |ui| {
                     if item(ui, "I/O Table...", "", true) {
                         self.plc_dialog = Some(Default::default());
@@ -859,9 +860,57 @@ impl App {
         });
     }
 
-    pub(crate) fn open_report(&mut self, tab: usize) {
+    pub(crate) fn open_report(&mut self, tab: ReportKind) {
         self.report_tab = tab;
+        self.report_scope = None;
         self.show_reports = true;
+    }
+
+    /// Open a report for exactly the tree node that invoked it (G81).
+    pub(crate) fn open_report_scoped(&mut self, tab: ReportKind, scope: ProjectScope) {
+        if !matches!(tab, ReportKind::Terminals | ReportKind::Devices) {
+            self.log("W - This report does not support an invoked-object scope");
+            return;
+        }
+        let empty = match tab {
+            ReportKind::Terminals => reports::terminals_scoped(&self.project, &self.derived, &scope).rows.is_empty(),
+            ReportKind::Devices => reports::devices_scoped(&self.project, &scope).rows.is_empty(),
+            _ => false,
+        };
+        if empty {
+            self.log("W - Invoked report scope has no matching objects; the report will stay empty");
+        }
+        self.report_tab = tab;
+        self.report_scope = Some(scope);
+        self.show_reports = true;
+    }
+
+    pub(crate) fn open_device_table(&mut self, scope: Option<ProjectScope>) {
+        let empty = scope.as_ref().map(|scope| reports::devices_scoped(&self.project, scope).rows.is_empty()).unwrap_or(false);
+        if empty {
+            self.log("W - Invoked Device Table scope has no matching devices; the table will stay empty");
+        }
+        self.devtable_scope = scope;
+        self.devtable_sel.clear();
+        self.show_device_table = true;
+    }
+
+    /// Tables shown by the currently open report dialog. A scoped invocation exposes only
+    /// its own report kind, so another tab cannot silently show unscoped project data.
+    pub(crate) fn open_report_tables(&self) -> std::collections::BTreeMap<ReportKind, reports::Table> {
+        let Some(scope) = &self.report_scope else { return self.all_reports() };
+        let table = match self.report_tab {
+            ReportKind::Terminals => reports::terminals_scoped(&self.project, &self.derived, scope),
+            ReportKind::Devices => reports::devices_scoped(&self.project, scope),
+            _ => {
+                // Keep the dialog usable if its tab was changed programmatically or stale
+                // state arrives, but never turn a scoped invocation into a project report.
+                let mut table = reports::table(&self.project, &self.derived, self.report_tab);
+                table.rows.clear();
+                table
+            }
+        };
+        [(self.report_tab, table)].into_iter().collect()
     }
 
     /// Add-ons → Create Cover Sheet: make sure the project starts with a cover sheet (its
@@ -890,11 +939,14 @@ impl App {
             return;
         }
         resp.context_menu(|ui| {
-            let gate = matches!(self.sel, Some(Sel::Gate(_)));
-            let wire = matches!(self.sel, Some(Sel::Wire(_)));
-            let any = self.sel.is_some();
+            let selection = self.selection_snapshot();
+            let gates_only = selection.gates_only();
+            let deletable = selection.deletable();
+            let movable = selection.movable();
+            let single_gate = selection.single_gate();
+            let signal_sel = selection.signal_objects_only();
             // a signal reference: no component commands, but Connect to
-            let sig_dev = match self.sel {
+            let sig_dev = match selection.single() {
                 Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|x| x.device).filter(|d| self.project.devices.get(d).and_then(|x| self.project.device_comp(x)).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false)),
                 _ => None,
             };
@@ -917,18 +969,18 @@ impl App {
                 }
                 ui.separator();
             }
-            let comp_gate = gate && sig_dev.is_none();
-            if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gate) {
+            let comp_gate = single_gate && sig_dev.is_none();
+            if item(ui, "Cut", &crate::keymap::label(crate::keymap::Cmd::Cut), gates_only) {
                 self.cut_selection();
             }
-            if item(ui, "Copy", &crate::keymap::label(crate::keymap::Cmd::Copy), gate) {
+            if item(ui, "Copy", &crate::keymap::label(crate::keymap::Cmd::Copy), gates_only) {
                 self.copy_selection();
             }
             if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                 self.start_paste();
             }
             planned(ui, "Paste Extended", "Ctrl+Shift+V");
-            if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gate) && self.copy_selection() {
+            if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gates_only) && self.copy_selection() {
                 self.start_paste();
             }
             ui.separator();
@@ -943,27 +995,28 @@ impl App {
             }
             planned(ui, "Open Referenced Sheets Read-Only", "");
             ui.separator();
-            if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), gate) {
+            if item(ui, "Move (Rotate)", &crate::keymap::label(crate::keymap::Cmd::FollowMove), movable) {
                 self.start_follow_move();
             }
-            ui.add_enabled_ui(gate, |ui| {
-                ui.menu_button("Align objects", |ui| {
-                    if item(ui, "Rotate", "R", true) {
-                        self.orient(crate::geom::rot_next);
-                    }
-                    if item(ui, "Mirror on X-axis", "X", true) {
-                        self.orient(mirror_x);
-                    }
-                    if item(ui, "Mirror on Y-axis", "Y", true) {
-                        self.orient(mirror_y);
-                    }
-                    if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), true) {
-                        self.show_rotdlg = true;
-                    }
-                });
+            let n_gates = selection.gates.len();
+            ui.add_enabled_ui(n_gates >= 2, |ui| {
+                ui.menu_button("Align objects", |ui| self.align_menu(ui));
             });
+            // rotate and mirror stay on the right-click menu (touch has no R / X / Y keys)
+            if item(ui, "Rotate", "R", gates_only) {
+                self.rotate_selected();
+            }
+            if item(ui, "Mirror on X-axis", "X", gates_only) {
+                self.orient(mirror_x);
+            }
+            if item(ui, "Mirror on Y-axis", "Y", gates_only) {
+                self.orient(mirror_y);
+            }
+            if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), single_gate) {
+                self.show_rotdlg = true;
+            }
             // U21: shapes and images in front of or behind the drawing
-            let layered = !self.selected_shapes().is_empty() || !self.selected_images().is_empty();
+            let layered = selection.layered_only();
             ui.add_enabled_ui(layered, |ui| {
                 ui.menu_button("Display Order", |ui| {
                     for (label, how) in [
@@ -979,42 +1032,45 @@ impl App {
                 });
             });
             ui.separator();
-            if item(ui, "Delete", "Delete", any) {
+            if item(ui, "Delete", "Delete", deletable) {
                 self.delete_selected();
             }
             planned(ui, "Lock Objects", "Ctrl+L");
-            if item(ui, "Unconnect Keep Signal", "", gate) {
+            if item(ui, "Unconnect Keep Signal", "", gates_only) {
                 self.unconnect_selected();
             }
-            if item(ui, "Unconnect Delete Signal", "", gate) {
-                self.unconnect_selected();
+            if item(ui, "Unconnect Delete Signal", "", gates_only) {
+                self.unconnect_delete_selected();
             }
-            ui.menu_button("Auto Route", |ui| {
-                if item(ui, "Inside Area", "", true) {
-                    self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
-                }
-                if item(ui, "Inside Area Vertical", "", true) {
-                    self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
-                }
-                if item(ui, "Inside Area Horizontal", "", true) {
-                    self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
-                }
+            let route_both = self.project.has_autoconnect_candidates(self.cur_sheet, true, true);
+            let route_vertical = self.project.has_autoconnect_candidates(self.cur_sheet, true, false);
+            let route_horizontal = self.project.has_autoconnect_candidates(self.cur_sheet, false, true);
+            ui.add_enabled_ui(route_both || route_vertical || route_horizontal, |ui| {
+                ui.menu_button("Auto Route", |ui| {
+                    if item(ui, "Inside Area", "", route_both) {
+                        self.tool = Tool::Autoconnect { vertical: true, horizontal: true, start: None };
+                    }
+                    if item(ui, "Inside Area Vertical", "", route_vertical) {
+                        self.tool = Tool::Autoconnect { vertical: true, horizontal: false, start: None };
+                    }
+                    if item(ui, "Inside Area Horizontal", "", route_horizontal) {
+                        self.tool = Tool::Autoconnect { vertical: false, horizontal: true, start: None };
+                    }
+                });
             });
-            // places the device's next symbol that is not on a sheet yet
-            if comp_gate && item(ui, "Place New Device View...", "", true) {
+            // Places the next not-yet-placed symbol; this is not a cabinet/panel view (G83/G91).
+            if comp_gate && item(ui, "Place Next Unplaced Symbol", "", true) {
                 self.place_next_unplaced();
             }
-            if comp_gate && item(ui, "Highlight all symbols", "", true) {
-                if let Some(dev) = match self.sel { Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device), _ => None } {
-                    self.hi_gates = self.project.device_gates(dev).iter().filter(|x| x.sheet.is_some()).map(|x| x.id).collect();
-                }
+            if item(ui, "Highlight all symbols", "", gates_only) {
+                self.highlight_selected_devices();
             }
             if comp_gate {
                 planned(ui, "Swap Symbol", "");
             }
             // Jump: the other placed symbols of the device (master <-> slaves), or the other
             // occurrences of a signal reference
-            let targets: Vec<(String, Id)> = match self.sel {
+            let targets: Vec<(String, Id)> = match selection.single() {
                 Some(Sel::Gate(g)) if self.project.gates.contains_key(&g) => {
                     let gi = self.project.gates[&g].clone();
                     let dev = self.project.devices.get(&gi.device).cloned();
@@ -1044,6 +1100,7 @@ impl App {
                         if item(ui, label, "", true) {
                             let gi = self.project.gates[id].clone();
                             self.goto_sheet(gi.sheet.unwrap());
+                            self.clear_selection();
                             self.sel = Some(Sel::Gate(*id));
                             self.center_on = Some([gi.x, gi.y]);
                         }
@@ -1051,9 +1108,11 @@ impl App {
                 });
             });
             ui.separator();
-            if item(ui, "Highlight Conductor Logic Lines of Signal", "F6", any) {
+            if item(ui, "Highlight Signal", "F6", signal_sel) {
                 self.highlight_selected_signal();
             }
+            // G82: keep the reference command hidden until a real logic-line view exists.
+            planned(ui, "Highlight Conductor Logic Lines of Signal", "F6");
             planned(ui, "Signal Format...", "");
             ui.separator();
             if sig_dev.is_none() {
@@ -1064,25 +1123,22 @@ impl App {
                 self.checkpoint();
                 self.props = Some(Props::Sheet(self.cur_sheet));
             }
-            let is_term = match self.sel {
-                Some(Sel::Gate(g)) => self.project.gates.get(&g).and_then(|g| self.project.devices.get(&g.device)).and_then(|d| self.project.device_comp(d)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false),
-                _ => false,
-            };
-            if is_term && item(ui, "Cabling Table...", "", true) {
-                self.open_report(crate::app::REPORT_TERMINALS);
+            if item(ui, "Cabling Table...", "", true) {
+                self.open_report(ReportKind::Cables);
             }
-            if item(ui, "Connection Properties...", "", wire) {
+            if item(ui, "Connection Properties...", "", matches!(selection.single(), Some(Sel::Wire(_)))) {
                 self.open_props_for_sel();
             }
-            if sig_dev.is_none() && item(ui, "Device Properties...", "", gate) {
+            if sig_dev.is_none() && item(ui, "Device Properties...", "", single_gate) {
                 self.open_props_for_sel();
             }
-            if item(ui, "Graphic Properties...", "", matches!(self.sel, Some(Sel::Image(_)))) {
+            if item(ui, "Graphic Properties...", "", matches!(selection.single(), Some(Sel::Image(_) | Sel::Shape(_)))) {
                 self.open_props_for_sel();
             }
-            // U9: a selected field's outline colour and line style
-            if let Some(Sel::Field(fid)) = self.sel {
-                if item(ui, "Field Properties...", "", true) {
+            // U9: a field-only selection shares its outline colour and line style.
+            if selection.fields_only() {
+                let fid = selection.fields[0];
+                if item(ui, "Field Properties...", "", matches!(selection.single(), Some(Sel::Field(_)))) {
                     self.open_props_for_sel();
                 }
                 ui.menu_button("Field Line Style", |ui| {
@@ -1090,8 +1146,8 @@ impl App {
                     for s in LineStyle::ALL {
                         if ui.radio(cur == s, s.label()).clicked() {
                             self.checkpoint();
-                            for id in self.selected_fields() {
-                                if let Some(f) = self.project.fields.get_mut(&id) {
+                            for id in &selection.fields {
+                                if let Some(f) = self.project.fields.get_mut(id) {
                                     f.style = s;
                                 }
                             }
@@ -1114,8 +1170,8 @@ impl App {
                     for (name, c) in colours {
                         if ui.radio(cur == c, name).clicked() {
                             self.checkpoint();
-                            for id in self.selected_fields() {
-                                if let Some(f) = self.project.fields.get_mut(&id) {
+                            for id in &selection.fields {
+                                if let Some(f) = self.project.fields.get_mut(id) {
                                     f.color = c;
                                 }
                             }

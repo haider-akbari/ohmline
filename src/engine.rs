@@ -499,9 +499,15 @@ pub fn compute(p: &Project) -> Derived {
     let mut by_sig: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, pp) in pins.iter().enumerate() {
         if let Some(d) = p.devices.get(&pp.device) {
-            // a reference without a name yet joins nothing
-            if !d.name.is_empty() && p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+            let is_ref = p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+            // A reference without a name yet joins nothing.  Explicit pin assignments use
+            // the same signal identity across sheets, but do not join physical wire nets.
+            if is_ref && !d.name.is_empty() {
                 by_sig.entry(d.name.clone()).or_default().push(i);
+            } else if !is_ref {
+                if let Some(signal) = d.pin_signals.get(&pp.pin_no).filter(|s| !s.is_empty()) {
+                    by_sig.entry(signal.clone()).or_default().push(i);
+                }
             }
         }
     }
@@ -546,8 +552,13 @@ pub fn compute(p: &Project) -> Derived {
         let mut names: BTreeSet<String> = BTreeSet::new();
         for &i in &potl.pins {
             if let Some(d) = p.devices.get(&pins[i].device) {
-                if !d.name.is_empty() && p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+                let is_ref = p.device_comp(d).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+                if is_ref && !d.name.is_empty() {
                     names.insert(d.name.clone());
+                } else if !is_ref {
+                    if let Some(signal) = d.pin_signals.get(&pins[i].pin_no).filter(|s| !s.is_empty()) {
+                        names.insert(signal.clone());
+                    }
                 }
             }
         }
@@ -834,7 +845,13 @@ pub fn sig_connect_candidates(p: &Project, id: Id) -> Vec<(Id, String)> {
 /// A signal name no reference uses yet: S1, S2, ...
 fn fresh_signal_name(p: &Project) -> String {
     // names in switched-off options too: switching one back on would join the two signals
-    let used: BTreeSet<&str> = p.devices.values().chain(p.options.iter().flat_map(|o| o.parked.devices.iter())).map(|d| d.name.as_str()).collect();
+    let mut used: BTreeSet<&str> = p.devices.values().chain(p.options.iter().flat_map(|o| o.parked.devices.iter())).map(|d| d.name.as_str()).collect();
+    used.extend(
+        p.devices
+            .values()
+            .chain(p.options.iter().flat_map(|o| o.parked.devices.iter()))
+            .flat_map(|d| d.pin_signals.values().map(String::as_str)),
+    );
     (1..).map(|n| format!("S{n}")).find(|n| !used.contains(n.as_str())).unwrap()
 }
 
@@ -879,15 +896,30 @@ pub fn sync_signal_refs(p: &mut Project, d: &Derived) -> bool {
         let mut fixed: BTreeSet<String> = BTreeSet::new();
         let mut auto: BTreeSet<String> = BTreeSet::new();
         for &k in &d.potentials[pot].pins {
-            let Some(o) = p.devices.get(&d.pins[k].device) else { continue };
-            if o.id == id || o.name.is_empty() || o.sig_link == Some(id) || sig_dir(p, o).is_none() {
+            let pp = &d.pins[k];
+            let Some(o) = p.devices.get(&pp.device) else { continue };
+            if o.id == id || o.sig_link == Some(id) {
+                continue;
+            }
+            let dir = sig_dir(p, o);
+            if dir.is_none() {
+                // An explicit ordinary-pin assignment is a fixed signal name for an
+                // automatic reference sitting on the same potential (G76).
+                if let Some(signal) = o.pin_signals.get(&pp.pin_no).filter(|s| !s.is_empty()) {
+                    if signal != &cur {
+                        fixed.insert(signal.clone());
+                    }
+                }
+                continue;
+            }
+            if o.name.is_empty() {
                 continue;
             }
             // the TO's own partners (same name on other pages) carry no news
-            if o.name == cur && sig_dir(p, o) == Some(SigDir::From) && !o.sig_auto {
+            if o.name == cur && dir == Some(SigDir::From) && !o.sig_auto {
                 continue;
             }
-            if o.sig_auto && sig_dir(p, o) == Some(SigDir::To) {
+            if o.sig_auto && dir == Some(SigDir::To) {
                 auto.insert(o.name.clone());
             } else if o.name != cur {
                 fixed.insert(o.name.clone());
@@ -2398,6 +2430,77 @@ mod tests {
     }
 
     // ── gap-log regression tests (docs/ohmline-gap-log.md) ──
+
+    #[test]
+    fn g76_unconnect_keep_and_delete_signals_preserve_remaining_schematic_connections() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let sheet = p.add_sheet("G76", "Unconnect signals", DocType::Schematic);
+        let mut gates = vec![];
+        for x in [400.0, 450.0, 500.0] {
+            let device = p.create_device("LMP-24V-GN", 1).unwrap();
+            let gid = p.device_gates(device)[0].id;
+            let gate = p.gates.get_mut(&gid).unwrap();
+            gate.sheet = Some(sheet);
+            gate.x = x;
+            gate.y = 300.0;
+            gates.push(gid);
+        }
+        let pins = pin_points(&p);
+        let pos = |gid: Id| pins.iter().find(|pp| pp.gate == gid && pp.node_no == 1).unwrap().pos;
+        p.add_wire_path(sheet, &[pos(gates[0]), pos(gates[1])]);
+        p.add_wire_path(sheet, &[pos(gates[1]), pos(gates[2])]);
+        let first_pin = pins.iter().find(|pp| pp.gate == gates[0] && pp.node_no == 1).unwrap().pin_no;
+        let first_device = p.gates[&gates[0]].device;
+        p.devices.get_mut(&first_device).unwrap().pin_signals.insert(first_pin, "G76_SIGNAL".into());
+        p.touch();
+
+        let signal_at = |_p: &Project, d: &Derived, gid: Id| {
+            let index = d.pins.iter().position(|pp| pp.gate == gid && pp.node_no == 1).unwrap();
+            d.potentials[d.pot_of_pin[index]].signal.clone()
+        };
+        let before = compute(&p);
+        for gid in &gates {
+            assert_eq!(signal_at(&p, &before, *gid), "G76_SIGNAL");
+        }
+
+        let mut keep = p.clone();
+        assert!(keep.unconnect_with_mode(&[gates[0]], UnconnectMode::KeepSignals) > 0);
+        let kept = compute(&keep);
+        for gid in &gates {
+            assert_eq!(signal_at(&keep, &kept, *gid), "G76_SIGNAL", "Keep must retain every old member's identity");
+        }
+        assert_eq!(keep.devices[&first_device].pin_signals.get(&first_pin).map(String::as_str), Some("G76_SIGNAL"));
+        let encoded = serde_json::to_string(&keep).unwrap();
+        let reopened: Project = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(reopened.devices[&first_device].pin_signals.get(&first_pin).map(String::as_str), Some("G76_SIGNAL"));
+
+        // the name moves to one remaining pin, it is not copied onto every pin
+        let held = |q: &Project| gates[1..].iter().filter(|g| !q.devices[&q.gates[g].device].pin_signals.is_empty()).count();
+        assert_eq!(held(&keep), 1, "one remaining pin carries the name, not all");
+        // Delete Signals on the now unwired symbol clears the kept name (no wire left)
+        assert_eq!(keep.unconnect_with_mode(&[gates[0]], UnconnectMode::DeleteSignals), 1);
+        assert!(!keep.devices[&first_device].pin_signals.contains_key(&first_pin));
+
+        let mut delete = p.clone();
+        assert!(delete.unconnect_with_mode(&[gates[0]], UnconnectMode::DeleteSignals) > 0);
+        assert_eq!(held(&delete), 1);
+        assert!(!delete.devices[&first_device].pin_signals.contains_key(&first_pin));
+        let deleted = compute(&delete);
+        assert_ne!(signal_at(&delete, &deleted, gates[0]), "G76_SIGNAL", "Delete clears the selected pin");
+        assert_eq!(signal_at(&delete, &deleted, gates[1]), "G76_SIGNAL", "the remaining B-C connection keeps its signal");
+        assert_eq!(signal_at(&delete, &deleted, gates[2]), "G76_SIGNAL");
+        let b = deleted.pins.iter().position(|pp| pp.gate == gates[1] && pp.node_no == 1).unwrap();
+        let c = deleted.pins.iter().position(|pp| pp.gate == gates[2] && pp.node_no == 1).unwrap();
+        assert_eq!(deleted.pot_of_pin[b], deleted.pot_of_pin[c]);
+
+        let mut multi = p.clone();
+        assert!(multi.unconnect_with_mode(&gates[..2], UnconnectMode::DeleteSignals) > 0);
+        let multiple = compute(&multi);
+        assert_ne!(signal_at(&multi, &multiple, gates[0]), "G76_SIGNAL");
+        assert_ne!(signal_at(&multi, &multiple, gates[1]), "G76_SIGNAL");
+        assert_eq!(signal_at(&multi, &multiple, gates[2]), "G76_SIGNAL", "an untouched member is never cleared");
+    }
 
     #[test]
     fn g24_connection_rows_keep_their_own_sheet_and_material() {

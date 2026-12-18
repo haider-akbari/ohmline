@@ -27,28 +27,28 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
-    "src/menus.rs": (65, 61),
-    "src/trees.rs": (67, 21),
-    "src/panels.rs": (3, 3),
+    "src/menus.rs": (69, 65),
+    "src/trees.rs": (71, 24),
+    "src/panels.rs": (4, 4),
 }
-EXPECTED_TOTAL = (135, 80)
-EXPECTED_EMPTY = (6, 7)
-EXPECTED_ACTIVE = 56
-EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 2}
+EXPECTED_TOTAL = (144, 86)
+EXPECTED_EMPTY = (0, 0)
+EXPECTED_ACTIVE = 55
+EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 1}
 EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
-    ("src/menus.rs", "menu_bar"): (58, 56),
-    ("src/menus.rs", "e3_context_menu"): (7, 7),
-    ("src/trees.rs", "flatten"): (45, 19),
-    ("src/trees.rs", "device_menu"): (9, 9),
-    ("src/trees.rs", "strip_node"): (13, 8),
-    ("src/panels.rs", "signal_row"): (3, 3),
+    ("src/menus.rs", "menu_bar"): (61, 60),
+    ("src/menus.rs", "e3_context_menu"): (8, 8),
+    ("src/trees.rs", "flatten"): (47, 21),
+    ("src/trees.rs", "device_menu"): (10, 10),
+    ("src/trees.rs", "strip_node"): (14, 9),
+    ("src/panels.rs", "signal_row"): (4, 4),
 }
 
 # id: (priority, scope, primary disposition, classification, evidence)
 # S = source trace, R = E3 reference trace.  No row claims runtime (V) evidence.
 ISSUES = {
-    "G75": ("P0", "Core", "Hide/remove", "Dead UI / menu wiring", "S"),
+    "G75": ("P0", "Core", "Keep planned", "Empty containers replaced with planned entries", "S"),
     "G76": ("P0", "Core", "Implement", "Missing semantics + active miswire", "S+R"),
     "G82": ("P1", "Core", "Implement", "Active duplicate action / missing view", "S+R"),
     "G84":  ("P1", "Core", "Implement", "Partial reuse + missing feature", "S+R"),
@@ -67,7 +67,7 @@ ISSUES = {
     "G97": ("P2", "Core", "Implement", "Missing feature + partial reuse", "S+R"),
     "G101": ("P2", "DBE module", "Hide/remove", "Intentionally unsupported module", "S+R"),
     "G102": ("P2", "Core", "Implement", "Menu wiring + missing registry", "S+R"),
-    "G103": ("P0", "Core", "Hide/remove", "Incorrect export claim / unsupported writer", "S+R"),
+    "G103": ("P0", "Core", "Keep planned", "Honest unsupported-export labels", "S+R"),
     "G104": ("P3", "Multi-user + variants/packages modules", "Hide/remove", "Intentionally unsupported modules", "S+R"),
     "G105": ("P1", "Core", "Implement", "Menu wiring + missing feature", "S+R"),
     "G106": ("P3", "Fluid + formboard + DBE/panel modules", "Hide/remove", "Intentionally unsupported modules / incorrect Core scope", "S+R"),
@@ -106,8 +106,6 @@ LABEL_ISSUES = {
     "Block...": "G135",
     "Cable Duct...": "G91",
     "Cable...": "G89",
-    "Cables": "G89",
-    "Cabling Table": "G87",
     "Calculation": "G116",
     "Change Signals on Selected Pins": "G92",
     "Clipboard Window": "G97",
@@ -116,29 +114,36 @@ LABEL_ISSUES = {
     "Curve Connection": "G96",
     "Customize...": "G102",
     "DB Object Relations": "G101",
-    "DXF/DWG...": "G103",
     "Default Hose/Tube": "G106",
     "Default Wire": "G90",
     "Dimension": "G95",
     "Dimension Properties...": "G95",
+    "Drawing Export... (writer not implemented)": "G103",
+    "DXF/DWG Export... (not implemented; DXF import only)": "G103",
     "Dynamic Symbol": "G135",
-    "Export DXF/DWG...": "G103",
-    "Export Drawing...": "G103",
+    "E3 Project (.e3s) Export... (writer not implemented)": "G103",
+    "Export DXF/DWG... (not implemented; DXF import only)": "G103",
+    "Export Drawing... (writer not implemented)": "G103",
+    "Export Report to Access...": "G116",
+    "Export Report to Word...": "G116",
     "Export as Image...": "G134",
     "File...": "G115",
     "Fluid Settings...": "G106",
     "Group Objects": "G94",  # trees.rs is overridden to G114
     "Group Properties...": "G94",
+    "Highlight Conductor Logic Lines of Signal": "G82",
     "Hoses/Tubes": "G106",
     "Ignore for Cabling Table": "G87",
     "Allow for Cabling Table": "G87",
     "Insert File...": "G115",
+    "Labeling Settings...": "G102",
     "Levels...": "G97",
     "Load Search Configuration...": "G114",
     "Lock Objects": "G94",
     "Lock Structure": "G114",
     "Mark for Hyperlink": "G115",
     "Mount...": "G91",
+    "Next Sheet": "G117",
     "Node": "G106",
     "Object...": "G115",
     "Open Referenced Sheets Read-Only": "G85",
@@ -147,6 +152,7 @@ LABEL_ISSUES = {
     "Pin Table": "G87",
     "Place": "G92",
     "Place New Device View...": "G91",
+    "Previous Sheet": "G117",
     "Print Setup...": "G131",
     "Reconnect Connection": "G96",
     "Reload Settings...": "G105",
@@ -157,6 +163,7 @@ LABEL_ISSUES = {
     "Search Configuration...": "G114",
     "Select Group": "G94",
     "Shared Sheet": "G104",
+    "Sheet Overview": "G97",
     "Signal Class Properties...": "G92",
     "Signal Format...": "G92",
     "Signal Properties...": "G92",
@@ -166,7 +173,6 @@ LABEL_ISSUES = {
     "Symbol Properties...": "G94",
     "Template Symbol": "G135",
     "Unconnect Conductors/Hoses/Tubes": "G106",
-    "Unconnect Delete Signals": "G76",
     "Ungroup Objects": "G94",
     "Update connector pin terminal": "G91",
     "Variant Text...": "G104",
@@ -192,6 +198,7 @@ EMPTY_RELATED = {
 ACTIVE_LABEL_ISSUES = {
     "Unconnect Keep Signals": "G76",
     "Unconnect Keep Signal": "G76",
+    "Unconnect Delete Signals": "G76",
     "Unconnect Delete Signal": "G76",
     "Modify": "G78",
     "Graphic Properties...": "G78",
@@ -200,8 +207,11 @@ ACTIVE_LABEL_ISSUES = {
     "Duplicate": "G84",
     "Adjust Zoom": "G79",
     "Highlight all symbols": "G79",
+    "Highlight Signal": "G79",
     "Highlight Conductor Logic Lines of Signal": "G82",
     "Place New Device View...": "G83",
+    "Place Next Unplaced Symbol": "G83",
+    "Cabling Table": "G80",
     "Cabling Table...": "G83",
     "Inside Area": "G83",
     "Inside Area Vertical": "G83",
@@ -222,9 +232,7 @@ ACTIVE_LABEL_ISSUES = {
     "Create Cable List": "G89",
 }
 ACTIVE_CONTAINER_ISSUES = {
-    "Align objects": "G77",
     "Auto Route": "G83",
-    "ASCII": "G80",
 }
 
 # Reference-led absence checks.  These are not planned-label inventories: an
@@ -610,8 +618,6 @@ def active_issue(file: str, function: str, label: str) -> str | None:
         if function == "flatten":
             return None
         return "G82" if function in ("signal_tree", "signal_row") else "G117"
-    if label == "Highlight Conductor Logic Lines of Signal" and function == "device_menu":
-        return "G79"
     if label in ("Terminal Table", "Terminal Table..."):
         if function == "flatten":
             return "G81"
@@ -972,12 +978,14 @@ def validate_active(rows: list[dict]) -> None:
         raise ValueError("Duplicate guard/body extraction drift")
     if any("copy_selection" in gate for row in duplicates for gate in row["gates"]):
         raise ValueError("Duplicate post-call guard leaked into lexical gates")
-    device_highlight = [row for row in rows if row["context"] == "Device tree › device" and row["label"] == "Highlight Conductor Logic Lines of Signal"]
+    if any(row["label"] == "Highlight Conductor Logic Lines of Signal" for row in rows):
+        raise ValueError("G82: a logic-line label must stay planned until a real logic-line handler exists")
+    device_highlight = [row for row in rows if row["context"] == "Device tree › device" and row["label"] == "Highlight Signal"]
     if len(device_highlight) != 1:
-        raise ValueError("Device conductor-highlight trace drift")
+        raise ValueError("Device signal-highlight trace drift")
     row = device_highlight[0]
-    if row["enabled"] != "!placed.is_empty()" or row["gates"] != ["early return if r.long_touched()"] or "placed.first()" not in row["handler"]:
-        raise ValueError(f"Device conductor-highlight extraction drift: {row}")
+    if row["enabled"] != "!placed.is_empty()" or row["gates"] != ["early return if r.long_touched()"] or "placed.iter()" not in row["handler"] or "placed.first()" in row["handler"]:
+        raise ValueError(f"Device signal-highlight extraction drift: {row}")
 
 
 def generate() -> tuple[str, dict]:
