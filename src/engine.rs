@@ -1833,7 +1833,7 @@ mod tests {
         let s2 = p.sheets[sh(&p, "2")].id;
         let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
         p.gates.get_mut(&gid).unwrap().x += 8.0;
-        let (idx, n) = p.release(ReleaseKind::Modification, "Moved", "QA");
+        let (idx, n) = p.release(ReleaseKind::Modification, "Moved", "QA").unwrap();
         assert_eq!(idx, "1.1");
         assert!(n >= 1);
         let r = p.revisions.last().unwrap();
@@ -1848,7 +1848,7 @@ mod tests {
         let s1 = p.sheets[sh(&p, "1")].clone();
         assert_eq!(p.sheet_history(&s1)[0][0], "1.0");
         // a project release clears the marks
-        p.release(ReleaseKind::Project, "Second issue", "QA");
+        p.release(ReleaseKind::Project, "Second issue", "QA").unwrap();
         assert_eq!(p.revisions.last().unwrap().index(), "2.0");
         assert!(p.change_marks.is_empty());
     }
@@ -1982,7 +1982,7 @@ mod tests {
         let s2 = p.sheets[sh(&p, "2")].id;
         let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
         p.gates.get_mut(&gid).unwrap().x += 8.0;
-        p.release(ReleaseKind::Modification, "Moved", "QA");
+        p.release(ReleaseKind::Modification, "Moved", "QA").unwrap();
         assert!(!p.change_marks.is_empty());
         assert_eq!(p.revisions.last().unwrap().index(), "1.1");
         // marks and modification releases go; the project release stays
@@ -1994,11 +1994,11 @@ mod tests {
         assert_eq!(p.revisions[0].index(), "1.0");
         // the next modification release is 1.1 again
         p.gates.get_mut(&gid).unwrap().x += 8.0;
-        assert_eq!(p.release(ReleaseKind::Modification, "Again", "QA").0, "1.1");
+        assert_eq!(p.release(ReleaseKind::Modification, "Again", "QA").unwrap().0, "1.1");
         // clear all: no release, no marks; the next project release is 1.0
         assert_eq!(p.clear_releases(), 2);
         assert!(p.revisions.is_empty() && p.change_marks.is_empty());
-        assert_eq!(p.release(ReleaseKind::Project, "Fresh", "QA").0, "1.0");
+        assert_eq!(p.release(ReleaseKind::Project, "Fresh", "QA").unwrap().0, "1.0");
     }
 
     #[test]
@@ -2011,6 +2011,14 @@ mod tests {
         assert_eq!(next_code("Z"), "AA");
         assert_eq!(next_code("P01-draft"), "P02-draft");
         assert_eq!(next_code("-"), "");
+        // letters count up as one: AZ → BA (not AAA), keeping their case
+        assert_eq!(next_code("AZ"), "BA");
+        assert_eq!(next_code("ZZ"), "AAA");
+        assert_eq!(next_code("Rev-Z"), "Rev-AA");
+        assert_eq!(next_code("z"), "aa");
+        assert_eq!(next_code("y"), "z");
+        // more digits than u64 holds: no suggestion rather than one that wraps to 000…001
+        assert_eq!(next_code("99999999999999999999999999"), "");
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
         p.clear_releases();
@@ -2054,6 +2062,167 @@ mod tests {
     }
 
     #[test]
+    fn an_added_or_deleted_device_is_a_device_change() {
+        use crate::revision::ChangeCat;
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        // a new device placed on sheet 2: one device row of its own, plus a row per symbol
+        let t = p.add_terminal("TB-2.5-GY", 1, "X9", "", "").unwrap();
+        let gid = p.device_gates(t)[0].id;
+        {
+            let g = p.gates.get_mut(&gid).unwrap();
+            g.sheet = Some(s2);
+            g.x = 300.0;
+            g.y = 150.0;
+        }
+        let all = crate::revision::compare(&p, &p.revisions[0].snapshot);
+        assert!(all.iter().any(|c| c.category() == ChangeCat::DeviceProps && c.what.starts_with("device added")), "{:?}", all);
+        assert!(all.iter().any(|c| c.category() == ChangeCat::SymbolsPlaced && c.what == "symbol placed"), "{:?}", all);
+        // deleting the placed device reports the device, not only its symbols
+        let mut p2 = p.clone();
+        p2.gates.retain(|_, g| g.device != t);
+        p2.devices.remove(&t);
+        let base = crate::revision::Snapshot::of(&p);
+        let all = crate::revision::compare(&p2, &base);
+        assert!(all.iter().any(|c| c.category() == ChangeCat::DeviceProps && c.what.starts_with("device deleted")), "{:?}", all);
+        assert!(all.iter().any(|c| c.category() == ChangeCat::SymbolsPlaced && c.what == "symbol removed"), "{:?}", all);
+    }
+
+    #[test]
+    fn a_wire_number_change_is_marked_on_the_gate_that_owns_its_pin() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        // the demo contactor has gates on both sheets: the device's first placed gate is not
+        // the one that owns every pin
+        let k1 = p.devices.iter().find(|(_, d)| d.name == "K1").map(|(id, _)| *id).unwrap();
+        let first = p.gates.values().find(|g| g.device == k1 && g.sheet.is_some()).unwrap().id;
+        // a pin owned only by a gate on another sheet than the first
+        let (owner_id, pin) = p
+            .device_gates(k1)
+            .into_iter()
+            .find_map(|g| {
+                if g.id == first || g.sheet.is_none() || g.sheet == p.gates[&first].sheet {
+                    return None;
+                }
+                let (_, gd, _) = p.gate_def(g)?;
+                let pin = gd.map.iter().map(|&(_, q)| q).find(|&q| {
+                    p.device_gates(k1).iter().all(|h| {
+                        h.id == g.id
+                            || p.gate_def(h).map(|(_, hd, _)| !hd.map.iter().any(|&(_, r)| r == q)).unwrap_or(true)
+                    })
+                })?;
+                Some((g.id, pin))
+            })
+            .unwrap();
+        let gate = &p.gates[&owner_id];
+        p.wire_numbers.push(crate::model::WireNo { ends: crate::model::WireNo::key((0, 0), (k1, pin)), number: "W-9".into() });
+        let all = crate::revision::compare(&p, &p.revisions[0].snapshot);
+        let c = all.iter().find(|c| c.object == "Wire W-9").unwrap();
+        assert_eq!(c.sheet, gate.sheet, "{:?}", all);
+        assert_eq!(c.at, Some([gate.x, gate.y]));
+    }
+
+    #[test]
+    fn a_wire_drawn_on_top_of_another_and_a_reordered_attribute_are_changes() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let old = p.revisions[0].snapshot.clone();
+        // R5: a second segment on the very same nodes shares the first one's geometry key
+        let w = p.wires.values().next().unwrap().clone();
+        let id = p.alloc();
+        p.wires.insert(id, Wire { id, ..w.clone() });
+        let ch = crate::revision::compare(&p, &old);
+        assert_eq!(ch.iter().filter(|c| c.what == "connection line added").count(), 1, "{ch:?}");
+        p.wires.remove(&id);
+        p.wires.remove(&w.id);
+        let ch = crate::revision::compare(&p, &old);
+        assert_eq!(ch.iter().filter(|c| c.what == "connection line removed").count(), 1, "{ch:?}");
+        p.wires.insert(w.id, w);
+        assert!(crate::revision::compare(&p, &old).is_empty());
+        // R12: the print order of a device's attributes, values unchanged
+        let dev = *p.devices.keys().next().unwrap();
+        let d = p.devices.get_mut(&dev).unwrap();
+        d.attr_order = vec!["B".into(), "A".into()];
+        let ch = crate::revision::compare(&p, &old);
+        assert!(ch.iter().any(|c| c.what == "attributes changed" && c.category() == crate::revision::ChangeCat::Attributes), "{ch:?}");
+    }
+
+    #[test]
+    fn today_is_the_local_date_within_a_day_of_utc() {
+        // the local date (time zones run UTC-12 to UTC+14) is the UTC date or a neighbour; a
+        // misread clock structure gives nonsense like year 1904 or month 127
+        let t = crate::model::today();
+        let p: Vec<i64> = t.split('-').map(|x| x.parse().unwrap()).collect();
+        assert_eq!((p.len(), t.len()), (3, 10), "{t}");
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let near: Vec<(i64, i64, i64)> = [-86400, 0, 86400].iter().map(|d| crate::model::civil_ymd(secs + d)).collect();
+        assert!(near.contains(&(p[0], p[1], p[2])), "today() = {t}, UTC days around: {near:?}");
+    }
+
+    #[test]
+    fn release_refuses_instead_of_panicking_when_the_suggested_index_is_taken() {
+        use crate::revision::{ReleaseInput, ReleaseKind};
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.clear_releases();
+        let input = |i: &str| ReleaseInput { index: i.into(), date: String::new(), text: "t".into(), user: "HA".into(), checked: String::new(), approved: String::new() };
+        p.release_as(ReleaseKind::Project, &input("B")).unwrap();
+        p.release_as(ReleaseKind::Project, &input("A")).unwrap();
+        // the natural next code "B" is already used: release() says so instead of panicking
+        assert_eq!(p.suggest_index(ReleaseKind::Modification), "");
+        assert!(p.release(ReleaseKind::Modification, "x", "y").is_err());
+        assert_eq!(p.revisions.len(), 2);
+    }
+
+    #[test]
+    fn a_moved_text_says_it_moved() {
+        use crate::revision::ReleaseKind;
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let tid = p.alloc();
+        p.texts.insert(tid, crate::model::FreeText { id: tid, sheet: s2, x: 40.0, y: 30.0, h: 3.0, text: "Note".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        p.release(ReleaseKind::Modification, "Note", "QA").unwrap();
+        p.texts.get_mut(&tid).unwrap().x += 5.0;
+        let all = crate::revision::compare(&p, &p.last_release().unwrap().snapshot);
+        assert!(all.iter().any(|c| c.what == "text moved"), "{:?}", all);
+        // a moved text does not read as "text 'Note' → 'Note'"
+        assert!(!all.iter().any(|c| c.object == "Text" && c.what.contains('→')), "{:?}", all);
+    }
+
+    #[test]
+    fn a_modification_release_with_only_hidden_changes_archives_them() {
+        use crate::revision::{ChangeCat, ReleaseKind};
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        // hide every kind of change: it is real, but nothing is listed or marked
+        p.settings.rev_hidden = ChangeCat::ALL.into_iter().collect();
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        let (idx, n) = p.release(ReleaseKind::Modification, "kept back", "QA").unwrap();
+        assert_eq!(n, 0);
+        let r = p.last_release().unwrap();
+        assert_eq!(r.index(), idx);
+        assert!(r.sheets.is_empty(), "{:?}", r.sheets);
+        assert!(p.change_marks.is_empty());
+        assert_eq!(r.changes.len(), 1, "the change is archived though not listed");
+    }
+
+    #[test]
+    fn a_signal_named_like_an_object_still_sorts_as_a_device_change() {
+        use crate::revision::{Change, ChangeCat};
+        let c = Change { sheet: None, sheet_name: String::new(), object: "Text".into(), what: "designation X → Y".into(), at: None };
+        assert_eq!(c.category(), ChangeCat::DeviceProps);
+        let c = Change { sheet: None, sheet_name: String::new(), object: "Sheet 5".into(), what: "attributes changed".into(), at: None };
+        assert_eq!(c.category(), ChangeCat::Attributes);
+        // the sheet and wire rows still sort as before
+        let c = Change { sheet: None, sheet_name: String::new(), object: "Sheet 5".into(), what: "sheet added".into(), at: None };
+        assert_eq!(c.category(), ChangeCat::Sheets);
+    }
+
+    #[test]
     fn revision_management_lists_only_the_kinds_of_change_picked() {
         use crate::revision::{ChangeCat, ReleaseKind};
         let lib = crate::seed::library();
@@ -2069,7 +2238,7 @@ mod tests {
         assert!(cats.contains(&ChangeCat::SymbolsMoved) && cats.contains(&ChangeCat::Attributes), "{cats:?}");
         // leave moved symbols out: no marks, not listed, still archived
         p.settings.rev_hidden.insert(ChangeCat::SymbolsMoved);
-        let (_, n) = p.release(ReleaseKind::Modification, "Note", "QA");
+        let (_, n) = p.release(ReleaseKind::Modification, "Note", "QA").unwrap();
         let r = p.revisions.last().unwrap();
         assert_eq!(r.changes.len(), all.len(), "every change is archived");
         assert_eq!(n, all.iter().filter(|c| c.category() != ChangeCat::SymbolsMoved).count());
@@ -2089,7 +2258,7 @@ mod tests {
         let s2 = p.sheets[sh(&p, "2")].id;
         let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
         p.gates.get_mut(&gid).unwrap().x += 8.0;
-        p.release(ReleaseKind::Modification, "Moved", "QA");
+        p.release(ReleaseKind::Modification, "Moved", "QA").unwrap();
         let (glo, ghi) = p.gate_box(&p.gates[&gid]).unwrap();
         // one cloud on the sheet goes round the whole moved symbol
         let m = p.change_marks.iter().find(|m| {

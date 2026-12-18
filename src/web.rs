@@ -297,6 +297,12 @@ pub fn now_secs() -> i64 {
     (ohm_today_ms() / 1000.0) as i64
 }
 
+/// The browser's own civil date: (year, month 1–12, day) in the user's time zone.
+pub fn local_ymd() -> (i64, i64, i64) {
+    let d = js_sys::Date::new_0();
+    (d.get_full_year() as i64, d.get_month() as i64 + 1, d.get_date() as i64)
+}
+
 /// Milliseconds since 1970 from the browser clock.
 pub fn now_ms() -> f64 {
     ohm_today_ms()
