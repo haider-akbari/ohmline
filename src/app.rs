@@ -4963,6 +4963,34 @@ mod tests {
         assert_eq!(fixed_before, fixed_after);
     }
     #[test]
+    fn the_sheets_tree_groups_sheets_by_sheet_code_under_their_hla() {
+        use crate::model::{DocType, Project};
+        let mut p = Project::new("t");
+        let mut add = |p: &mut Project, name: &str, hla: &str| {
+            let id = p.add_sheet(name, "x", DocType::Schematic);
+            p.sheets.last_mut().unwrap().hla = hla.into();
+            id
+        };
+        let c = add(&mut p, "A1", "");
+        let r1 = add(&mut p, "RA1", "E01");
+        let m1 = add(&mut p, "MA1", "E01");
+        let r2 = add(&mut p, "RA2", "E01");
+        let n5 = add(&mut p, "5", "E01");
+        let r3 = add(&mut p, "RA1", "E02");
+        let g = crate::trees::sheet_groups(&p);
+        let view: Vec<(String, Vec<(String, Vec<crate::model::Id>)>)> = g.into_iter().map(|(h, v)| (h, v.into_iter().map(|x| (x.label, x.sheets)).collect())).collect();
+        assert_eq!(
+            view,
+            vec![
+                ("".to_string(), vec![("A".to_string(), vec![c])]),
+                ("E01".to_string(), vec![("RA".to_string(), vec![r1, r2]), ("MA".to_string(), vec![m1]), ("".to_string(), vec![n5])]),
+                ("E02".to_string(), vec![("RA".to_string(), vec![r3])]),
+            ],
+            "=HLA ▸ sheet code ▸ sheets; a numbered sheet sits right under its =HLA"
+        );
+    }
+
+    #[test]
     fn a_filled_shape_in_front_of_a_text_is_picked_before_it() {
         use crate::app::Sel;
         use crate::model::{Arrange, FreeText, ShapeKind, ShapeStyle, SheetShape};

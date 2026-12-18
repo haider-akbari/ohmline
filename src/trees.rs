@@ -245,10 +245,56 @@ fn header(ui: &mut egui::Ui, cols: &[&str]) {
     }
 }
 
+/// Sheets of one sheet code (document, G58) under an =HLA in the Sheets tree.
+pub(crate) struct SheetGroup {
+    /// kind of document and document number
+    pub key: (String, String),
+    /// folder text: the document number (empty: the sheets sit right under the =HLA)
+    pub label: String,
+    pub sheets: Vec<Id>,
+}
+
+/// The Sheets tree's structure: every =HLA (sheets without one first, then in the order the
+/// sheets, devices and fields name them) with its sheets grouped by sheet code, in project order.
+pub(crate) fn sheet_groups(p: &Project) -> Vec<(String, Vec<SheetGroup>)> {
+    let mut out: Vec<(String, Vec<SheetGroup>)> = vec![(String::new(), vec![])];
+    let hla = |h: &str, out: &mut Vec<(String, Vec<SheetGroup>)>| -> usize {
+        match out.iter().position(|(x, _)| x == h) {
+            Some(i) => i,
+            None => {
+                out.push((h.to_string(), vec![]));
+                out.len() - 1
+            }
+        }
+    };
+    for s in &p.sheets {
+        let i = hla(&s.hla, &mut out);
+        let key = (s.kind_of_document(), s.document_no());
+        let groups = &mut out[i].1;
+        match groups.iter_mut().find(|g| g.key == key) {
+            Some(g) => g.sheets.push(s.id),
+            None => groups.push(SheetGroup { label: key.1.clone(), key, sheets: vec![s.id] }),
+        }
+    }
+    for d in p.devices.values().filter(|d| !d.hla.is_empty() && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)) {
+        hla(&d.hla, &mut out);
+    }
+    for f in p.fields.values().filter(|f| !f.hla.is_empty()) {
+        hla(&f.hla, &mut out);
+    }
+    out
+}
+
+/// Persistent key of a sheet-code folder.
+fn doc_folder_key(hla: &str, key: &(String, String)) -> String {
+    format!("h{hla}d{}|{}", key.0, key.1)
+}
+
 fn open_state(ui: &mut egui::Ui, key: &str) -> (egui::Id, bool) {
     let id = ui.make_persistent_id(("ptree", key));
-    // everything below the project starts collapsed, as the original opens a project
-    let open = ui.data_mut(|d| *d.get_temp_mut_or(id, false));
+    // everything below the project starts collapsed, as the original opens a project; a sheet
+    // code (document) starts open, so its sheets show once its =HLA is opened
+    let open = ui.data_mut(|d| *d.get_temp_mut_or(id, key.contains('|')));
     (id, open)
 }
 
@@ -268,7 +314,7 @@ impl App {
         // Ctrl+click on an empty part of a sheet: open the folders the sheet is in
         let reveal = self.reveal_sheet.take();
         if let Some(s) = reveal.and_then(|id| self.project.sheet(id)) {
-            let keys = if s.hla.is_empty() { vec![format!("l{}", s.loc)] } else { vec![format!("h{}", s.hla), format!("h{}l{}", s.hla, s.loc)] };
+            let keys = vec![format!("h{}", s.hla), doc_folder_key(&s.hla, &(s.kind_of_document(), s.document_no()))];
             for k in keys {
                 let id = ui.make_persistent_id(("ptree", format!("st3{k}").as_str()));
                 ui.data_mut(|m| m.insert_temp(id, true));
@@ -285,43 +331,8 @@ impl App {
         let has_hi = self.hi_net.is_some() || !self.hi_gates.is_empty();
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
 
-        // ── structure nodes in creation order ──
-        let mut hlas: Vec<String> = vec![];
-        let mut locs_of: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut loose_locs: Vec<String> = vec![];
-        {
-            let mut add = |h: &str, l: &str| {
-                if h.is_empty() && l.is_empty() {
-                    return;
-                }
-                if h.is_empty() {
-                    if !loose_locs.iter().any(|x| x == l) {
-                        loose_locs.push(l.to_string());
-                    }
-                    return;
-                }
-                if !hlas.iter().any(|x| x == h) {
-                    hlas.push(h.to_string());
-                }
-                let v = locs_of.entry(h.to_string()).or_default();
-                if !l.is_empty() && !v.iter().any(|x| x == l) {
-                    v.push(l.to_string());
-                }
-            };
-            for s in &self.project.sheets {
-                add(&s.hla, &s.loc);
-            }
-            for d in self.project.devices.values() {
-                if self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false) {
-                    add(&d.hla, &d.loc);
-                }
-            }
-            for f in self.project.fields.values() {
-                add(&f.hla, &f.loc);
-            }
-        }
-
-        // ── flatten into visible rows with depth and "last child" flags ──
+        // ── =HLA folders (also those only devices or fields use), each with its sheets by
+        // sheet code (document, G58): =HLA ▸ RA ▸ RA1 … RA5 ──
         enum K {
             Project,
             Folder(String, Option<Id>),
@@ -335,11 +346,20 @@ impl App {
             open: Option<bool>,
             key: String,
         }
+        /// A tree item before it is flattened into rows.
+        enum T {
+            Folder { key: String, text: String, children: Vec<T> },
+            Sheet(Id),
+        }
         let sheets = self.project.sheets.clone();
-        let sheets_in = |h: &str, l: &str| -> Vec<&Sheet> { sheets.iter().filter(|s| s.hla == h && s.loc == l).collect() };
         let stale = self.stale_reports.clone();
+        let sep_loc = self.project.settings.sep_loc.clone();
         let label = |s: &Sheet| {
-            let base = if s.report == Some(ReportKind::Terminals) && !s.title.is_empty() { format!("{} {}", s.name, s.title) } else { s.name.clone() };
+            let mut base = if s.report == Some(ReportKind::Terminals) && !s.title.is_empty() { format!("{} {}", s.name, s.title) } else { s.name.clone() };
+            // the location the folders no longer show
+            if !s.loc.is_empty() {
+                base += &format!(" {sep_loc}{}", s.loc);
+            }
             // a generated list that no longer matches the project
             if s.report.map(|k| stale.contains(&k)).unwrap_or(false) {
                 format!("{base}  ⚠ out of date")
@@ -347,60 +367,60 @@ impl App {
                 base
             }
         };
-        let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];
         // the = / + a sheet dropped on a folder takes (None: keeps its location, guide p. 2270)
         let mut areas: std::collections::HashMap<String, (String, Option<String>)> = Default::default();
-        let root_sheets = sheets_in("", "");
-        let n_root = root_sheets.len() + hlas.len() + loose_locs.len();
-        let mut i_root = 0;
-        let open_of = |ui: &mut egui::Ui, key: &str| open_state(ui, &format!("st3{key}")).1;
-        for s in &root_sheets {
-            i_root += 1;
-            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
-        }
-        for h in &hlas {
-            i_root += 1;
-            let key = format!("h{h}");
-            let mut children: Vec<(String, String)> = locs_of.get(h).cloned().unwrap_or_default().into_iter().map(|l| (format!("+{l}"), l)).collect();
-            children.push(("<Location>".into(), String::new()));
-            let first = sheets.iter().find(|s| &s.hla == h).map(|s| s.id);
-            let o = open_of(ui, &key);
-            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("={h}"), open: Some(o), key: key.clone() });
-            areas.insert(key.clone(), (h.clone(), None));
-            if !o {
-                continue;
+        // the sheets of each folder (its sheets selected with a click on it)
+        let mut members_of: std::collections::HashMap<String, Vec<Id>> = Default::default();
+        let mut top: Vec<T> = vec![];
+        for (h, groups) in sheet_groups(&self.project) {
+            let hkey = format!("h{h}");
+            let mut items: Vec<T> = vec![];
+            for g in groups {
+                if g.label.is_empty() {
+                    items.extend(g.sheets.iter().map(|id| T::Sheet(*id)));
+                    continue;
+                }
+                let key = doc_folder_key(&h, &g.key);
+                areas.insert(key.clone(), (h.clone(), None));
+                members_of.insert(key.clone(), g.sheets.clone());
+                items.push(T::Folder { key, text: g.label.clone(), children: g.sheets.iter().map(|id| T::Sheet(*id)).collect() });
             }
-            let nc = children.len();
-            for (ci, (text, l)) in children.into_iter().enumerate() {
-                let list = sheets_in(h, &l);
-                let ckey = format!("h{h}l{l}");
-                let co = open_of(ui, &ckey);
-                let first = list.first().map(|s| s.id);
-                nodes.push(N { depth: 2, last: ci + 1 == nc, kind: K::Folder(ckey.clone(), first), text, open: if list.is_empty() { None } else { Some(co) }, key: ckey.clone() });
-                areas.insert(ckey.clone(), (h.clone(), Some(l.clone())));
-                if co {
-                    let n = list.len();
-                    for (si, s) in list.iter().enumerate() {
-                        nodes.push(N { depth: 3, last: si + 1 == n, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
+            if h.is_empty() {
+                top.extend(items);
+            } else {
+                areas.insert(hkey.clone(), (h.clone(), None));
+                members_of.insert(hkey.clone(), sheets.iter().filter(|s| s.hla == h).map(|s| s.id).collect());
+                top.push(T::Folder { key: hkey, text: format!("{}{h}", self.project.settings.sep_hla), children: items });
+            }
+        }
+        let mut nodes: Vec<N> = vec![N { depth: 0, last: true, kind: K::Project, text: format!("{}{}", self.project.name, dirty), open: Some(true), key: "proj".into() }];
+        let open_of = |ui: &mut egui::Ui, key: &str| open_state(ui, &format!("st3{key}")).1;
+        fn first_sheet(t: &T) -> Option<Id> {
+            match t {
+                T::Sheet(id) => Some(*id),
+                T::Folder { children, .. } => children.iter().find_map(first_sheet),
+            }
+        }
+        fn flatten(ui: &mut egui::Ui, items: &[T], depth: usize, nodes: &mut Vec<N>, label: &dyn Fn(&Sheet) -> String, sheets: &[Sheet], open_of: &dyn Fn(&mut egui::Ui, &str) -> bool) {
+            let n = items.len();
+            for (i, t) in items.iter().enumerate() {
+                let last = i + 1 == n;
+                match t {
+                    T::Sheet(id) => {
+                        let text = sheets.iter().find(|s| s.id == *id).map(label).unwrap_or_default();
+                        nodes.push(N { depth, last, kind: K::Sheet(*id), text, open: None, key: String::new() });
+                    }
+                    T::Folder { key, text, children } => {
+                        let o = open_of(ui, key);
+                        nodes.push(N { depth, last, kind: K::Folder(key.clone(), first_sheet(t)), text: text.clone(), open: if children.is_empty() { None } else { Some(o) }, key: key.clone() });
+                        if o {
+                            flatten(ui, children, depth + 1, nodes, label, sheets, open_of);
+                        }
                     }
                 }
             }
         }
-        for l in &loose_locs {
-            i_root += 1;
-            let list = sheets_in("", l);
-            let key = format!("l{l}");
-            let o = open_of(ui, &key);
-            let first = list.first().map(|s| s.id);
-            nodes.push(N { depth: 1, last: i_root == n_root, kind: K::Folder(key.clone(), first), text: format!("+{l}"), open: if list.is_empty() { None } else { Some(o) }, key: key.clone() });
-            areas.insert(key.clone(), (String::new(), Some(l.clone())));
-            if o {
-                let n = list.len();
-                for (si, s) in list.iter().enumerate() {
-                    nodes.push(N { depth: 2, last: si + 1 == n, kind: K::Sheet(s.id), text: label(s), open: None, key: String::new() });
-                }
-            }
-        }
+        flatten(ui, &top, 1, &mut nodes, &label, &sheets, &open_of);
 
         // G17: flat layout of the IEC template: every sheet right under the project, "1 =A1 +CAB"
         if self.project.settings.tree_layout == TreeLayout::Flat {
@@ -506,6 +526,26 @@ impl App {
                         p.rect_stroke(r, 0.0, Stroke::new(1.0, box_edge), StrokeKind::Inside);
                     }
                     p.line_segment([pos2(b.max.x - 3.0, b.min.y), pos2(b.max.x, b.min.y + 3.0)], Stroke::new(1.0, box_edge));
+                }
+                // a sheet code (document): a stack of blue-edged pages, not a structure folder
+                K::Folder(key, _) if key.contains('|') => {
+                    let edge = Color32::from_rgb(40, 100, 170);
+                    let back = Color32::from_rgb(200, 222, 245);
+                    for k in [0.0, 3.0] {
+                        let r = Rect::from_min_size(pos2(ix + k + 0.5, cy - 6.5 + k), vec2(9.0, 11.0));
+                        p.rect_filled(r, 0.0, back);
+                        p.rect_stroke(r, 0.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+                    }
+                    let f = Rect::from_min_size(pos2(ix + 6.5, cy - 0.5), vec2(9.0, 7.0));
+                    p.rect_filled(f, 0.0, Color32::WHITE);
+                    p.rect_stroke(f, 0.0, Stroke::new(1.0, edge), StrokeKind::Inside);
+                    for dy in [2.0, 4.5] {
+                        p.line_segment([pos2(f.min.x + 2.0, f.min.y + dy), pos2(f.max.x - 2.0, f.min.y + dy)], Stroke::new(1.0, edge));
+                    }
+                    tx = ix + 22.0;
+                    if sel_folder.as_deref() == Some(key.as_str()) {
+                        highlight = Some((pal.accent, pal.accent_fg));
+                    }
                 }
                 K::Folder(key, _) => {
                     let open_icon = n.open == Some(true);
@@ -681,11 +721,7 @@ impl App {
                     }
                     let first = *first;
                     // the folder's sheets, plus any sheets selected with Ctrl (guide p. 3406)
-                    let mut members: Vec<Id> = match areas.get(key) {
-                        Some((h, Some(l))) => sheets.iter().filter(|s| &s.hla == h && &s.loc == l).map(|s| s.id).collect(),
-                        Some((h, None)) => sheets.iter().filter(|s| &s.hla == h).map(|s| s.id).collect(),
-                        None => vec![],
-                    };
+                    let mut members: Vec<Id> = members_of.get(key).cloned().unwrap_or_default();
                     let with_sel: Vec<Id> = sheets.iter().map(|s| s.id).filter(|id| members.contains(id) || self.sheet_sel.contains(id)).collect();
                     members.sort_by_key(|id| visible.iter().position(|v| v == id));
                     if !is_long_touch {
@@ -877,6 +913,7 @@ impl App {
                     Some((h, Some(l))) if h.is_empty() => format!("into +{l}"),
                     Some((h, Some(l))) if l.is_empty() => format!("into ={h}"),
                     Some((h, Some(l))) => format!("into ={h} +{l}"),
+                    Some((h, None)) if h.is_empty() => "out of its =".into(),
                     Some((h, None)) => format!("into ={h}"),
                     None => String::new(),
                 },
@@ -1450,6 +1487,7 @@ impl App {
                 match l {
                     Some(l) if h.is_empty() => format!("into +{l}"),
                     Some(l) if !l.is_empty() => format!("into ={h} +{l}"),
+                    _ if h.is_empty() => "out of its =".into(),
                     _ => format!("into ={h}"),
                 }
             }
