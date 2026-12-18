@@ -4,9 +4,9 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
-- PR #68 (`arena/a1fc39dd-ohmline`, head `1ef3137`) contains the G75–G83 / G103 menu and selection corrections. It is **not merged**; do not treat this branch as verified `main`.
+- PR #68 (`arena/a1fc39dd-ohmline`) contains the G75–G83 / G103 menu and selection corrections. The code-bearing commit is `1ef3137`; later commits are documentation-only. It is **not merged**; do not treat this branch as verified `main`.
 - Latest local checks are Rust parser-only validation, `git diff --check`, and menu-audit generation / `--check`. This environment has no Cargo compiler or browser, so those checks are not a substitute for tests or a web interaction check.
-- CI run `50376870625` for `1ef3137` passed both native tests and the web build. The main binary reported 229 passed / 0 failed / 4 ignored; the example suites also passed. The G81 app, tree, and partial-strip regressions passed, including global/tree PDF ranges, empty-scope warnings, and stale scoped-report tabs. Earlier cancelled runs supplied no native result.
+- CI runs `50376870625` (`1ef3137`) and `50377698617` (`6fa92fb`) passed both native tests and the web build. The main binary reported 229 passed / 0 failed / 4 ignored; the example suites also passed. The G81 app, tree, and partial-strip regressions passed, including global/tree PDF ranges, empty-scope warnings, and stale scoped-report tabs. Earlier cancelled runs supplied no native result.
 - G81 now separates global File PDF/print ranges from captured tree scopes. Global defaults remain All for zero/one selected sheet and Selected for multiple sheets; tree invocations retain their invoking object scope. Empty scopes warn and do not widen to the project.
 - Sheet context menus still lack Terminal Table (project/folder/strip/terminal menus have it). That pre-existing gap and the requested desktop/web interaction matrix remain open; shared Rust tests and a web build are not separate frontend interaction tests.
 - Paste keeps its existing active-sheet placement behavior. Sheet/folder tree Copy/Paste remains G117/G132; no whole-sheet paste semantics were added under G81.
