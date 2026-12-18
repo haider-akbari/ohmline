@@ -106,13 +106,20 @@ impl App {
         if self.show_reports {
             self.refresh();
             let mut open = true;
-            let tables = self.all_reports();
+            let tables = self.open_report_tables();
+            let scope_description = self.report_scope.as_ref().map(|s| s.description(&self.project));
+            let scoped_ids: Option<std::collections::BTreeSet<Id>> = self.report_scope.as_ref().map(|s| s.device_ids(&self.project));
             let mut tab = self.report_tab;
             let mut term_rename: Option<(Id, String)> = None;
             let mut term_reorder: Option<(Id, usize)> = None;
             let mut strip_renum: Option<(String, u32)> = None;
             let mut open_tp_cfg = false;
             crate::dialog::Dialog::new("Reports").open(&mut open).default_size([980.0, 520.0]).resizable(true).show(ctx, |ui| {
+                if let Some(description) = &scope_description {
+                    ui.label(format!("Invoked scope: {description}"));
+                    ui.label(egui::RichText::new("Only this report and these objects are shown; global report commands are unchanged.").small());
+                    ui.separator();
+                }
                 ui.horizontal(|ui| {
                     for (kind, t) in &tables {
                         ui.selectable_value(&mut tab, *kind, t.title);
@@ -133,7 +140,7 @@ impl App {
                     // G33: Interactive Terminal Plan editing (rename terminal, reorder without renaming, renumber strip from chosen start)
                     let mut strips: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
                     for d in self.project.devices.values() {
-                        if self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                        if scoped_ids.as_ref().map(|ids| ids.contains(&d.id)).unwrap_or(true) && self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
                             strips.insert(self.project.designation(d));
                         }
                     }
@@ -145,6 +152,7 @@ impl App {
                         sel_strip = strip_list.first().cloned().unwrap_or_default();
                     }
                     let mut renum_start: u32 = ui.data(|m| m.get_temp(start_id)).unwrap_or(1);
+                    let whole_strip = scoped_ids.as_ref().map(|ids| self.project.strip_terminals_by_designation(&sel_strip).iter().all(|id| ids.contains(id))).unwrap_or(true);
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Strip:");
                         egui::ComboBox::from_id_salt("tp_strip_cb").selected_text(&sel_strip).show_ui(ui, |ui| {
@@ -154,7 +162,7 @@ impl App {
                         });
                         ui.label("Start #:");
                         ui.add(egui::DragValue::new(&mut renum_start).range(1..=99999));
-                        if ui.add_enabled(!sel_strip.is_empty(), egui::Button::new("Renumber strip")).clicked() {
+                        if ui.add_enabled(!sel_strip.is_empty() && whole_strip, egui::Button::new("Renumber strip")).clicked() {
                             strip_renum = Some((sel_strip.clone(), renum_start));
                         }
                         ui.separator();
@@ -172,13 +180,13 @@ impl App {
                     {
                         let mut by_strip: std::collections::BTreeMap<(String, u64, String), String> = Default::default();
                         for dev in self.project.devices.values() {
-                            if self.project.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
+                            if scoped_ids.as_ref().map(|ids| ids.contains(&dev.id)).unwrap_or(true) && self.project.device_comp(dev).map(|c| c.kind == CompKind::Terminal).unwrap_or(false) {
                                 let des = self.project.designation(dev);
                                 by_strip.entry(crate::reports::natural_key(&des)).or_insert(des);
                             }
                         }
                         for (_, sdes) in by_strip {
-                            let ids = self.project.strip_terminals_by_designation(&sdes);
+                            let ids: Vec<Id> = self.project.strip_terminals_by_designation(&sdes).into_iter().filter(|id| scoped_ids.as_ref().map(|scope| scope.contains(id)).unwrap_or(true)).collect();
                             let len = ids.len();
                             for (idx, id) in ids.into_iter().enumerate() {
                                 row_meta.push((sdes.clone(), id, idx, len));
@@ -193,13 +201,14 @@ impl App {
                             }
                             ui.end_row();
                             for (ri, r) in t.rows.iter().enumerate() {
-                                if let Some((_, dev_id, idx, len)) = row_meta.get(ri).cloned() {
+                                if let Some((sdes, dev_id, idx, len)) = row_meta.get(ri).cloned() {
+                                    let whole_row_strip = scoped_ids.as_ref().map(|ids| self.project.strip_terminals_by_designation(&sdes).iter().all(|id| ids.contains(id))).unwrap_or(true);
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 2.0;
-                                        if ui.add_enabled(idx > 0, egui::Button::new("↑").small()).on_hover_text("Move earlier in strip without renaming").clicked() {
+                                        if ui.add_enabled(idx > 0 && whole_row_strip, egui::Button::new("↑").small()).on_hover_text("Move earlier in strip without renaming").clicked() {
                                             term_reorder = Some((dev_id, idx - 1));
                                         }
-                                        if ui.add_enabled(idx + 1 < len, egui::Button::new("↓").small()).on_hover_text("Move later in strip without renaming").clicked() {
+                                        if ui.add_enabled(idx + 1 < len && whole_row_strip, egui::Button::new("↓").small()).on_hover_text("Move later in strip without renaming").clicked() {
                                             term_reorder = Some((dev_id, idx + 1));
                                         }
                                     });
@@ -276,6 +285,9 @@ impl App {
             }
             self.report_tab = tab;
             self.show_reports = open;
+            if !open {
+                self.report_scope = None;
+            }
         }
         self.pin_warning_window(ctx);
         self.terminal_plan_window(ctx);

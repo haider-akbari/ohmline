@@ -333,7 +333,7 @@ impl App {
                 check(ui, "Preview Window", "", &mut self.show_preview);
                 planned(ui, "3D Preview Window", "");
                 if item(ui, "Device Table", "", true) {
-                    self.show_device_table = true;
+                    self.open_device_table(None);
                 }
                 if item(ui, "Sheet Table", "", true) {
                     self.open_report(ReportKind::Contents);
@@ -543,7 +543,7 @@ impl App {
                 });
                 ui.separator();
                 if item(ui, "Device Table...", "", true) {
-                    self.show_device_table = true;
+                    self.open_device_table(None);
                 }
             });
             ui.menu_button("Tools", |ui| {
@@ -857,7 +857,37 @@ impl App {
 
     pub(crate) fn open_report(&mut self, tab: ReportKind) {
         self.report_tab = tab;
+        self.report_scope = None;
         self.show_reports = true;
+    }
+
+    /// Open a report for exactly the tree node that invoked it (G81).
+    pub(crate) fn open_report_scoped(&mut self, tab: ReportKind, scope: ProjectScope) {
+        if !matches!(tab, ReportKind::Terminals | ReportKind::Devices) {
+            self.log("W - This report does not support an invoked-object scope");
+            return;
+        }
+        self.report_tab = tab;
+        self.report_scope = Some(scope);
+        self.show_reports = true;
+    }
+
+    pub(crate) fn open_device_table(&mut self, scope: Option<ProjectScope>) {
+        self.devtable_scope = scope;
+        self.devtable_sel.clear();
+        self.show_device_table = true;
+    }
+
+    /// Tables shown by the currently open report dialog. A scoped invocation exposes only
+    /// its own report kind, so another tab cannot silently show unscoped project data.
+    pub(crate) fn open_report_tables(&self) -> std::collections::BTreeMap<ReportKind, reports::Table> {
+        let Some(scope) = &self.report_scope else { return self.all_reports() };
+        let table = match self.report_tab {
+            ReportKind::Terminals => reports::terminals_scoped(&self.project, &self.derived, scope),
+            ReportKind::Devices => reports::devices_scoped(&self.project, scope),
+            _ => return self.all_reports(),
+        };
+        [(self.report_tab, table)].into_iter().collect()
     }
 
     /// Add-ons → Create Cover Sheet: make sure the project starts with a cover sheet (its

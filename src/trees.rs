@@ -34,8 +34,8 @@ enum SheetCmd {
     Open(Id),
     Close(Id),
     CloseOthers(Id),
-    Pdf,
-    Print,
+    Pdf(ProjectScope),
+    Print(ProjectScope),
     Delete,
     Props(Id),
     MultiProps,
@@ -44,8 +44,8 @@ enum SheetCmd {
     ProjectProps,
     Purge,
     ResetHighlight,
-    DeviceTable,
-    TerminalTable,
+    DeviceTable(ProjectScope),
+    TerminalTable(ProjectScope),
     /// Renumber… on these sheets (Sheet Renumber dialog)
     Renumber(Vec<Id>),
     /// Sort these sheets by name in the places they take
@@ -86,16 +86,16 @@ enum DevCmd {
     /// place these symbols one after the other (device menu, G12)
     OneByOneOf(Vec<Id>),
     Props(Id),
-    Table,
+    Table(ProjectScope),
     Delete(Id),
     /// G142: Delete, for a device with no placed symbol
     DeleteUnplaced(Id),
-    Copy(Id),
+    Copy(ProjectScope),
     Highlight(Id),
     /// Insert Terminal Plan: the interactive strip editor.
     TermReport,
-    /// Terminal Table: the generated Terminals report tab (G83).
-    TerminalTable,
+    /// Terminal Table: the generated Terminals report tab (G83/G81).
+    TerminalTable(ProjectScope),
     NewTerminal(Id),
     PurgeStrip(String, String, String),
     SortStrip(String, String, String),
@@ -161,13 +161,18 @@ pub(crate) fn tree_props_item(ui: &mut egui::Ui) {
 }
 
 /// Right-click menu of a =/+ folder in the Devices tree.
-fn folder_menu(r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Option<DevCmd>) {
+fn folder_menu(app: &App, r: &egui::Response, hla: &str, loc: Option<&str>, cmd: &mut Option<DevCmd>) {
     if r.long_touched() {
         return;
     }
+    let devices: Vec<Id> = app.project.devices.values().filter(|d| d.hla == hla && loc.map(|l| d.loc == l).unwrap_or(true)).map(|d| d.id).collect();
+    let name = match loc {
+        Some(loc) => format!("{hla}/{loc}"),
+        None => hla.to_string(),
+    };
     r.context_menu(|ui| {
         if item(ui, "Device Table...", "", true) {
-            *cmd = Some(DevCmd::Table);
+            *cmd = Some(DevCmd::Table(ProjectScope::Folder { name: name.clone(), sheets: vec![], devices: devices.clone() }));
         }
         if item(ui, "Rename", "F2", true) {
             *cmd = Some(DevCmd::RenameFolder(hla.to_string(), loc.map(str::to_string)));
@@ -816,11 +821,11 @@ impl App {
                         crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
                         crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
                         if item(ui, "Export PDF...", "", true) {
-                            cmd = Some(SheetCmd::Pdf);
+                            cmd = Some(SheetCmd::Pdf(ProjectScope::Project));
                         }
                         crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Print);
+                            cmd = Some(SheetCmd::Print(ProjectScope::Project));
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Lock Structure", "");
@@ -851,10 +856,10 @@ impl App {
                             cmd = Some(SheetCmd::AllProps);
                         }
                         if item(ui, "Device Table...", "", true) {
-                            cmd = Some(SheetCmd::DeviceTable);
+                            cmd = Some(SheetCmd::DeviceTable(ProjectScope::Project));
                         }
                         if item(ui, "Terminal Table...", "", true) {
-                            cmd = Some(SheetCmd::TerminalTable);
+                            cmd = Some(SheetCmd::TerminalTable(ProjectScope::Project));
                         }
                         ui.separator();
                         if item(ui, "Tree Control Properties...", "", true) {
@@ -889,6 +894,7 @@ impl App {
                     let mut members: Vec<Id> = members_of.get(key).cloned().unwrap_or_default();
                     let with_sel: Vec<Id> = sheets.iter().map(|s| s.id).filter(|id| members.contains(id) || self.sheet_sel.contains(id)).collect();
                     members.sort_by_key(|id| visible.iter().position(|v| v == id));
+                    let invoked_scope = ProjectScope::Folder { name: key.clone(), sheets: members.clone(), devices: vec![] };
                     if !is_long_touch {
                     resp.context_menu(|ui| {
                         ui.menu_button("New Object", |ui| {
@@ -915,11 +921,11 @@ impl App {
                         crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
                         crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
                         if item(ui, "Export PDF...", "", true) {
-                            cmd = Some(SheetCmd::Pdf);
+                            cmd = Some(SheetCmd::Pdf(invoked_scope.clone()));
                         }
                         crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Print);
+                            cmd = Some(SheetCmd::Print(invoked_scope.clone()));
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Cut", "Shift+Delete");
@@ -959,10 +965,10 @@ impl App {
                             cmd = Some(SheetCmd::AllProps);
                         }
                         if item(ui, "Device Table...", "", true) {
-                            cmd = Some(SheetCmd::DeviceTable);
+                            cmd = Some(SheetCmd::DeviceTable(invoked_scope.clone()));
                         }
                         if item(ui, "Terminal Table...", "", true) {
-                            cmd = Some(SheetCmd::TerminalTable);
+                            cmd = Some(SheetCmd::TerminalTable(invoked_scope.clone()));
                         }
                         ui.separator();
                         if item(ui, "Tree Control Properties...", "", true) {
@@ -983,6 +989,12 @@ impl App {
                         self.sheet_sel = [id].into_iter().collect();
                         self.sheet_anchor = Some(id);
                     }
+                    let invoked_ids: Vec<Id> = if self.sheet_sel.contains(&id) {
+                        sheets.iter().map(|s| s.id).filter(|sheet| self.sheet_sel.contains(sheet)).collect()
+                    } else {
+                        vec![id]
+                    };
+                    let invoked_scope = ProjectScope::Sheets(invoked_ids);
                     if resp.double_clicked() {
                         dbl = Some((id, click_mods(ui).shift));
                     } else if resp.clicked() {
@@ -1025,11 +1037,11 @@ impl App {
                         crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
                         crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
                         if item(ui, "Export PDF...", "", true) {
-                            cmd = Some(SheetCmd::Pdf);
+                            cmd = Some(SheetCmd::Pdf(invoked_scope.clone()));
                         }
                         crate::menus::planned(ui, "Export as Image...", "");
                         if item(ui, "Print...", "Ctrl+P", true) {
-                            cmd = Some(SheetCmd::Print);
+                            cmd = Some(SheetCmd::Print(invoked_scope.clone()));
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Cut", "Shift+Delete");
@@ -1059,7 +1071,7 @@ impl App {
                             cmd = Some(if sel_count > 1 { SheetCmd::MultiProps } else { SheetCmd::Props(id) });
                         }
                         if item(ui, "Device Table...", "", true) {
-                            cmd = Some(SheetCmd::DeviceTable);
+                            cmd = Some(SheetCmd::DeviceTable(invoked_scope.clone()));
                         }
                         ui.separator();
                         if item(ui, "Tree Control Properties...", "", true) {
@@ -1220,8 +1232,8 @@ impl App {
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
-            Some(SheetCmd::Pdf) => self.export_pdf(),
-            Some(SheetCmd::Print) => self.print_dialog(),
+            Some(SheetCmd::Pdf(scope)) => self.export_pdf_scoped(scope),
+            Some(SheetCmd::Print(scope)) => self.print_dialog_scoped(scope),
             Some(SheetCmd::Delete) => {
                 let ids: Vec<Id> = if !self.sheet_sel.is_empty() {
                     self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()
@@ -1258,12 +1270,8 @@ impl App {
                 self.project.sort_sheets(&ids);
                 self.log(format!("I - {} sheets sorted by name", ids.len()));
             }
-            Some(SheetCmd::DeviceTable) => {
-                // several sheets selected: the table lists only the devices on them
-                self.devtable_sheets = if self.sheet_sel.len() > 1 { Some(self.sheet_sel.iter().copied().collect()) } else { None };
-                self.show_device_table = true;
-            }
-            Some(SheetCmd::TerminalTable) => self.open_report(ReportKind::Terminals),
+            Some(SheetCmd::DeviceTable(scope)) => self.open_device_table(Some(scope)),
+            Some(SheetCmd::TerminalTable(scope)) => self.open_report_scoped(ReportKind::Terminals, scope),
             Some(SheetCmd::ProjectProps) => {
                 self.checkpoint();
                 self.props = Some(Props::Project);
@@ -1344,7 +1352,7 @@ impl App {
         let pr = row(ui, 0.0, Some(true), Icon::Project, &format!("{}{}", self.project.name, dirty), "", "", false);
         pr.context_menu(|ui| {
             if item(ui, "Device Table...", "", true) {
-                cmd = Some(DevCmd::Table);
+                cmd = Some(DevCmd::Table(ProjectScope::Project));
             }
             ui.separator();
             tree_props_item(ui);
@@ -1383,7 +1391,7 @@ impl App {
                 }
             }
             targets.push((r.rect, h.clone(), None));
-            folder_menu(&r, &h, None, &mut cmd);
+            folder_menu(self, &r, &h, None, &mut cmd);
             if !open {
                 continue;
             }
@@ -1409,7 +1417,7 @@ impl App {
                     }
                 }
                 targets.push((r.rect, h.clone(), Some(loc.clone())));
-                folder_menu(&r, &h, Some(&loc), &mut cmd);
+                folder_menu(self, &r, &h, Some(&loc), &mut cmd);
                 if !open {
                     continue;
                 }
@@ -1470,6 +1478,23 @@ impl App {
             /// strip name, =, +
             Strip(String, String, String),
         }
+        fn group_devices(group: &Group<It>, strips: &std::collections::HashMap<(String, String, String), Vec<(String, Id)>>) -> Vec<Id> {
+            let mut ids = vec![];
+            for item in &group.items {
+                match item {
+                    It::Dev(id) => ids.push(*id),
+                    It::Strip(strip, hla, loc) => {
+                        if let Some(terms) = strips.get(&(strip.clone(), hla.clone(), loc.clone())) {
+                            ids.extend(terms.iter().map(|(_, id)| *id));
+                        }
+                    }
+                }
+            }
+            for sub in &group.groups {
+                ids.extend(group_devices(sub, strips));
+            }
+            ids
+        }
         let mut items: Vec<(It, Vec<String>)> = vec![];
         let mut strips: std::collections::HashMap<(String, String, String), Vec<(String, Id)>> = Default::default();
         let mut devs: Vec<&Device> = self.project.devices.values().collect();
@@ -1503,9 +1528,10 @@ impl App {
                     ui.data_mut(|d| d.insert_temp(k, !open));
                     *cmd = Some(DevCmd::PickNone);
                 }
+                let invoked_scope = ProjectScope::Folder { name: sub.path.join("/"), sheets: vec![], devices: group_devices(sub, strips) };
                 r.context_menu(|ui| {
                     if item(ui, "Device Table...", "", true) {
-                        *cmd = Some(DevCmd::Table);
+                        *cmd = Some(DevCmd::Table(invoked_scope.clone()));
                     }
                     ui.separator();
                     tree_props_item(ui);
@@ -1783,7 +1809,7 @@ impl App {
                 *cmd = Some(DevCmd::Props(dev.id));
             }
             if item(ui, "Device Table...", "", true) {
-                *cmd = Some(DevCmd::Table);
+                *cmd = Some(DevCmd::Table(ProjectScope::Devices(vec![dev.id])));
             }
         });
         }
@@ -2123,6 +2149,12 @@ impl App {
         if r.long_touched() {
             return;
         }
+        let device_ids: Vec<Id> = if self.dev_sel.contains(&id) && self.dev_sel.len() > 1 { self.dev_sel.iter().copied().collect() } else { vec![id] };
+        let invoked_scope = ProjectScope::Devices(device_ids);
+        let copy_enabled = match &invoked_scope {
+            ProjectScope::Devices(ids) => ids.iter().any(|device| self.project.device_gates(*device).iter().any(|g| g.sheet.is_some())),
+            _ => false,
+        };
         r.context_menu(|ui| {
             // a device with unplaced symbols offers to place them (G12)
             let unplaced: Vec<Id> = gates.iter().filter(|g| g.sheet.is_none()).map(|g| g.id).collect();
@@ -2141,8 +2173,8 @@ impl App {
             ui.separator();
             crate::menus::planned(ui, "Cut", "Shift+Delete");
             crate::menus::planned(ui, "Cut External", "");
-            if item(ui, "Copy", "Ctrl+C", gates.iter().any(|g| g.sheet.is_some())) {
-                *cmd = Some(DevCmd::Copy(id));
+            if item(ui, "Copy", "Ctrl+C", copy_enabled) {
+                *cmd = Some(DevCmd::Copy(invoked_scope.clone()));
             }
             if item(ui, "Delete", "Delete", gates.iter().all(|g| g.sheet.is_none())) {
                 *cmd = Some(DevCmd::DeleteUnplaced(id));
@@ -2201,7 +2233,7 @@ impl App {
                 *cmd = Some(DevCmd::Props(id));
             }
             if item(ui, "Device Table...", "", true) {
-                *cmd = Some(DevCmd::Table);
+                *cmd = Some(DevCmd::Table(invoked_scope.clone()));
             }
             ui.separator();
             if item(ui, "Tree Control Properties...", "", true) {
@@ -2248,6 +2280,7 @@ impl App {
         }
         let next = self.project.next_terminal_no_at(strip, hla, loc);
         let (s, h, l) = (strip.to_string(), hla.to_string(), loc.to_string());
+        let strip_scope = ProjectScope::Strip { strip: s.clone(), hla: h.clone(), loc: l.clone() };
         if !r.long_touched() {
         r.context_menu(|ui| {
             if item(ui, &format!("Insert Terminal {}{}{}{}", sep.sep_dev, strip, sep.sep_pin, next), "", first.is_some()) {
@@ -2277,10 +2310,10 @@ impl App {
                 *cmd = first.map(DevCmd::Props);
             }
             if item(ui, "Device Table...", "", true) {
-                *cmd = Some(DevCmd::Table);
+                *cmd = Some(DevCmd::Table(strip_scope.clone()));
             }
             if item(ui, "Terminal Table...", "", true) {
-                *cmd = Some(DevCmd::TerminalTable);
+                *cmd = Some(DevCmd::TerminalTable(strip_scope.clone()));
             }
             ui.separator();
             if item(ui, "Tree Control Properties...", "", true) {
@@ -2361,10 +2394,10 @@ impl App {
                     *cmd = Some(DevCmd::Props(*id));
                 }
                 if item(ui, "Device Table...", "", true) {
-                    *cmd = Some(DevCmd::Table);
+                    *cmd = Some(DevCmd::Table(ProjectScope::Devices(vec![*id])));
                 }
                 if item(ui, "Terminal Table...", "", true) {
-                    *cmd = Some(DevCmd::TerminalTable);
+                    *cmd = Some(DevCmd::TerminalTable(ProjectScope::Devices(vec![*id])));
                 }
                 ui.separator();
                 if item(ui, "Tree Control Properties...", "", true) {
@@ -2523,7 +2556,7 @@ impl App {
                 self.checkpoint();
                 self.props = Some(Props::Device(d));
             }
-            DevCmd::Table => self.show_device_table = true,
+            DevCmd::Table(scope) => self.open_device_table(Some(scope)),
             DevCmd::Delete(d) => {
                 // Delete Forced: the device and all its symbols on every sheet; their wires stay
                 self.checkpoint();
@@ -2537,16 +2570,8 @@ impl App {
                 self.log_reconnect(closed);
             }
             DevCmd::DeleteUnplaced(d) => self.request_tree_delete(TreeDelete::Devices(vec![d])),
-            DevCmd::Copy(d) => {
-                let gates: Vec<Id> = self.project.device_gates(d).iter().filter(|g| g.sheet == Some(self.cur_sheet)).map(|g| g.id).collect();
-                if let Some(first) = gates.first() {
-                    self.clear_selection();
-                    self.sel = Some(Sel::Gate(*first));
-                    self.extra_sel = gates[1..].to_vec();
-                    self.copy_selection();
-                } else {
-                    self.log("I - Open the sheet where the device is placed to copy it");
-                }
+            DevCmd::Copy(scope) => {
+                self.copy_device_scope(scope);
             }
             DevCmd::Highlight(d) => {
                 self.hi_gates = self.project.device_gates(d).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
@@ -2554,7 +2579,7 @@ impl App {
                 self.log(format!("I - {n} symbols highlighted (Shift+F3 resets)"));
             }
             DevCmd::TermReport => self.open_terminal_plan_dialog(),
-            DevCmd::TerminalTable => self.open_report(ReportKind::Terminals),
+            DevCmd::TerminalTable(scope) => self.open_report_scoped(ReportKind::Terminals, scope),
             DevCmd::NewTerminal(t) => self.start_terminal_placement(t),
             DevCmd::PurgeStrip(s, h, l) => {
                 self.checkpoint();
@@ -2923,10 +2948,82 @@ mod tests {
     use super::*;
 
     #[test]
+    fn g81_sheet_and_folder_scopes_resolve_device_tables() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::new(&ctx, None, None);
+        let k1 = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let sheet = app.project.device_gates(k1).iter().find_map(|g| g.sheet).unwrap();
+        let expected: std::collections::BTreeSet<Id> = app.project.gates.values().filter(|g| g.sheet == Some(sheet)).map(|g| g.device).collect();
+        assert!(expected.contains(&k1));
+        let sheets = ProjectScope::Sheets(vec![sheet]);
+        assert_eq!(sheets.device_ids(&app.project), expected);
+        let sheet_folder = ProjectScope::Folder { name: "sheet-folder".into(), sheets: vec![sheet], devices: vec![] };
+        assert_eq!(sheet_folder.device_ids(&app.project), expected);
+        assert_eq!(sheet_folder.sheet_ids(&app.project), vec![sheet]);
+        let device_folder = ProjectScope::Folder { name: "device-folder".into(), sheets: vec![], devices: vec![k1] };
+        assert_eq!(device_folder.device_ids(&app.project), [k1].into_iter().collect());
+        assert!(device_folder.sheet_ids(&app.project).len() > 1, "device folders also resolve their placed sheets");
+
+        app.open_device_table(Some(sheets.clone()));
+        assert!(app.show_device_table);
+        assert_eq!(app.devtable_scope, Some(sheets));
+        let one = crate::reports::devices_scoped(&app.project, &ProjectScope::Devices(vec![k1]));
+        assert_eq!(one.rows.len(), 1);
+        assert_eq!(one.rows[0][0], app.project.designation(&app.project.devices[&k1]));
+    }
+
+    #[test]
+    fn g81_device_copy_and_tables_keep_the_invoked_scope() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::new(&ctx, None, None);
+        let k1 = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let gates: Vec<Id> = app.project.device_gates(k1).iter().filter(|g| g.sheet.is_some()).map(|g| g.id).collect();
+        let sheets: std::collections::BTreeSet<Id> = gates.iter().filter_map(|id| app.project.gates[id].sheet).collect();
+        assert!(sheets.len() > 1, "the demo needs a multi-sheet device");
+        app.cur_sheet = *sheets.first().unwrap();
+        let on_current = gates.iter().filter(|id| app.project.gates[id].sheet == Some(app.cur_sheet)).count();
+        assert!(gates.len() > on_current);
+
+        app.apply_dev_cmd(Some(DevCmd::Copy(ProjectScope::Devices(vec![k1]))));
+        assert_eq!(app.clipboard.len(), gates.len(), "Copy includes placed symbols on every sheet");
+        let expected: std::collections::BTreeSet<u32> = gates.iter().map(|id| app.project.gates[id].gate_no).collect();
+        let copied: std::collections::BTreeSet<u32> = app.clipboard.iter().map(|item| item.gate_no).collect();
+        assert_eq!(copied, expected);
+        assert!(app.clipboard.iter().all(|item| item.dev_key == k1));
+
+        let other = app.project.devices.values().find(|d| d.name == "G1").unwrap().id;
+        let other_gates = app.project.device_gates(other).iter().filter(|g| g.sheet.is_some()).count();
+        assert!(app.copy_device_scope(ProjectScope::Devices(vec![k1, other])));
+        assert_eq!(app.clipboard.len(), gates.len() + other_gates, "a multi-device selection keeps every member");
+
+        let (strip_key, terminals) = app.project.terminal_strips().into_iter().find(|(_, ids)| ids.len() > 1).expect("a multi-terminal strip");
+        let first = &app.project.devices[&terminals[0]];
+        let strip_scope = ProjectScope::Strip { strip: first.name.clone(), hla: first.hla.clone(), loc: first.loc.clone() };
+        assert_eq!(strip_scope.device_ids(&app.project), terminals.iter().copied().collect());
+        let strip_sheets: Vec<Id> = app.project.sheets.iter().map(|s| s.id).filter(|sheet| terminals.iter().any(|id| app.project.device_gates(*id).iter().any(|g| g.sheet == Some(*sheet)))).collect();
+        assert_eq!(strip_scope.sheet_ids(&app.project), strip_sheets, "strip export/print scope uses its placed terminals");
+        assert!(!strip_key.is_empty());
+        let strip_table = crate::reports::terminals_scoped(&app.project, &app.derived, &strip_scope);
+        assert_eq!(strip_table.rows.len(), terminals.len());
+        let one_table = crate::reports::terminals_scoped(&app.project, &app.derived, &ProjectScope::Devices(vec![terminals[0]]));
+        assert_eq!(one_table.rows.len(), 1, "a terminal-row invocation does not show its siblings");
+
+        app.apply_dev_cmd(Some(DevCmd::TerminalTable(strip_scope.clone())));
+        assert_eq!(app.report_scope, Some(strip_scope));
+        let shown = app.open_report_tables();
+        assert_eq!(shown.len(), 1, "a scoped invocation cannot switch to an unscoped report tab");
+        assert_eq!(shown[&ReportKind::Terminals].rows.len(), terminals.len());
+
+        let empty = ProjectScope::Sheets(vec![]);
+        assert!(empty.sheet_ids(&app.project).is_empty());
+        assert!(empty.device_ids(&app.project).is_empty(), "an empty scope must not fall back to the project");
+    }
+
+    #[test]
     fn g83_terminal_table_and_plan_editor_are_distinct() {
         let ctx = egui::Context::default();
         let mut app = crate::app::App::new(&ctx, None, None);
-        app.apply_dev_cmd(Some(DevCmd::TerminalTable));
+        app.apply_dev_cmd(Some(DevCmd::TerminalTable(ProjectScope::Project)));
         assert!(app.show_reports);
         assert_eq!(app.report_tab, ReportKind::Terminals);
         assert!(app.term_plan_dialog.is_none());

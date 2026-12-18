@@ -905,10 +905,45 @@ impl App {
             self.log("W - Copy supports a selection of symbols only; mixed object selections are unchanged");
             return false;
         }
-        let Some(g0) = self.project.gates.get(&ids[0]).cloned() else { return false };
+        self.copy_gates(ids, self.sel_frame.clone())
+    }
+
+    /// Copy every placed symbol in an invoked project/tree scope (G81), across sheet boundaries.
+    pub(crate) fn copy_device_scope(&mut self, scope: ProjectScope) -> bool {
+        let devices = scope.device_ids(&self.project);
+        let mut gates: Vec<Id> = self
+            .project
+            .gates
+            .values()
+            .filter(|g| devices.contains(&g.device) && g.sheet.is_some())
+            .map(|g| g.id)
+            .collect();
+        gates.sort_by_key(|id| {
+            self.project.gates.get(id).map(|g| (g.sheet.map(|s| self.project.sheet_index(s)).unwrap_or(usize::MAX), g.device, g.gate_no, g.id)).unwrap_or((usize::MAX, 0, 0, 0))
+        });
+        if gates.is_empty() {
+            self.log("I - Copy scope contains no placed symbols");
+            return false;
+        }
+        self.copy_gates(gates, None)
+    }
+
+    /// Clipboard implementation for an explicit gate list; canvas callers pass their normalized
+    /// snapshot, while tree commands pass the invoked device scope (G79/G81).
+    fn copy_gates(&mut self, ids: Vec<Id>, frame: Option<([f32; 2], [f32; 2], Vec<Id>)>) -> bool {
+        let mut gate_ids = vec![];
+        for id in ids {
+            if self.project.gates.get(&id).map(|g| g.sheet.is_some()).unwrap_or(false) && !gate_ids.contains(&id) {
+                gate_ids.push(id);
+            }
+        }
+        let Some(g0) = gate_ids.first().and_then(|id| self.project.gates.get(id)).cloned() else {
+            self.log("I - Copy scope contains no placed symbols");
+            return false;
+        };
         let mut items = vec![];
-        for gid in ids {
-            let Some(g) = self.project.gates.get(&gid) else { continue };
+        for gid in &gate_ids {
+            let Some(g) = self.project.gates.get(gid) else { continue };
             let Some(d) = self.project.devices.get(&g.device) else { continue };
             items.push(ClipItem {
                 dev_key: d.id,
@@ -928,28 +963,34 @@ impl App {
         }
         let n = items.len();
         self.clipboard = items;
-        // the wires joining the copied symbols go along (G30)
-        let gate_ids = self.selected_gates();
-        let mut lo = [f32::MAX; 2];
-        let mut hi = [f32::MIN; 2];
-        for gid in &gate_ids {
-            if let Some((l, h)) = self.project.gates.get(gid).and_then(|g| self.gate_bbox(g)) {
-                lo = [lo[0].min(l[0]), lo[1].min(l[1])];
-                hi = [hi[0].max(h[0]), hi[1].max(h[1])];
+        // Wires joining the copied symbols go along (G30), gathered on each source sheet.
+        let sheets: std::collections::BTreeSet<Id> = gate_ids.iter().filter_map(|id| self.project.gates.get(id).and_then(|g| g.sheet)).collect();
+        let mut wires = vec![];
+        for sheet in sheets {
+            let sheet_gates: Vec<Id> = gate_ids.iter().copied().filter(|id| self.project.gates.get(id).and_then(|g| g.sheet) == Some(sheet)).collect();
+            let mut lo = [f32::MAX; 2];
+            let mut hi = [f32::MIN; 2];
+            for gid in &sheet_gates {
+                if let Some((l, h)) = self.project.gates.get(gid).and_then(|g| self.gate_bbox(g)) {
+                    lo = [lo[0].min(l[0]), lo[1].min(l[1])];
+                    hi = [hi[0].max(h[0]), hi[1].max(h[1])];
+                }
             }
-        }
-        // a frame selection also takes the lines lying inside the frame, e.g. outgoing legs
-        if let Some((fl, fh, fg)) = &self.sel_frame {
-            let mut a = fg.clone();
-            let mut b = gate_ids.clone();
-            a.sort();
-            b.sort();
-            if a == b {
-                lo = [lo[0].min(fl[0]), lo[1].min(fl[1])];
-                hi = [hi[0].max(fh[0]), hi[1].max(fh[1])];
+            // A canvas frame also takes lines lying inside it, e.g. outgoing legs.
+            if let Some((fl, fh, fg)) = &frame {
+                let mut a = fg.clone();
+                let mut b = sheet_gates.clone();
+                a.sort();
+                b.sort();
+                if a == b {
+                    lo = [lo[0].min(fl[0]), lo[1].min(fl[1])];
+                    hi = [hi[0].max(fh[0]), hi[1].max(fh[1])];
+                }
             }
+            wires.extend(self.project.wires_for_copy(sheet, &sheet_gates, lo, hi));
         }
-        let wires = self.project.wires_for_copy(self.cur_sheet, &gate_ids, lo, hi);
+        wires.sort();
+        wires.dedup();
         self.clip_wire_ids = wires.clone();
         self.clip_wires = wires
             .iter()

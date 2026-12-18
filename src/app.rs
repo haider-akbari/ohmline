@@ -250,6 +250,15 @@ pub(crate) struct Shot {
     done: Arc<Mutex<Option<Result<(), String>>>>,
 }
 
+/// PDF/print options plus the object scope captured from the invoking command (G81).
+#[derive(Clone)]
+pub(crate) struct PdfDialog {
+    range: u8,
+    show: bool,
+    opts: render::PdfOptions,
+    invoked_scope: ProjectScope,
+}
+
 pub struct App {
     pub(crate) lib: Library,
     pub(crate) lib_path: PathBuf,
@@ -263,8 +272,8 @@ pub struct App {
     pub(crate) saved_rev: u64,
     /// A file command waiting for the "save changes?" answer (G27).
     pub(crate) pending_file: Option<FileAct>,
-    /// PDF export options while the dialog is open (G19): `(range, show_after, opts)`.
-    pub(crate) pdf_dialog: Option<(u8, bool, render::PdfOptions)>,
+    /// PDF export options and invoked object scope while the dialog is open (G19/G81).
+    pub(crate) pdf_dialog: Option<PdfDialog>,
     /// File ▸ New template choice (G13, G57).
     pub(crate) new_dialog: Option<NewDlg>,
     /// File ▸ Save as Template dialog (G57).
@@ -304,6 +313,8 @@ pub struct App {
     pub(crate) lib_sel: Option<LibSel>,
     pub(crate) messages: Vec<String>,
     pub(crate) show_reports: bool,
+    /// Tree-invoked report scope; None is the ordinary whole-project report dialog (G81).
+    pub(crate) report_scope: Option<ProjectScope>,
     pub(crate) show_frame_editor: bool,
     pub(crate) frame_ed: crate::framedit::FrameEditorState,
     /// Revision management: release dialog (kind, what the user entered) and the status window
@@ -455,8 +466,8 @@ pub struct App {
     /// Device Table rows ticked for a batch change, and the = / + to give them.
     pub(crate) devtable_sel: std::collections::BTreeSet<Id>,
     pub(crate) devtable_batch: (String, String),
-    /// Device Table preselected from sheets chosen in the Sheets tree (None: all devices).
-    pub(crate) devtable_sheets: Option<Vec<Id>>,
+    /// Device Table scope captured from the invoking tree node (None: all devices).
+    pub(crate) devtable_scope: Option<ProjectScope>,
     /// Warning confirmation dialog before a part swap or library update changes pin signals (G31/G48).
     pub(crate) pending_pin_warn: Option<PendingPinWarning>,
     /// Configure Terminal Plan dialog (G43).
@@ -643,6 +654,7 @@ impl App {
             lib_sel: None,
             messages,
             show_reports: false,
+            report_scope: None,
             show_frame_editor: false,
             frame_ed: crate::framedit::FrameEditorState::default(),
             rev_dialog: None,
@@ -745,7 +757,7 @@ impl App {
             devtable_sort: (usize::MAX, false),
             devtable_sel: Default::default(),
             devtable_batch: Default::default(),
-            devtable_sheets: None,
+            devtable_scope: None,
             pending_pin_warn: None,
             term_plan_dialog: None,
             show_translations: false,
@@ -1320,20 +1332,52 @@ impl App {
 
     /// File ▸ Print… (G47): range and colour, then the browser / system print dialog.
     pub(crate) fn print_dialog(&mut self) {
-        let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
-        self.print_mode = true;
-        self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
+        let scope = self.default_pdf_scope();
+        self.print_dialog_scoped(scope);
+    }
+
+    pub(crate) fn print_dialog_scoped(&mut self, scope: ProjectScope) {
+        self.open_pdf_dialog(true, scope);
+    }
+
+    fn default_pdf_scope(&self) -> ProjectScope {
+        if self.sheet_sel.len() > 1 {
+            ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect())
+        } else {
+            ProjectScope::Project
+        }
+    }
+
+    fn open_pdf_dialog(&mut self, printing: bool, scope: ProjectScope) {
+        let range = if scope == ProjectScope::Project { 0 } else { 3 };
+        self.print_mode = printing;
+        self.pdf_dialog = Some(PdfDialog { range, show: false, opts: render::PdfOptions::default(), invoked_scope: scope });
+    }
+
+    fn pdf_scope_for_range(&self, range: u8, invoked: &ProjectScope) -> ProjectScope {
+        match range {
+            0 => ProjectScope::Project,
+            1 if self.cur_sheet != 0 && self.project.sheet(self.cur_sheet).is_some() => ProjectScope::Sheets(vec![self.cur_sheet]),
+            2 if !self.sheet_sel.is_empty() => ProjectScope::Sheets(self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()),
+            3 => invoked.clone(),
+            _ => ProjectScope::Project,
+        }
     }
 
     /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
     /// system's print command for PDF files (G47).
     pub(crate) fn print_now(&mut self, range: u8, opts: render::PdfOptions) {
+        let scope = self.pdf_scope_for_range(range, &ProjectScope::Project);
+        self.print_now_scoped(scope, opts);
+    }
+
+    pub(crate) fn print_now_scoped(&mut self, scope: ProjectScope, opts: render::PdfOptions) {
         self.refresh();
-        let which: Vec<Id> = match range {
-            1 if self.cur_sheet != 0 => vec![self.cur_sheet],
-            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
-            _ => self.project.sheets.iter().map(|s| s.id).collect(),
-        };
+        let which = scope.sheet_ids(&self.project);
+        if which.is_empty() {
+            self.log("W - Print scope contains no sheets; nothing was sent to the printer");
+            return;
+        }
         let opts = render::PdfOptions { user_password: String::new(), owner_password: String::new(), pdf_a: false, ..opts };
         let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
         #[cfg(target_arch = "wasm32")]
@@ -1359,9 +1403,13 @@ impl App {
 
     /// File ▸ Export ▸ PDF: first the options (G19), then the file.
     pub(crate) fn export_pdf(&mut self) {
-        self.print_mode = false;
-        let range = if self.sheet_sel.len() > 1 { 2 } else { 0 };
-        self.pdf_dialog = Some((range, false, render::PdfOptions::default()));
+        let scope = self.default_pdf_scope();
+        self.export_pdf_scoped(scope);
+    }
+
+    /// Export exactly the scope captured from a project/tree command (G81).
+    pub(crate) fn export_pdf_scoped(&mut self, scope: ProjectScope) {
+        self.open_pdf_dialog(false, scope);
     }
 
     /// Insert ▸ Graphic / Image…: pick a PNG file and place it onto the current sheet (G47).
@@ -1481,12 +1529,17 @@ impl App {
 
     /// Write the PDF with the chosen range and options; offers to show it afterwards.
     pub(crate) fn export_pdf_now(&mut self, range: u8, show: bool, opts: render::PdfOptions) {
+        let scope = self.pdf_scope_for_range(range, &ProjectScope::Project);
+        self.export_pdf_now_scoped(scope, show, opts);
+    }
+
+    pub(crate) fn export_pdf_now_scoped(&mut self, scope: ProjectScope, show: bool, opts: render::PdfOptions) {
         self.refresh();
-        let which: Vec<Id> = match range {
-            1 if self.cur_sheet != 0 => vec![self.cur_sheet],
-            2 if !self.sheet_sel.is_empty() => self.project.sheets.iter().filter(|s| self.sheet_sel.contains(&s.id)).map(|s| s.id).collect(),
-            _ => self.project.sheets.iter().map(|s| s.id).collect(),
-        };
+        let which = scope.sheet_ids(&self.project);
+        if which.is_empty() {
+            self.log("W - PDF export scope contains no sheets; no file was written");
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
@@ -1524,7 +1577,7 @@ impl App {
 
     /// The PDF export options and the "Show the exported PDF file?" question (G19).
     pub(crate) fn pdf_windows(&mut self, ctx: &egui::Context) {
-        if let Some((mut range, mut show, mut opts)) = self.pdf_dialog.clone() {
+        if let Some(PdfDialog { mut range, mut show, mut opts, invoked_scope }) = self.pdf_dialog.clone() {
             let mut open = true;
             let mut answer = None;
             let n_sel = self.sheet_sel.len();
@@ -1534,6 +1587,9 @@ impl App {
             }
             let cur = self.project.sheet(self.cur_sheet).map(|s| s.name.clone()).unwrap_or_else(|| "none".into());
             let total = self.project.sheets.len();
+            let invoked_description = invoked_scope.description(&self.project);
+            let invoked_count = invoked_scope.sheet_ids(&self.project).len();
+            let has_invoked_scope = invoked_scope != ProjectScope::Project;
             let printing = self.print_mode;
             crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
                 ui.strong("Range");
@@ -1544,6 +1600,9 @@ impl App {
                 ui.add_enabled_ui(n_sel > 0, |ui| {
                     ui.radio_value(&mut range, 2, format!("Selected sheets ({n_sel})"));
                 });
+                if has_invoked_scope {
+                    ui.radio_value(&mut range, 3, format!("Invoked scope: {invoked_description} ({invoked_count} sheets)"));
+                }
                 ui.add_space(6.0);
                 ui.strong(if printing { "Colour" } else { "Colour & archival options" });
                 ui.horizontal(|ui| {
@@ -1598,15 +1657,16 @@ impl App {
             });
             match (answer, open) {
                 (Some(0), _) => {
+                    let scope = self.pdf_scope_for_range(range, &invoked_scope);
                     self.pdf_dialog = None;
                     if printing {
-                        self.print_now(range, opts);
+                        self.print_now_scoped(scope, opts);
                     } else {
-                        self.export_pdf_now(range, show, opts);
+                        self.export_pdf_now_scoped(scope, show, opts);
                     }
                 }
                 (Some(_), _) | (None, false) => self.pdf_dialog = None,
-                _ => self.pdf_dialog = Some((range, show, opts)),
+                _ => self.pdf_dialog = Some(PdfDialog { range, show, opts, invoked_scope }),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -3795,6 +3855,55 @@ mod tests {
             let p = t.palette();
             assert_eq!(crate::dialog::on_colour(p.accent), p.accent_fg, "{}", t.label());
         }
+    }
+
+    #[test]
+    fn g81_pdf_and_print_keep_single_sheet_folder_and_selection_scopes() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let ids: Vec<Id> = app.project.sheets.iter().filter(|s| s.report.is_none()).map(|s| s.id).take(2).collect();
+        assert_eq!(ids.len(), 2);
+        let single = ProjectScope::Sheets(vec![ids[0]]);
+        app.sheet_sel = [ids[0]].into_iter().collect();
+        app.export_pdf_scoped(single.clone());
+        let dialog = app.pdf_dialog.clone().unwrap();
+        assert_eq!(dialog.range, 3, "a single invoked sheet must not default to All");
+        assert_eq!(&dialog.invoked_scope, &single);
+        assert!(dialog.invoked_scope.description(&app.project).contains("Sheet scope:"));
+        assert!(!app.print_mode);
+        app.sheet_sel = app.project.sheets.iter().map(|s| s.id).collect();
+        let resolved = app.pdf_scope_for_range(dialog.range, &dialog.invoked_scope);
+        assert_eq!(resolved.sheet_ids(&app.project), vec![ids[0]], "later selection changes do not retarget the dialog");
+        assert!(!crate::render::export_pdf_sheets(&app.project, &app.derived, &resolved.sheet_ids(&app.project)).is_empty());
+
+        let folder = ProjectScope::Folder { name: "test-folder".into(), sheets: ids.clone(), devices: vec![] };
+        app.print_dialog_scoped(folder.clone());
+        let print = app.pdf_dialog.clone().unwrap();
+        assert!(app.print_mode);
+        assert_eq!(print.range, 3);
+        let resolved = app.pdf_scope_for_range(print.range, &print.invoked_scope);
+        let expected: Vec<Id> = app.project.sheets.iter().map(|s| s.id).filter(|id| ids.contains(id)).collect();
+        assert_eq!(resolved.sheet_ids(&app.project), expected, "folder members retain project order");
+        assert_eq!(app.pdf_scope_for_range(0, &print.invoked_scope), ProjectScope::Project, "All remains an explicit override");
+
+        let device = app.project.gates.values().find(|g| g.sheet == Some(ids[0])).unwrap().device;
+        let device_scope = ProjectScope::Devices(vec![device]);
+        let device_sheets: Vec<Id> = app.project.sheets.iter().map(|s| s.id).filter(|sheet| app.project.device_gates(device).iter().any(|g| g.sheet == Some(*sheet))).collect();
+        app.export_pdf_scoped(device_scope.clone());
+        let device_dialog = app.pdf_dialog.clone().unwrap();
+        assert_eq!(app.pdf_scope_for_range(device_dialog.range, &device_dialog.invoked_scope).sheet_ids(&app.project), device_sheets);
+
+        app.sheet_sel = ids.iter().copied().collect();
+        app.export_pdf();
+        let selected = app.pdf_dialog.clone().unwrap();
+        assert_eq!(selected.range, 3);
+        app.sheet_sel.clear();
+        let resolved = app.pdf_scope_for_range(selected.range, &selected.invoked_scope);
+        assert_eq!(resolved.sheet_ids(&app.project), expected, "main-menu multi-selection is captured too");
+
+        app.print_dialog_scoped(ProjectScope::Sheets(vec![]));
+        let empty = app.pdf_dialog.clone().unwrap();
+        assert!(app.pdf_scope_for_range(empty.range, &empty.invoked_scope).sheet_ids(&app.project).is_empty());
     }
 
     #[test]

@@ -3076,6 +3076,86 @@ impl TextStyle {
     }
 }
 
+/// The object scope captured when a project/tree command is invoked (G81).
+///
+/// IDs are resolved against the current project when the command runs, never replaced by
+/// whichever sheet or drawing selection happens to be active at that later time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectScope {
+    Project,
+    /// A tree folder. Sheet folders populate `sheets`; device folders populate `devices`.
+    Folder { name: String, sheets: Vec<Id>, devices: Vec<Id> },
+    Sheets(Vec<Id>),
+    Devices(Vec<Id>),
+    Strip { strip: String, hla: String, loc: String },
+}
+
+impl ProjectScope {
+    /// Sheets in project order. An explicitly empty scope stays empty.
+    pub fn sheet_ids(&self, p: &Project) -> Vec<Id> {
+        let requested: BTreeSet<Id> = match self {
+            ProjectScope::Project => return p.sheets.iter().map(|s| s.id).collect(),
+            ProjectScope::Folder { sheets, devices, .. } => {
+                if !sheets.is_empty() {
+                    sheets.iter().copied().collect()
+                } else {
+                    devices.iter().flat_map(|id| p.device_gates(*id)).filter_map(|g| g.sheet).collect()
+                }
+            }
+            ProjectScope::Sheets(ids) => ids.iter().copied().collect(),
+            ProjectScope::Devices(ids) => ids.iter().flat_map(|id| p.device_gates(*id)).filter_map(|g| g.sheet).collect(),
+            ProjectScope::Strip { strip, hla, loc } => p
+                .strip_terminals(strip, hla, loc)
+                .iter()
+                .flat_map(|id| p.device_gates(*id))
+                .filter_map(|g| g.sheet)
+                .collect(),
+        };
+        p.sheets.iter().map(|s| s.id).filter(|id| requested.contains(id)).collect()
+    }
+
+    /// Devices belonging to this scope. Sheet scopes include devices placed on those sheets.
+    pub fn device_ids(&self, p: &Project) -> BTreeSet<Id> {
+        match self {
+            ProjectScope::Project => p.devices.keys().copied().collect(),
+            ProjectScope::Devices(ids) => ids.iter().copied().filter(|id| p.devices.contains_key(id)).collect(),
+            ProjectScope::Strip { strip, hla, loc } => p.strip_terminals(strip, hla, loc).into_iter().collect(),
+            ProjectScope::Folder { sheets, devices, .. } if !devices.is_empty() && sheets.is_empty() => {
+                devices.iter().copied().filter(|id| p.devices.contains_key(id)).collect()
+            }
+            ProjectScope::Folder { .. } | ProjectScope::Sheets(_) => {
+                let sheets: BTreeSet<Id> = self.sheet_ids(p).into_iter().collect();
+                p.gates.values().filter(|g| g.sheet.map(|s| sheets.contains(&s)).unwrap_or(false)).map(|g| g.device).collect()
+            }
+        }
+    }
+
+    /// Short, explicit description shown in export and table dialogs.
+    pub fn description(&self, p: &Project) -> String {
+        match self {
+            ProjectScope::Project => format!("Whole project ({} sheets)", p.sheets.len()),
+            ProjectScope::Folder { name, .. } => format!("Folder {name} ({} sheets, {} devices)", self.sheet_ids(p).len(), self.device_ids(p).len()),
+            ProjectScope::Sheets(ids) => {
+                let names: Vec<String> = p.sheets.iter().filter(|s| ids.contains(&s.id)).map(|s| s.name.clone()).collect();
+                format!("Sheet scope: {}", names.join(", "))
+            }
+            ProjectScope::Devices(ids) => {
+                let names: Vec<String> = ids.iter().filter_map(|id| p.devices.get(id)).map(|d| p.designation(d)).collect();
+                format!("Device scope: {}", names.join(", "))
+            }
+            ProjectScope::Strip { strip, hla, loc } => {
+                let designation = p
+                    .strip_terminals(strip, hla, loc)
+                    .first()
+                    .and_then(|id| p.devices.get(id))
+                    .map(|d| p.designation(d))
+                    .unwrap_or_else(|| format!("{}{}{}{}{}{}", p.settings.sep_hla, hla, p.settings.sep_loc, loc, p.settings.sep_dev, strip));
+                format!("Terminal strip {designation}")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub format: String,
