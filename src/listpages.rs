@@ -310,8 +310,7 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
             let mut pot_idx = None;
             if let Some(g) = gate {
                 if let Some(s) = g.sheet.and_then(|s| p.sheet(s)) {
-                    let sf = p.sheet_frame(s.id);
-                    col.placement = format!("/{}.{}{}", s.name, sf.row_of(g.y), sf.column_of(g.x));
+                    col.placement = format!("/{}.{}", s.name, p.cell_ref(s.id, [g.x, g.y]));
                 }
                 let [internal, external] = crate::reports::terminal_sides_dev(&ix, p, d, t, g);
                 col.internal = internal.iter().map(|x| relative_to(p, &x.0, &t.hla, &t.loc)).collect();

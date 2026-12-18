@@ -411,20 +411,28 @@ pub fn daci_panel_project(frame: FrameDef, lib: &Library) -> Project {
     let mut p = Project::new("Untitled");
     p.library.save_frame(frame.clone());
     p.frame = frame;
-    let sheets: [(&str, &str, DocType, &str); 7] = [
-        ("A1", "COVER SHEET", DocType::Cover, "Cover sheet"),
-        ("AB1", "GENERAL EXPLANATIONS | DESIGNATION: STRUCTURE", DocType::Schematic, "General explanations"),
-        ("AB2", "GENERAL EXPLANATIONS | DESIGNATION: EQUIPMENT, FUNCTIONS", DocType::Schematic, "General explanations"),
-        ("AB3", "GENERAL EXPLANATIONS | GRAPHICAL SYMBOLS", DocType::Schematic, "General explanations"),
-        ("AB4", "GENERAL EXPLANATIONS | GENERAL NOTES", DocType::Schematic, "General explanations"),
-        ("DA1", "POWER SUPPLY AC | AUXILIARY SUPPLY", DocType::Schematic, "Circuit diagram"),
-        ("GA1", "POWER SUPPLY DC | AUXILIARY SUPPLY", DocType::Schematic, "Circuit diagram"),
+    // G58/G59: sheets counted per document, lists named as in the reference sets, references
+    // to sheet and column
+    p.settings.doc_paging = true;
+    p.settings.xref_column_only = true;
+    for (k, v) in [(ReportKind::Contents, "B"), (ReportKind::Bom, "AC"), (ReportKind::Terminals, "V")] {
+        p.settings.report_prefixes.insert(k, v.into());
+    }
+    let sheets: [(&str, &str, DocType, &str, &str); 7] = [
+        ("A1", "COVER SHEET", DocType::Cover, "Cover sheet", "A"),
+        ("AB1", "GENERAL EXPLANATIONS | DESIGNATION: STRUCTURE", DocType::Schematic, "General explanations", "B"),
+        ("AB2", "GENERAL EXPLANATIONS | DESIGNATION: EQUIPMENT, FUNCTIONS", DocType::Schematic, "General explanations", "B"),
+        ("AB3", "GENERAL EXPLANATIONS | GRAPHICAL SYMBOLS", DocType::Schematic, "General explanations", "B"),
+        ("AB4", "GENERAL EXPLANATIONS | GENERAL NOTES", DocType::Schematic, "General explanations", "B"),
+        ("DA1", "POWER SUPPLY AC | AUXILIARY SUPPLY", DocType::Schematic, "Circuit diagram", "S"),
+        ("GA1", "POWER SUPPLY DC | AUXILIARY SUPPLY", DocType::Schematic, "Circuit diagram", "S"),
     ];
     let mut ids = vec![];
-    for (name, title, kind, ch) in sheets {
+    for (name, title, kind, ch, doc_kind) in sheets {
         let id = p.add_sheet(name, title, kind);
         if let Some(s) = p.sheets.iter_mut().find(|s| s.id == id) {
             s.characteristic = ch.into();
+            s.doc_kind = doc_kind.into();
         }
         ids.push(id);
     }

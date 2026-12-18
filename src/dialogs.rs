@@ -517,6 +517,15 @@ impl App {
                             changed |= ui.selectable_value(&mut s.doc_type, DocType::Cover, "Cover").changed();
                         });
                         ui.end_row();
+                        // G58: the document the sheet belongs to
+                        ui.label("Kind of document");
+                        let kind_hint = s.report.map(|k| k.doc_kind()).unwrap_or("A, B, S, T, U, V, X");
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.doc_kind).hint_text(kind_hint).desired_width(60.0)).on_hover_text("A cover / list of documents, B explanations, S circuit diagram, T list, U arrangement, V terminal diagram, X interconnection").changed();
+                        ui.end_row();
+                        ui.label("Document number");
+                        let name_doc = Sheet { document: String::new(), ..s.clone() }.document_no();
+                        changed |= ui.add(egui::TextEdit::singleline(&mut s.document).hint_text(name_doc)).on_hover_text("Sheets of one kind with the same number make one document. Empty: the sheet number without its running number (RA1 … RA5 are document RA)").changed();
+                        ui.end_row();
                         ui.label("Higher level assignment (=)");
                         changed |= ui.text_edit_singleline(&mut s.hla).changed();
                         ui.end_row();
@@ -808,6 +817,37 @@ impl App {
                             .checkbox(&mut p.settings.reports_per_hla, "Parts list and terminal plans per higher-level assignment, after its sheets")
                             .on_hover_text("Takes effect when the reports are regenerated (Tools ▸ Regenerate Reports)")
                             .changed();
+                        ui.end_row();
+                        // G58: sheets counted per document, list sheet names
+                        ui.label("Sheet count");
+                        changed |= ui
+                            .checkbox(&mut p.settings.doc_paging, "Per document: the frame shows \"3+\" (continued) or \"5-\" (last) and the document's sheets")
+                            .on_hover_text("{page} and {pages} in the plot frame count the sheet's document (same kind of document and document number, Sheet Properties). {projpage}/{projpages} always count the project")
+                            .changed();
+                        ui.end_row();
+                        ui.label("List sheet names");
+                        ui.horizontal_wrapped(|ui| {
+                            for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Cables] {
+                                let mut v = p.settings.report_prefixes.get(&k).cloned().unwrap_or_default();
+                                let hint = if k == ReportKind::Terminals { format!("{}.", p.settings.terminal_plan_prefix) } else { format!("{}.", k.prefix()) };
+                                ui.label(k.title());
+                                if ui.add(egui::TextEdit::singleline(&mut v).hint_text(hint).desired_width(42.0)).on_hover_text("Prefix before the page number (B gives B1, B2 …); empty keeps the standard name. Takes effect when the reports are regenerated").changed() {
+                                    if v.trim().is_empty() {
+                                        p.settings.report_prefixes.remove(&k);
+                                    } else {
+                                        p.settings.report_prefixes.insert(k, v);
+                                    }
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.end_row();
+                        // G59
+                        ui.label("Cross-references");
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut p.settings.xref_column_only, false, "Sheet, row and column (/1.B7)").changed();
+                            changed |= ui.radio_value(&mut p.settings.xref_column_only, true, "Sheet and column (/1.7)").changed();
+                        });
                         ui.end_row();
                         ui.label("Tree layout");
                         ui.horizontal(|ui| {

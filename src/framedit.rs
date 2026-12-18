@@ -2289,6 +2289,8 @@ impl App {
                 characteristic: "Circuit diagram".into(),
                 report: None,
                 report_page: 0,
+                doc_kind: String::new(),
+                document: String::new(),
             });
         let mut preview_sheet = preview_sheet;
         preview_sheet.doc_type = self.frame_ed.active_doc_type();

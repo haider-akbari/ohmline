@@ -1289,6 +1289,17 @@ pub struct Settings {
     /// Width of the letters of every drawing text, 1 = the font's own (E³ projects: 0.94).
     #[serde(default = "one_f32", skip_serializing_if = "is_one_f32")]
     pub text_width: f32,
+    /// G58: sheets are counted per document: {page}/{pages} in the frame give the sheet of
+    /// its document with a continuation mark ("3+", last "5-") and the document's sheets.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub doc_paging: bool,
+    /// G58: sheet-name prefixes of generated lists (e.g. Contents "B", parts list "AC",
+    /// terminal plans "V" give B1, AC1, V1); a list not named keeps BOM.1, TP.1, …
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub report_prefixes: BTreeMap<ReportKind, String>,
+    /// G59: cross-references name the sheet and the column only ("/RA1.7"), not the row.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub xref_column_only: bool,
 }
 
 fn default_line_weight() -> f32 {
@@ -1432,6 +1443,9 @@ impl Default for Settings {
             reports_per_hla: true,
             line_weight: default_line_weight(),
             text_width: 1.0,
+            doc_paging: false,
+            report_prefixes: BTreeMap::new(),
+            xref_column_only: false,
         }
     }
 }
@@ -1514,6 +1528,44 @@ pub struct Sheet {
     pub report: Option<ReportKind>,
     #[serde(default)]
     pub report_page: u32,
+    /// G58: kind of document, e.g. A cover and list of documents, B explanations, S circuit
+    /// diagram, V terminal diagram (empty: a generated list's own, else none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doc_kind: String,
+    /// G58: document number; sheets of one kind with the same number make one document
+    /// (empty: the sheet name without its running number, so RA1…RA5 are one document).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub document: String,
+}
+
+impl ReportKind {
+    /// G58: the kind of document a generated list is, unless its sheet says otherwise.
+    pub fn doc_kind(self) -> &'static str {
+        match self {
+            ReportKind::Contents | ReportKind::Changes => "A",
+            ReportKind::Bom | ReportKind::Devices => "T",
+            ReportKind::Terminals => "V",
+            ReportKind::Connections | ReportKind::Cables | ReportKind::WireList => "X",
+        }
+    }
+}
+
+impl Sheet {
+    /// G58: the sheet's kind of document (its own, else its list's).
+    pub fn kind_of_document(&self) -> String {
+        if !self.doc_kind.trim().is_empty() {
+            return self.doc_kind.trim().to_string();
+        }
+        self.report.map(|k| k.doc_kind().to_string()).unwrap_or_default()
+    }
+    /// G58: the sheet's document number (its own, else the sheet name without the running
+    /// number at its end: RA3 and TP.2 give RA and TP).
+    pub fn document_no(&self) -> String {
+        if !self.document.trim().is_empty() {
+            return self.document.trim().to_string();
+        }
+        self.name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches(['.', '-', '_', ' ']).to_string()
+    }
 }
 
 /// One attribute of a sheet: its name, entry and whether it is printed on the drawing.
@@ -3581,9 +3633,38 @@ impl Project {
             characteristic: String::new(),
             report: None,
             report_page: 0,
+            doc_kind: String::new(),
+            document: String::new(),
         });
         self.touch();
         id
+    }
+
+    /// G58: the sheets of `sheet`'s document in project order (same kind of document and
+    /// document number).
+    pub fn document_sheets(&self, sheet: Id) -> Vec<Id> {
+        let Some(s) = self.sheet(sheet) else { return vec![] };
+        let key = (s.kind_of_document(), s.document_no());
+        self.sheets.iter().filter(|x| (x.kind_of_document(), x.document_no()) == key).map(|x| x.id).collect()
+    }
+
+    /// G58: the sheet's place in its document (1-based), the document's sheet count and its
+    /// continuation mark: "+" when the document goes on, "-" on its last sheet.
+    pub fn document_page(&self, sheet: Id) -> (usize, usize, &'static str) {
+        let v = self.document_sheets(sheet);
+        let i = v.iter().position(|x| *x == sheet).map(|i| i + 1).unwrap_or(1);
+        (i, v.len().max(1), if i < v.len() { "+" } else { "-" })
+    }
+
+    /// G59: the grid cell of a point of a sheet as a cross-reference names it: row and column
+    /// ("B7"), or the column only ("7") when the project says so.
+    pub fn cell_ref(&self, sheet: Id, at: [f32; 2]) -> String {
+        let sf = self.sheet_frame(sheet);
+        if self.settings.xref_column_only {
+            sf.column_of(at[0]).to_string()
+        } else {
+            format!("{}{}", sf.row_of(at[1]), sf.column_of(at[0]))
+        }
     }
 
     /// Resolve a named plot frame from embedded `project.library.frames` or built-ins.

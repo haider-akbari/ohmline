@@ -164,8 +164,7 @@ pub fn pin_label(p: &Project, d: &Derived, i: usize) -> String {
 pub fn pin_place(p: &Project, d: &Derived, i: usize) -> String {
     let pp = &d.pins[i];
     let Some(s) = p.sheet(pp.sheet) else { return String::new() };
-    let sf = p.sheet_frame(s.id);
-    format!("/{}.{}{}", s.name, sf.row_of(pp.pos[1]), sf.column_of(pp.pos[0]))
+    format!("/{}.{}", s.name, p.cell_ref(s.id, pp.pos))
 }
 
 /// The first drawn segment of a conductor (for its sheet).
@@ -457,6 +456,11 @@ pub fn report_names(p: &Project, kind: ReportKind, n: usize) -> Vec<String> {
 }
 
 pub fn report_sheet_name(p: &Project, kind: ReportKind, page: u32) -> String {
+    // G58: a prefix of the project's own, written straight before the number (B1, AC1, V1)
+    if let Some(pref) = p.settings.report_prefixes.get(&kind).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let start = if kind == ReportKind::Terminals { p.settings.terminal_plan_start } else { 1 };
+        return format!("{pref}{}", start + page);
+    }
     if kind == ReportKind::Terminals {
         let pref = p.settings.terminal_plan_prefix.trim();
         let start = p.settings.terminal_plan_start;

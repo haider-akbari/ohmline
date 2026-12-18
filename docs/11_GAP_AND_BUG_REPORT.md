@@ -86,7 +86,9 @@ Each item: **expected** (E³ behaviour and its source) · **now** (Ohmline) · *
 | G45 | Text IDs and drawing language switch (QT pp. 24–27, 51–52) | **FIXED** — `Project::translations` + `Settings::language` + `Project::tr` (`#400` / `{tid:400}` & phrase lookup) + `Tools ▸ Translations…` (`g19_g35_g45_g47_*`) |
 | G18 | BOM sheet layout of the E³ template (P18) | **Open** — template choice (see P5) |
 | G57 | Project templates with standard sheets (reference ELCAD sets) | **FIXED** (18 Dec 2026) — built-in *DACI panel* template (`stdsheets.rs`), frame choice in File ▸ New, File ▸ Save as Template into `Library.templates` |
-| G58–G74 | Documents, cross-reference format, report layouts and drawing details of the reference ELCAD sets | **Open** — rows in `docs/17_ELCAD_REFERENCE_GAP_LOG.md`; G58 and G59 next |
+| G58 | Documents within a project: kind, number, "Sheet 3+" / "5 Sh." per document | **FIXED** (18 Dec 2026) — `Sheet.doc_kind` / `Sheet.document`, `settings.doc_paging`, `settings.report_prefixes`; tests `g58_*` |
+| G59 | Cross-references to sheet and column only (`/RA1.7`) | **FIXED** (18 Dec 2026) — `settings.xref_column_only`, `Project::cell_ref`; test `g59_*` |
+| G60–G74 | Report layouts and drawing details of the reference ELCAD sets | **Open** — rows in `docs/17_ELCAD_REFERENCE_GAP_LOG.md` |
 
 ### P5 – decisions for the user before any code
 
@@ -112,4 +114,4 @@ Also not yet tracked as gaps (user mentioned or seen in the guide): Cut / Paste 
 
 ## 6. Recently fixed – do not redo, but re-verify if you touch the code
 
-G1–G3, G6, G8, G12, G16, G24–G30, G32, G34, G44, G49–G55, G57, and U21 (shapes and images in front of or behind the drawing, `docs/13_USER_ISSUE_LOG.md`). Their rows in the gap log name the test (`gNN_*`) and whether they were checked in the app. Re-run `cargo test` and `cargo run --example schematic_audit` after any change to `model.rs`, `engine.rs`, `reports.rs`, `listpages.rs` or `render.rs`.
+G1–G3, G6, G8, G12, G16, G24–G30, G32, G34, G44, G49–G55, G57–G59, and U21 (shapes and images in front of or behind the drawing, `docs/13_USER_ISSUE_LOG.md`). Their rows in the gap log name the test (`gNN_*`) and whether they were checked in the app. Re-run `cargo test` and `cargo run --example schematic_audit` after any change to `model.rs`, `engine.rs`, `reports.rs`, `listpages.rs` or `render.rs`.

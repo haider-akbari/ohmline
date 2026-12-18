@@ -656,8 +656,7 @@ pub fn place_ref(p: &Project, sid: Id, at: [f32; 2], from_sheet: Option<Id>) -> 
     // numbered per structure); with unique page names it only lengthens every reference
     let unique = p.sheets.iter().filter(|x| x.name == sheet.name).count() <= 1;
     if unique {
-        let sf = p.sheet_frame(sid);
-        return format!("/{}.{}{}", sheet.name, sf.row_of(at[1]), sf.column_of(at[0]));
+        return format!("/{}.{}", sheet.name, p.cell_ref(sid, at));
     }
     if !sheet.hla.is_empty() && sheet.hla != vh {
         s += &p.settings.sep_hla;
@@ -667,8 +666,7 @@ pub fn place_ref(p: &Project, sid: Id, at: [f32; 2], from_sheet: Option<Id>) -> 
         s += &p.settings.sep_loc;
         s += &sheet.loc;
     }
-    let sf = p.sheet_frame(sid);
-    format!("{s}/{}.{}{}", sheet.name, sf.row_of(at[1]), sf.column_of(at[0]))
+    format!("{s}/{}.{}", sheet.name, p.cell_ref(sid, at))
 }
 
 /// Reference to master for a slave gate (text type 16).
@@ -1407,9 +1405,8 @@ pub fn find_signal_occurrences(p: &Project, d: &Derived, query: &str) -> Vec<Sig
         }
         let sig = &d.potentials[pi].signal;
         let Some(dev) = p.devices.get(&pp.device) else { continue };
-        let sf = p.sheet_frame(pp.sheet);
         let sh_name = p.sheet(pp.sheet).map(|s| s.name.as_str()).unwrap_or("?");
-        let place = format!("/{}.{}{}", sh_name, sf.row_of(pp.pos[1]), sf.column_of(pp.pos[0]));
+        let place = format!("/{}.{}", sh_name, p.cell_ref(pp.sheet, pp.pos));
         let lbl = if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
             format!("{} — signal ref {}  {place}", sig, dev.name)
         } else {
@@ -1436,9 +1433,8 @@ pub fn find_signal_occurrences(p: &Project, d: &Derived, query: &str) -> Vec<Sig
         }
         let (Some(a), Some(b)) = (p.nodes.get(&w.a), p.nodes.get(&w.b)) else { continue };
         let mid = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0];
-        let sf = p.sheet_frame(w.sheet);
         let sh_name = p.sheet(w.sheet).map(|s| s.name.as_str()).unwrap_or("?");
-        let place = format!("/{}.{}{}", sh_name, sf.row_of(mid[1]), sf.column_of(mid[0]));
+        let place = format!("/{}.{}", sh_name, p.cell_ref(w.sheet, mid));
         let sig_txt = if !pot_sig.is_empty() { pot_sig } else { nums.first().copied().unwrap_or("") };
         let num_part = if nums.is_empty() { String::new() } else { format!(" #{}", nums.join(" #")) };
         out.push(SignalOccurrence {
@@ -4625,5 +4621,69 @@ mod layer_tests {
         // the layer survives a save
         let q: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(drawn(&q, sh), ["fill101", "NOTE", "fill102"]);
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use crate::model::*;
+    use crate::seed;
+
+    #[test]
+    fn g58_sheets_are_counted_per_document_with_continuation_marks() {
+        let p = seed::new_project(ProjectTemplate::DaciPanel);
+        let names: Vec<&str> = p.sheets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["A1", "B1", "AB1", "AB2", "AB3", "AB4", "DA1", "GA1", "AC1", "V1"], "lists named as the reference sets");
+        let id = |n: &str| p.sheets.iter().find(|s| s.name == n).unwrap().id;
+        let page = |n: &str| {
+            let s = p.sheet(id(n)).unwrap().clone();
+            (crate::render::expand_frame_text(&p, &s, "{page}"), crate::render::expand_frame_text(&p, &s, "{pages}"))
+        };
+        // AB1..AB4: one document of 4 sheets; the cover and each circuit sheet a document of their own
+        assert_eq!(page("AB1"), ("1+".into(), "4".into()));
+        assert_eq!(page("AB3"), ("3+".into(), "4".into()));
+        assert_eq!(page("AB4"), ("4-".into(), "4".into()));
+        assert_eq!(page("A1"), ("1-".into(), "1".into()));
+        assert_eq!(page("DA1"), ("1-".into(), "1".into()));
+        assert_eq!(page("B1"), ("1-".into(), "1".into()), "the list of documents is not the cover's document");
+        let s = p.sheet(id("AB2")).unwrap().clone();
+        assert_eq!(crate::render::expand_frame_text(&p, &s, "{kind} {document} {docpage}/{docpages}{cont} {projpage}/{projpages}"), "B AB 2/4+ 4/10");
+        // a document number of its own splits or joins documents
+        let mut q = p.clone();
+        let ga = q.sheets.iter().position(|s| s.name == "GA1").unwrap();
+        q.sheets[ga].document = "DA".into();
+        assert_eq!(q.document_page(id("DA1")), (1, 2, "+"));
+        assert_eq!(q.document_page(id("GA1")), (2, 2, "-"));
+        // without per-document counting the frame counts the project
+        q.settings.doc_paging = false;
+        let s = q.sheet(id("AB4")).unwrap().clone();
+        assert_eq!(crate::render::expand_frame_text(&q, &s, "{page}/{pages}"), "6/10");
+    }
+
+    #[test]
+    fn g58_list_sheet_prefixes_name_the_report_pages() {
+        let mut p = seed::new_project(ProjectTemplate::UtilitySet);
+        assert!(p.sheets.iter().any(|s| s.name == "BOM.1"));
+        p.settings.report_prefixes.insert(ReportKind::Bom, "AC".into());
+        let d = crate::engine::compute(&p);
+        crate::reports::update_report_sheets(&mut p, &d, ReportKind::Bom);
+        assert!(p.sheets.iter().any(|s| s.name == "AC1" && s.report == Some(ReportKind::Bom)));
+        assert!(!p.sheets.iter().any(|s| s.name == "BOM.1"));
+    }
+
+    #[test]
+    fn g59_cross_references_can_name_the_column_only() {
+        let mut p = seed::new_project(ProjectTemplate::StartersSample);
+        let slave = p.gates.values().find(|g| g.sheet.is_some() && !crate::engine::master_ref(&p, g).is_empty()).expect("a contact with a master reference").clone();
+        let rc = crate::engine::master_ref(&p, &slave);
+        let cell = rc.rsplit('.').next().unwrap().to_string();
+        assert!(cell.starts_with(|c: char| c.is_ascii_alphabetic()), "row and column by default: {rc}");
+        p.settings.xref_column_only = true;
+        let col = crate::engine::master_ref(&p, &slave);
+        assert_eq!(col, rc.replace(&format!(".{cell}"), &format!(".{}", cell.trim_start_matches(|c: char| c.is_ascii_alphabetic()))), "{rc} -> {col}");
+        // both forms lead to the same sheet and column
+        let (i1, a1) = crate::render::reference_target(&p, &rc).unwrap();
+        let (i2, a2) = crate::render::reference_target(&p, &col).unwrap();
+        assert_eq!((i1, a1[0]), (i2, a2[0]));
     }
 }
