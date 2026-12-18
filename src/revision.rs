@@ -866,13 +866,26 @@ impl Project {
         (marks, revs)
     }
 
-    /// Clear all releases: removes every release and change mark. Returns the releases removed.
+    /// Clear all releases: removes every release and change mark, and the Modification list
+    /// sheets (nothing is left to list). Returns the releases removed.
     pub fn clear_releases(&mut self) -> usize {
         let n = self.revisions.len();
         self.revisions.clear();
         self.change_marks.clear();
+        let lists: Vec<Id> = self.sheets.iter().filter(|s| s.report == Some(crate::model::ReportKind::Changes)).map(|s| s.id).collect();
+        for id in &lists {
+            self.clear_sheet_content(*id);
+        }
+        self.sheets.retain(|s| !lists.contains(&s.id));
+        self.report_data.remove(&crate::model::ReportKind::Changes);
         self.touch();
         n
+    }
+
+    /// Whether release `r` is documented on `sheet`: the sheets it issued, and always the
+    /// Modification list pages, which list every release.
+    pub fn release_documents(&self, r: &Revision, sheet: &Sheet) -> bool {
+        r.applies_to(sheet.id) || sheet.report == Some(crate::model::ReportKind::Changes)
     }
 
     /// Releases documented on a sheet, newest first, ending with the sheet's original issue.
@@ -883,7 +896,7 @@ impl Project {
             .revisions
             .iter()
             .rev()
-            .filter(|r| r.applies_to(sheet.id))
+            .filter(|r| self.release_documents(r, sheet))
             .map(|r| [r.index(), r.text.clone(), r.date.clone(), r.user.clone(), r.checked.clone(), r.approved.clone()])
             .collect();
         if v.is_empty() {

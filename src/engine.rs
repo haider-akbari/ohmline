@@ -2002,6 +2002,33 @@ mod tests {
     }
 
     #[test]
+    fn modification_list_sheets_carry_every_release_and_go_with_clear_all() {
+        use crate::revision::ReleaseKind;
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.release(ReleaseKind::Project, "First", "QA").unwrap();
+        let s2 = p.sheets[sh(&p, "2")].id;
+        let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
+        p.gates.get_mut(&gid).unwrap().x += 8.0;
+        p.release(ReleaseKind::Modification, "Moved", "QA").unwrap();
+        let d = compute(&p);
+        crate::reports::update_report_sheets(&mut p, &d, ReportKind::Changes);
+        let list = p.sheets.iter().find(|s| s.report == Some(ReportKind::Changes)).unwrap().clone();
+        // the list was made after both releases, yet its title block shows them, newest first
+        let h: Vec<String> = p.sheet_history(&list).iter().map(|r| r[0].clone()).collect();
+        let all: Vec<String> = p.revisions.iter().rev().map(|r| r.index()).collect();
+        assert_eq!(h, all);
+        assert_eq!(h.len(), p.revisions.len());
+        assert!(p.revisions.len() >= 2);
+        // clear all removes the list sheets as well
+        let n = p.sheets.len();
+        p.clear_releases();
+        assert!(p.sheets.iter().all(|s| s.report != Some(ReportKind::Changes)));
+        assert!(p.sheets.len() < n);
+        assert!(!p.report_data.contains_key(&ReportKind::Changes));
+    }
+
+    #[test]
     fn the_release_index_is_the_users_code() {
         use crate::revision::{next_code, ReleaseInput, ReleaseKind};
         assert_eq!(next_code("P01"), "P02");
