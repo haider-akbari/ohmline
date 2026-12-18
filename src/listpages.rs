@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 
 pub const TOC_ROW_H: f32 = 5.05;
 pub const BOM_ROW_H: f32 = 8.5;
-pub const TERMS_PER_HALF: usize = 20;
+/// Terminals per table half of a terminal plan page (two halves side by side); 40 rows
+/// give each terminal half the height of the earlier 20.
+pub const TERMS_PER_HALF: usize = 40;
 pub const TERMS_PER_PAGE: usize = TERMS_PER_HALF * 2;
 
 pub fn toc_rows_per_page(p: &Project) -> usize {
@@ -125,22 +127,18 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
         }
         rows.push((hla.clone(), vec!["#".into(), if head.is_empty() { "(no assignment / location)".into() } else { head }]));
         // (first name, names, article number, description, supplier)
-        let mut list: Vec<(String, Vec<String>, String, String, String)> = vec![];
+        let mut list: Vec<(String, Vec<String>, String, String, String, usize)> = vec![];
         for ((name, ver), devs) in arts {
             let Some(c) = p.library.component(&name, ver) else { continue };
             let mut names: Vec<String> = devs
                 .iter()
-                .map(|d| {
-                    if c.kind == CompKind::Terminal {
-                        format!("{}{}:{}", p.settings.sep_dev, d.name, d.pin_names.values().next().cloned().unwrap_or_default())
-                    } else {
-                        format!("{}{}", p.settings.sep_dev, d.name)
-                    }
-                })
+                .map(|d| format!("{}{}", p.settings.sep_dev, d.name))
                 .collect();
             names.sort_by_key(|n| natural_key(n));
+            // a terminal strip is listed once, as the strip; its terminals count in No.
+            names.dedup();
             let first = names.first().cloned().unwrap_or_default();
-            list.push((first, names, c.part_number.clone(), p.part_description(c), c.supplier.clone()));
+            list.push((first, names, c.part_number.clone(), p.part_description(c), c.supplier.clone(), devs.len()));
         }
         let mut by_part: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
         for st in strips {
@@ -149,12 +147,13 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
         }
         for (part, (mut names, desc, supplier)) in by_part {
             names.sort_by_key(|n| natural_key(n));
-            list.push((names[0].clone(), names, part, desc, supplier));
+            let n = names.len();
+            list.push((names[0].clone(), names, part, desc, supplier, n));
         }
         list.sort_by_key(|l| natural_key(&l.0));
-        for (_, names, part, desc, supplier) in list {
+        for (_, names, part, desc, supplier, qty) in list {
             pos += 1;
-            rows.push((hla.clone(), vec![pos.to_string(), names.len().to_string(), part, desc, supplier, names.join(", ")]));
+            rows.push((hla.clone(), vec![pos.to_string(), qty.to_string(), part, desc, supplier, names.join(", ")]));
         }
     }
     rows

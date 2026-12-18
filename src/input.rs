@@ -1099,7 +1099,12 @@ impl App {
                         self.area_select(a, b, ctrl_held);
                     }
                 }
-                if clicked {
+                // a click on a cross-reference ("/2.D2", e.g. a terminal plan's placement)
+                // follows it, as in the PDF
+                let link = if clicked && !ctrl_held { press_mm.and_then(|mm| self.ref_link_at(mm)) } else { None };
+                if let Some(target) = link {
+                    self.follow_ref(&target);
+                } else if clicked {
                     if let Some(mm) = press_mm {
                         let h = self.hit(mm);
                         // U5: Ctrl+click on a symbol also shows its device in the Devices tree
@@ -1759,7 +1764,7 @@ impl App {
     }
 
     /// Mouse cursor hint: move cross over a junction/bend, resize arrows over a segment.
-    pub(crate) fn hover_cursor(&self, ctx: &egui::Context) {
+    pub(crate) fn hover_cursor(&mut self, ctx: &egui::Context) {
         if self.tool != Tool::Select || self.drag.is_some() {
             return;
         }
@@ -1771,6 +1776,11 @@ impl App {
             return;
         }
         let Some(mm) = self.mouse_mm else { return };
+        // a cross-reference is a link
+        if self.resize.is_none() && self.ref_link_at(mm).is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            return;
+        }
         if let Some(w) = self.resize.as_ref().map(|r| r.what).or_else(|| self.hit_handle(mm)) {
             ctx.set_cursor_icon(match w {
                 ResizeWhat::Shape(id, _) if !self.project.shapes.get(&id).map(|s| s.kind.is_box() || (s.kind == ShapeKind::Cloud && s.pts.len() == 2)).unwrap_or(false) => egui::CursorIcon::Crosshair,

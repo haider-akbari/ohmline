@@ -1365,7 +1365,8 @@ fn draw_terminal_page(p: &Project, sheet: &Sheet, pages: &[crate::listpages::Ter
 
                 // Col 0: Ref (/sheet.zone)
                 if !t.placement.is_empty() {
-                    pen.text([(xs[0] + xs[1]) * 0.5, ym], th_sm, &fit(&t.placement, xs[1] - xs[0] - 1.2, th_sm), Align::Center, false, RPT_MUTED, true);
+                    // the terminal's place: a link to it, on screen and in the PDF
+                    pen.text([(xs[0] + xs[1]) * 0.5, ym], th_sm, &fit(&t.placement, xs[1] - xs[0] - 1.2, th_sm), Align::Center, false, REF_INK, true);
                 }
                 // Col 1: Internal target(s)
                 if !t.internal.is_empty() {
@@ -2946,6 +2947,48 @@ impl Pen for PdfPen {
 
 /// Where a cross-reference text ("/2.D2", "=A+B/12.C4") points: the sheet index and the
 /// top-left corner of its grid cell in sheet millimetres.
+/// A cross-reference drawn on a sheet: its box (mm, sheet coordinates) and its text.
+pub type RefLink = ([f32; 2], [f32; 2], String);
+
+/// Records where cross-references ("/2.D2", drawn in REF_INK) land on a sheet, so the
+/// screen can make them clickable as the PDF does (G34).
+#[derive(Default)]
+struct RefLinkPen(Vec<RefLink>);
+
+impl Pen for RefLinkPen {
+    fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb) {}
+    fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb, _: Option<Rgb>) {}
+    fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: Rgb, _: Option<Rgb>) {}
+    fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: Rgb, _: Option<Rgb>) {}
+    fn text(&mut self, p: [f32; 2], h: f32, s: &str, align: Align, vertical: bool, c: Rgb, mono: bool) {
+        if c != REF_INK || !s.contains('/') {
+            return;
+        }
+        // the same text box as the PDF link
+        let size = h * 1.25;
+        let width = s.chars().count() as f32 * if mono { 0.6 } else { 0.52 } * size * text_width();
+        let shift = match align {
+            Align::Left => 0.0,
+            Align::Center => -width / 2.0,
+            Align::Right => -width,
+        };
+        let (lo, hi) = if vertical {
+            ([p[0] - size * 0.55, p[1] - width - shift], [p[0] + size * 0.45, p[1] - shift])
+        } else {
+            ([p[0] + shift, p[1] - size * 0.6], [p[0] + shift + width, p[1] + size * 0.6])
+        };
+        self.0.push((lo, hi, s.to_string()));
+    }
+}
+
+/// The cross-references drawn on a sheet that lead somewhere (a sheet of the project).
+pub fn sheet_ref_links(p: &Project, d: &Derived, sheet: Id) -> Vec<RefLink> {
+    let mut pen = RefLinkPen::default();
+    draw_sheet(p, d, sheet, &mut pen);
+    pen.0.retain(|l| reference_target(p, &l.2).is_some());
+    pen.0
+}
+
 pub fn reference_target(p: &Project, s: &str) -> Option<(usize, [f32; 2])> {
     let rest = &s[s.rfind('/')? + 1..];
     // the sheet name may itself contain dots: try the longest matching name

@@ -2029,6 +2029,27 @@ mod tests {
     }
 
     #[test]
+    fn terminal_plan_placements_are_links_on_screen_and_in_the_pdf() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        crate::reports::update_report_sheets(&mut p, &d, ReportKind::Terminals);
+        let d = compute(&p);
+        let tp = p.sheets.iter().find(|s| s.report == Some(ReportKind::Terminals)).unwrap().id;
+        let links = crate::render::sheet_ref_links(&p, &d, tp);
+        assert!(!links.is_empty(), "the placements of the terminals are links");
+        for (lo, hi, t) in &links {
+            assert!(lo[0] < hi[0] && lo[1] < hi[1], "{t}");
+            assert!(crate::render::reference_target(&p, t).is_some(), "{t}");
+        }
+        // every placement on the plan page gets a /Link annotation in the PDF
+        let count = |ids: &[Id]| String::from_utf8_lossy(&crate::render::export_pdf_sheets(&p, &d, ids)).matches("/Subtype /Link").count();
+        let all: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+        let without: Vec<Id> = all.iter().copied().filter(|i| *i != tp).collect();
+        assert_eq!(count(&all) - count(&without), links.len());
+    }
+
+    #[test]
     fn the_release_index_is_the_users_code() {
         use crate::revision::{next_code, ReleaseInput, ReleaseKind};
         assert_eq!(next_code("P01"), "P02");
@@ -2537,7 +2558,7 @@ mod tests {
         let lib = crate::seed::library();
         let mut p = Project::new("New devices");
         p.add_sheet("1", "Circuit", DocType::Schematic);
-        let mut place = |p: &mut Project, comp: &str, hla: &str, loc: &str| {
+        let place = |p: &mut Project, comp: &str, hla: &str, loc: &str| {
             p.import_component(&lib, comp, 1);
             let id = p.create_device(comp, 1).unwrap();
             p.init_new_device(id, hla, loc);
@@ -4190,16 +4211,16 @@ mod tests {
         assert!(pdf.contains("(FERRULE)"), "Terminal plan ferrule column header present");
         assert!(pdf.contains("(CONNECTED CABLES)"), "Terminal plan cables footer present");
 
-        // Ensure 2-table side-by-side pagination fits 40 terminals (20 left + 20 right) on one page
+        // Ensure 2-table side-by-side pagination fits 80 terminals (40 left + 40 right) on one page
         let mut p2 = crate::seed::demo_project(&lib);
-        for _ in 0..22 {
+        for _ in 0..42 {
             let id = p2.create_device("TB-2.5-GY", 1).unwrap();
             p2.devices.get_mut(&id).unwrap().name = "X1".into();
         }
         let d2 = compute(&p2);
         let tp2 = crate::listpages::terminal_pages(&p2, &d2);
         let x1_pages: Vec<_> = tp2.iter().filter(|t| t.strip == "-X1").collect();
-        assert_eq!(x1_pages.len(), 1, "25 terminals fit in one 2-table page (20 + 20)");
+        assert_eq!(x1_pages.len(), 1, "45 terminals fit in one 2-table page (40 + 40)");
         assert!(x1_pages[0].cols.len() > crate::listpages::TERMS_PER_HALF);
         crate::reports::update_report_sheets(&mut p2, &d2, ReportKind::Terminals);
         let d2 = compute(&p2);

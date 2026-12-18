@@ -393,7 +393,7 @@ pub struct App {
     /// Focus on the drawing: the layout to go back to
     pub(crate) focus_saved: Option<PanelLayout>,
     pub(crate) show_device_table: bool,
-    pub(crate) devtable_filter: [String; 5],
+    pub(crate) devtable_filter: [String; 6],
     pub(crate) new_sheet: Option<NewSheetDraft>,
     /// symbols marked in the device tree (Ctrl/Shift+click) for "Place One-by-One"
     pub(crate) dev_tree_sel: Vec<Id>,
@@ -401,6 +401,9 @@ pub struct App {
     pub(crate) reveal_dev: Option<Id>,
     /// A sheet the Sheets tree opens its folders for and scrolls to on its next draw.
     pub(crate) reveal_sheet: Option<Id>,
+    /// Cross-references drawn on the open sheet (sheet, project revision, links), for clicks
+    /// and the hand cursor.
+    pub(crate) ref_links: Option<(Id, u64, Vec<crate::render::RefLink>)>,
     /// Devices selected in the Devices tree (Ctrl+click adds).
     pub(crate) dev_sel: std::collections::BTreeSet<Id>,
     /// Devices being dragged in the Devices tree.
@@ -690,6 +693,7 @@ impl App {
             dev_tree_sel: vec![],
             reveal_dev: None,
             reveal_sheet: None,
+            ref_links: None,
             dev_sel: Default::default(),
             dev_drag: None,
             folder_edit: None,
@@ -2197,6 +2201,31 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// The cross-reference drawn at `mm` on the open sheet, if any.
+    pub(crate) fn ref_link_at(&mut self, mm: [f32; 2]) -> Option<String> {
+        let (sheet, rev) = (self.cur_sheet, self.project.rev);
+        if self.ref_links.as_ref().map(|c| (c.0, c.1) != (sheet, rev)).unwrap_or(true) {
+            let links = crate::render::sheet_ref_links(&self.project, &self.derived, sheet);
+            self.ref_links = Some((sheet, rev, links));
+        }
+        let links = &self.ref_links.as_ref()?.2;
+        links.iter().find(|(lo, hi, _)| mm[0] >= lo[0] && mm[0] <= hi[0] && mm[1] >= lo[1] && mm[1] <= hi[1]).map(|l| l.2.clone())
+    }
+
+    /// Go to the place a cross-reference names ("/2.D2").
+    pub(crate) fn follow_ref(&mut self, text: &str) {
+        let Some((i, at)) = crate::render::reference_target(&self.project, text) else { return };
+        let Some(id) = self.project.sheets.get(i).map(|s| s.id) else { return };
+        self.goto_sheet(id);
+        // the middle of the named zone
+        let sf = self.project.sheet_frame(id);
+        let (cols, rows) = (sf.col_bounds(), sf.row_bounds());
+        let cx = cols.iter().position(|x| (*x - at[0]).abs() < 1e-3).and_then(|c| cols.get(c + 1)).map(|x1| (at[0] + x1) / 2.0).unwrap_or(at[0]);
+        let cy = rows.iter().position(|y| (*y - at[1]).abs() < 1e-3).and_then(|r| rows.get(r + 1)).map(|y1| (at[1] + y1) / 2.0).unwrap_or(at[1]);
+        self.center_on = Some([cx, cy]);
+        self.log(format!("I - Followed reference {text}"));
     }
 
     pub(crate) fn goto_sheet(&mut self, id: Id) {
@@ -4672,6 +4701,36 @@ mod tests {
         let mut again: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id)).map(|d| if term(p, d) { format!("{}:{}", p.designation(d), p.pin_name(d, 1)) } else { p.designation(d) }).collect();
         again.sort();
         assert_eq!(again, vec!["=P9+CAB9-K2".to_string(), "=P9+CAB9-X2:1".to_string(), "=P9+CAB9-X2:2".to_string()]);
+    }
+
+    #[test]
+    fn a_strip_is_one_component_type_changed_by_component_or_article_number() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let x1: Vec<u64> = app.project.devices.values().filter(|d| d.name == "X1" && app.project.is_terminal(d)).map(|d| d.id).collect();
+        assert!(x1.len() >= 2);
+        // by component name: every terminal of the strip
+        app.replace_component_in_table(&x1, "TB-2.5-BU", false);
+        assert!(x1.iter().all(|i| app.project.devices[i].component == "TB-2.5-BU"));
+        // by article number: back to the grey terminal
+        app.replace_component_in_table(&x1, "OL-TB25-GY", true);
+        assert!(x1.iter().all(|i| app.project.devices[i].component == "TB-2.5-GY"));
+        // a device component is refused for a strip
+        app.replace_component_in_table(&x1, "CTR-09-24DC", false);
+        assert!(x1.iter().all(|i| app.project.devices[i].component == "TB-2.5-GY"));
+        // the parts list names the strip once, its terminals still counted
+        let bom = crate::reports::bom(&app.project);
+        let row = bom.rows.iter().find(|r| r[2] == "OL-TB25-GY").expect("terminal row");
+        assert!(row[7].split(", ").any(|n| n.ends_with("-X1")) && !row[7].contains(':'), "{row:?}");
+        let n_gy = app.project.devices.values().filter(|d| d.component == "TB-2.5-GY" && !d.no_bom).count();
+        assert_eq!(row[1], n_gy.to_string());
+        app.project.settings.bom_layout = crate::model::BomLayout::Template;
+        let rows = crate::listpages::bom_template_rows(&app.project);
+        let t = rows.iter().find(|r| r.len() == 6 && r[2] == "OL-TB25-GY").expect("template terminal row");
+        assert!(!t[5].contains(':'), "{t:?}");
+        assert_eq!(t[1], n_gy.to_string());
     }
 
     #[test]
