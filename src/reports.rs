@@ -76,11 +76,8 @@ pub fn bom(p: &Project) -> Table {
         let mut names: Vec<String> = devs
             .iter()
             .map(|d| {
-                if c.kind == CompKind::Terminal {
-                    format!("{}:{}", p.designation(d), d.pin_names.values().next().cloned().unwrap_or_default())
-                } else {
-                    p.designation(d)
-                }
+                // a terminal strip is listed once, as the strip (its terminals count in Qty)
+                p.designation(d)
             })
             .collect();
         names.sort_by_key(|n| natural_key(n));

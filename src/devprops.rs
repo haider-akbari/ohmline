@@ -65,6 +65,68 @@ impl App {
         self.log(msg);
     }
 
+    /// Device Table: a new component for a row, named by component name or by article
+    /// number. A strip's row changes every terminal of the strip; a terminal strip takes only
+    /// terminal components, a device only device components.
+    pub(crate) fn replace_component_in_table(&mut self, ids: &[Id], key: &str, by_article: bool) {
+        let Some(d) = ids.first().and_then(|i| self.project.devices.get(i)).cloned() else { return };
+        let Some(kind) = self.project.device_comp(&d).map(|c| c.kind) else { return };
+        if key.is_empty() {
+            return;
+        }
+        let what = if by_article { "article number" } else { "component" };
+        let Some((name, version)) = find_component(&self.lib, &self.project.library, key, by_article, kind) else {
+            self.log(format!("E - No {} component with {what} {key} in the database", if kind == CompKind::Terminal { "terminal" } else { "device" }));
+            return;
+        };
+        if ids.len() == 1 && kind != CompKind::Terminal {
+            if (d.component.as_str(), d.comp_version) != (name.as_str(), version) {
+                self.change_component(ids[0], &name, version);
+            }
+            return;
+        }
+        // a terminal strip: every terminal (one pin each) takes the new type
+        if !self.project.import_component(&self.lib, &name, version) && self.project.library.component(&name, version).is_none() {
+            return;
+        }
+        let mut n = 0;
+        for i in ids {
+            if let Some(dm) = self.project.devices.get_mut(i) {
+                if (dm.component.as_str(), dm.comp_version) != (name.as_str(), version) {
+                    dm.component = name.clone();
+                    dm.comp_version = version;
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.project.touch();
+            self.log(format!("I - Terminal strip {} changed to {name} ({n} terminal(s))", self.project.designation(&d)));
+        }
+    }
+
+    /// Device Table: rename a terminal strip (all its terminals); refused when the name is
+    /// already used at that =/+.
+    fn rename_strip_row(&mut self, ids: &[Id], name: &str) {
+        let Some(d) = ids.first().and_then(|i| self.project.devices.get(i)).cloned() else { return };
+        if name.is_empty() || name == d.name {
+            return;
+        }
+        let taken = self.project.devices.values().any(|o| !ids.contains(&o.id) && o.name == name && o.hla == d.hla && o.loc == d.loc);
+        if taken {
+            self.log(format!("W - -{name} is already used there; strip -{} not renamed", d.name));
+            return;
+        }
+        for i in ids {
+            if let Some(dm) = self.project.devices.get_mut(i) {
+                dm.name = name.to_string();
+            }
+        }
+        self.project.sync_strips();
+        self.project.touch();
+        self.log(format!("I - Terminal strip -{} renamed to -{name}", d.name));
+    }
+
     pub(crate) fn device_props_ui(&mut self, ui: &mut egui::Ui, id: Id) -> bool {
         let mut changed = false;
         let Some(dev) = self.project.devices.get(&id).cloned() else {
@@ -657,11 +719,11 @@ impl App {
         if self.show_device_table {
             let mut open = true;
             let mut goto: Option<Id> = None;
-            let mut edit: Option<(Id, usize, String)> = None;
+            let mut edit: Option<(Vec<Id>, usize, String)> = None;
             let mut batch: Option<Vec<Id>> = None;
             let mut shown: Vec<Id> = vec![];
             crate::dialog::Dialog::new("Device Table").open(&mut open).default_size([760.0, 440.0]).resizable(true).show(ctx, |ui| {
-                ui.label("Edit designation, assignment, location or function directly; the drawing updates at once. Type in the first row to filter (* = any text). Tick rows to change their = / + together.");
+                ui.label("Edit designation, assignment, location, component, article number or function directly; the drawing updates at once. A terminal strip is one row: its component and article number apply to all its terminals. Type in the first row to filter (* = any text). Tick rows to change their = / + together.");
                 // preselected from sheets chosen in the Sheets tree
                 let on_sheets: Option<Vec<Id>> = self.devtable_sheets.clone();
                 if let Some(ss) = &on_sheets {
@@ -691,26 +753,39 @@ impl App {
                 });
                 let mut list: Vec<&Device> = self.project.devices.values().filter(|d| self.project.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).filter(|d| on_sheets.as_ref().map(|ss| self.project.device_gates(d.id).iter().any(|g| g.sheet.map(|s| ss.contains(&s)).unwrap_or(false))).unwrap_or(true)).collect();
                 list.sort_by(|a, b| natural(&self.project.designation(a)).cmp(&natural(&self.project.designation(b))));
-                // rows with the text of each column, filtered and sorted like a spreadsheet
+                // rows with the text of each column, filtered and sorted like a spreadsheet; the
+                // terminals of a strip make one row (the strip, of one component type)
                 let matches = |pat: &str, v: &str| pat.is_empty() || crate::model::text_matches(v, pat);
-                let mut rows: Vec<(Id, [String; 5], bool)> = vec![];
+                let mut rows: Vec<(Vec<Id>, [String; 6], bool)> = vec![];
+                let mut strip_row: std::collections::HashMap<(String, String, String), usize> = Default::default();
                 for d in list {
-                    let comp = self.project.device_comp(d).map(|c| c.name.clone()).unwrap_or_default();
-                    let is_term = self.project.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
-                    let name = if is_term { format!("{}:{}", d.name, d.pin_names.values().next().cloned().unwrap_or_default()) } else { d.name.clone() };
-                    let vals = [name, d.hla.clone(), d.loc.clone(), comp, d.function.clone()];
-                    if vals.iter().zip(self.devtable_filter.iter()).all(|(v, f)| matches(f, v)) {
-                        rows.push((d.id, vals, is_term));
+                    let Some(c) = self.project.device_comp(d) else { continue };
+                    let is_term = c.kind == CompKind::Terminal;
+                    if is_term {
+                        if let Some(&i) = strip_row.get(&(d.name.clone(), d.hla.clone(), d.loc.clone())) {
+                            rows[i].0.push(d.id);
+                            // a strip of mixed terminal types shows them all
+                            for (col, v) in [(3usize, c.name.clone()), (4, c.part_number.clone())] {
+                                if !rows[i].1[col].split(", ").any(|x| x == v) {
+                                    rows[i].1[col] = format!("{}, {v}", rows[i].1[col]);
+                                }
+                            }
+                            continue;
+                        }
+                        strip_row.insert((d.name.clone(), d.hla.clone(), d.loc.clone()), rows.len());
                     }
+                    let func = if is_term { String::new() } else { d.function.clone() };
+                    rows.push((vec![d.id], [d.name.clone(), d.hla.clone(), d.loc.clone(), c.name.clone(), c.part_number.clone(), func], is_term));
                 }
+                rows.retain(|r| r.1.iter().zip(self.devtable_filter.iter()).all(|(v, f)| matches(f, v)));
                 let (sc, desc) = self.devtable_sort;
-                if sc < 5 {
+                if sc < 6 {
                     rows.sort_by(|a, b| {
                         let o = natural(&a.1[sc]).cmp(&natural(&b.1[sc]));
                         if desc { o.reverse() } else { o }
                     });
                 }
-                const COLS: [f32; 7] = [26.0, 130.0, 120.0, 120.0, 170.0, 130.0, 120.0];
+                const COLS: [f32; 8] = [26.0, 130.0, 110.0, 110.0, 150.0, 130.0, 130.0, 120.0];
                 const RH: f32 = 21.0;
                 // grid colours from the UI theme, so the table reads in light and dark themes
                 let pal = self.palette();
@@ -741,12 +816,12 @@ impl App {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     // header with the sort arrow
                     let cells = grid_row(ui, head_bg);
-                    for (i, h) in ["Device designation", "Assignment", "Location", "Component", "Function", "Placement"].iter().enumerate() {
+                    for (i, h) in ["Device designation", "Assignment", "Location", "Component", "Article number", "Function", "Placement"].iter().enumerate() {
                         let r = cells[i + 1];
                         let resp = ui.interact(r, ui.make_persistent_id(("devtable_head", i)), Sense::click());
                         let arrow = if self.devtable_sort.0 == i { if self.devtable_sort.1 { "  ▼" } else { "  ▲" } } else { "" };
                         ui.painter().text(pos2(r.min.x + 5.0, r.center().y), Align2::LEFT_CENTER, format!("{h}{arrow}"), FontId::proportional(12.5), ink);
-                        if resp.clicked() && i < 5 {
+                        if resp.clicked() && i < 6 {
                             self.devtable_sort = if self.devtable_sort.0 == i { if self.devtable_sort.1 { (usize::MAX, false) } else { (i, true) } } else { (i, false) };
                         }
                     }
@@ -755,21 +830,25 @@ impl App {
                     for (i, f) in self.devtable_filter.iter_mut().enumerate() {
                         ui.put(cells[i + 1].shrink2(vec2(1.0, 1.0)), egui::TextEdit::singleline(f).frame(egui::Frame::NONE).hint_text("<All>").margin(vec2(4.0, 2.0)));
                     }
-                    for (n, (id, vals, is_term)) in rows.iter().enumerate() {
-                        shown.push(*id);
+                    for (n, (ids, vals, is_strip)) in rows.iter().enumerate() {
+                        let id = &ids[0];
+                        shown.extend(ids.iter().copied());
                         let cells = grid_row(ui, if n % 2 == 1 { row_alt } else { row_bg });
-                        let mut on = self.devtable_sel.contains(id);
+                        let mut on = ids.iter().all(|i| self.devtable_sel.contains(i));
                         if ui.put(cells[0], egui::Checkbox::without_text(&mut on)).changed() {
-                            if on {
-                                self.devtable_sel.insert(*id);
-                            } else {
-                                self.devtable_sel.remove(id);
+                            for i in ids {
+                                if on {
+                                    self.devtable_sel.insert(*i);
+                                } else {
+                                    self.devtable_sel.remove(i);
+                                }
                             }
                         }
                         for (col, v) in vals.iter().enumerate() {
                             let cell = cells[col + 1].shrink2(vec2(1.0, 1.0));
-                            if col == 3 || (col == 0 && *is_term) {
-                                ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, v, FontId::proportional(12.5), ink);
+                            // a strip's function belongs to each terminal (Device Properties)
+                            if col == 5 && *is_strip {
+                                ui.painter().text(pos2(cell.min.x + 4.0, cell.center().y), Align2::LEFT_CENTER, format!("({} terminals)", ids.len()), FontId::proportional(12.0), ink.gamma_multiply(0.6));
                                 continue;
                             }
                             let cell_id = ui.make_persistent_id(("devtable_cell", *id, col));
@@ -780,15 +859,15 @@ impl App {
                             } else if resp.lost_focus() {
                                 ui.data_mut(|m| m.remove::<String>(cell_id));
                                 if &s != v {
-                                    edit = Some((*id, col, s));
+                                    edit = Some((ids.clone(), col, s));
                                 }
                             } else {
                                 ui.data_mut(|m| m.remove::<String>(cell_id));
                             }
                         }
-                        let placed = self.project.device_gates(*id).iter().find(|g| g.sheet.is_some()).map(|g| engine::gate_ref(&self.project, g, None)).unwrap_or_else(|| "not placed".into());
-                        if ui.put(cells[6].shrink2(vec2(4.0, 1.0)), egui::Link::new(placed)).clicked() {
-                            goto = Some(*id);
+                        let placed = ids.iter().find_map(|i| self.project.device_gates(*i).iter().find(|g| g.sheet.is_some()).map(|g| engine::gate_ref(&self.project, g, None))).unwrap_or_else(|| "not placed".into());
+                        if ui.put(cells[7].shrink2(vec2(4.0, 1.0)), egui::Link::new(placed)).clicked() {
+                            goto = ids.iter().copied().find(|i| self.project.device_gates(*i).iter().any(|g| g.sheet.is_some())).or(Some(*id));
                         }
                     }
                 });
@@ -801,12 +880,15 @@ impl App {
                 }
                 None => {}
             }
-            if let Some((id, col, s)) = edit {
+            if let Some((ids, col, s)) = edit {
                 if !self.devtable_cp {
                     self.checkpoint();
                     self.devtable_cp = true;
                 }
+                let id = ids[0];
+                let is_strip = self.project.devices.get(&id).map(|d| self.project.is_terminal(d)).unwrap_or(false);
                 match col {
+                    0 if is_strip => self.rename_strip_row(&ids, s.trim()),
                     0 => {
                         if let Some(d) = self.project.devices.get(&id).cloned() {
                             let s = s.trim().to_string();
@@ -832,16 +914,18 @@ impl App {
                             }
                         }
                     }
-                    1 => {
-                        if let Some(loc) = self.project.devices.get(&id).map(|d| d.loc.clone()) {
-                            self.project.assign_area(id, s.trim(), &loc);
+                    1 | 2 => {
+                        for i in &ids {
+                            if let Some((hla, loc)) = self.project.devices.get(i).map(|d| (d.hla.clone(), d.loc.clone())) {
+                                if col == 1 {
+                                    self.project.assign_area(*i, s.trim(), &loc);
+                                } else {
+                                    self.project.assign_area(*i, &hla, s.trim());
+                                }
+                            }
                         }
                     }
-                    2 => {
-                        if let Some(hla) = self.project.devices.get(&id).map(|d| d.hla.clone()) {
-                            self.project.assign_area(id, &hla, s.trim());
-                        }
-                    }
+                    3 | 4 => self.replace_component_in_table(&ids, s.trim(), col == 4),
                     _ => {
                         if let Some(d) = self.project.devices.get_mut(&id) {
                             d.function = s;
@@ -953,4 +1037,11 @@ pub(crate) fn device_attr_keys(d: &Device, comp: &std::collections::BTreeMap<Str
         }
     }
     keys
+}
+
+/// A component of `kind` named `key` (by_article: with article number `key`), from the
+/// database or else the project's own library; the newest version when there are several.
+pub(crate) fn find_component(lib: &crate::model::Library, own: &crate::model::Library, key: &str, by_article: bool, kind: CompKind) -> Option<(String, u32)> {
+    let hit = |c: &&crate::model::ComponentDef| c.kind == kind && if by_article { c.part_number.trim().eq_ignore_ascii_case(key) } else { c.name.eq_ignore_ascii_case(key) };
+    lib.components.iter().filter(hit).max_by_key(|c| c.version).or_else(|| own.components.iter().filter(hit).max_by_key(|c| c.version)).map(|c| (c.name.clone(), c.version))
 }
