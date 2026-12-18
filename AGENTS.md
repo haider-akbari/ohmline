@@ -5,8 +5,8 @@ egui/eframe. One codebase builds a **desktop app** (Windows) and a **web app** (
 Pages). Every change must work in both.
 
 This file is read by Antigravity, Claude Code and other agents. Keep it current; the details
-live in `docs/` (start with [`docs/README.md`](docs/README.md) and
-[`docs/11_GAP_AND_BUG_REPORT.md`](docs/11_GAP_AND_BUG_REPORT.md)).
+live in `docs/` (start with [`docs/HANDOVER.md`](docs/HANDOVER.md) for the current state and
+next steps, then [`docs/11_GAP_AND_BUG_REPORT.md`](docs/11_GAP_AND_BUG_REPORT.md)).
 
 ## Hard rules
 
