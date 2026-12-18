@@ -100,6 +100,15 @@ impl App {
                     st.fill = Some(f);
                 }
             }
+            // U21: in front of or behind the drawing
+            let layered = !sel.is_empty() || !self.selected_images().is_empty();
+            crate::icons::sep(ui);
+            if ui.add_enabled(layered, egui::Button::new("To Front")).on_hover_text("Bring the selected shapes and images in front of the drawing (right-click ▸ Display Order for one step)").clicked() {
+                self.arrange_selected(Arrange::ToFront);
+            }
+            if ui.add_enabled(layered, egui::Button::new("To Back")).on_hover_text("Send the selected shapes and images behind the drawing").clicked() {
+                self.arrange_selected(Arrange::ToBack);
+            }
             if st == st0 {
                 return;
             }

@@ -240,7 +240,7 @@ impl App {
         let style = |width: f32, color: Option<[u8; 3]>, line: LineStyle, fill: Option<[u8; 3]>| ShapeStyle { width: if width > 0.0 { (width * k).max(0.05) } else { 0.25 }, color, line, fill };
         let mut add = |app: &mut App, kind: ShapeKind, pts: Vec<[f32; 2]>, st: ShapeStyle| {
             let id = app.project.alloc();
-            app.project.shapes.insert(id, SheetShape { id, sheet, kind, pts, style: st });
+            app.project.shapes.insert(id, SheetShape { id, sheet, kind, pts, style: st, layer: Default::default() });
             shapes.push(id);
         };
         for g in &w.group.graphics {

@@ -1394,14 +1394,14 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         match kind {
             1 | 3 => {
                 let id = p.alloc();
-                p.shapes.insert(id, SheetShape { id, sheet, kind: if kind == 1 { ShapeKind::Line } else { ShapeKind::Rect }, pts: vec![a, b], style });
+                p.shapes.insert(id, SheetShape { id, sheet, kind: if kind == 1 { ShapeKind::Line } else { ShapeKind::Rect }, pts: vec![a, b], style, layer: Default::default() });
             }
             12 if db.is(db.u(g, 152), T_PNG) => {
                 if let Some(img) = db.pay(db.u(g, 152)).get(4..).and_then(decode_png) {
                     let id = p.alloc();
                     let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
                     let name = db.s(g, 100).rsplit(['/', '\\']).next().unwrap_or("image").to_string();
-                    p.images.insert(id, SheetImage { id, sheet, x: lo[0], y: lo[1], w: hi[0] - lo[0], h: hi[1] - lo[1], name, image: img, dxf: None });
+                    p.images.insert(id, SheetImage { id, sheet, x: lo[0], y: lo[1], w: hi[0] - lo[0], h: hi[1] - lo[1], name, image: img, dxf: None, layer: Default::default() });
                 }
             }
             _ => {}
@@ -1592,7 +1592,7 @@ fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, m: [f64; 4]
     };
     for q in pr {
         let id = p.alloc();
-        let shape = |kind, pts, style| SheetShape { id, sheet, kind, pts, style };
+        let shape = |kind, pts, style| SheetShape { id, sheet, kind, pts, style, layer: Default::default() };
         match q {
             Prim::Line { a, b, style, color: c } => {
                 let st = ShapeStyle { width: 0.25, color: color(*c), line: line_style(*style), fill: None };
@@ -1615,7 +1615,7 @@ fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, m: [f64; 4]
                     // an open polyline: one line per segment
                     for (k, w) in v.windows(2).enumerate() {
                         let id2 = if k == 0 { id } else { p.alloc() };
-                        p.shapes.insert(id2, SheetShape { id: id2, sheet, kind: ShapeKind::Line, pts: vec![w[0], w[1]], style: st });
+                        p.shapes.insert(id2, SheetShape { id: id2, sheet, kind: ShapeKind::Line, pts: vec![w[0], w[1]], style: st, layer: Default::default() });
                     }
                 }
             }
@@ -1623,7 +1623,7 @@ fn add_prims(p: &mut Project, sheet: Id, pg: Page, ox: f64, oy: f64, m: [f64; 4]
                 if let Some(img) = decode_png(png) {
                     let (a, b) = (at(lo.0, hi.1), at(hi.0, lo.1));
                     let (x0, y0) = (a[0].min(b[0]), a[1].min(b[1]));
-                    p.images.insert(id, SheetImage { id, sheet, x: x0, y: y0, w: (b[0] - a[0]).abs(), h: (b[1] - a[1]).abs(), name: "image".into(), image: img, dxf: None });
+                    p.images.insert(id, SheetImage { id, sheet, x: x0, y: y0, w: (b[0] - a[0]).abs(), h: (b[1] - a[1]).abs(), name: "image".into(), image: img, dxf: None, layer: Default::default() });
                 }
             }
         }

@@ -263,7 +263,7 @@ pub fn preview(kind: ShapeKind, pts: &[[f32; 2]], cursor: [f32; 2], style: Shape
     if kind == ShapeKind::Ellipse && v.len() == 2 {
         v = circle_box(v[0], v[1]);
     }
-    SheetShape { id: 0, sheet: 0, kind, pts: v, style }
+    SheetShape { id: 0, sheet: 0, kind, pts: v, style, layer: Default::default() }
 }
 
 /// The box of a circle round `c` through `p`.
@@ -277,7 +277,7 @@ mod tests {
     use super::*;
 
     fn shape(kind: ShapeKind, pts: Vec<[f32; 2]>) -> SheetShape {
-        SheetShape { id: 1, sheet: 1, kind, pts, style: ShapeStyle::default() }
+        SheetShape { id: 1, sheet: 1, kind, pts, style: ShapeStyle::default(), layer: Default::default() }
     }
 
     #[test]

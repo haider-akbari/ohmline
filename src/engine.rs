@@ -3092,7 +3092,7 @@ mod tests {
         assert!(crate::revision::compare(&p, &old).is_empty());
         let s2 = p.sheets[sh(&p, "2")].id;
         let sid = p.alloc();
-        p.shapes.insert(sid, SheetShape { id: sid, sheet: s2, kind: ShapeKind::Line, pts: vec![[10.0, 10.0], [20.0, 10.0]], style: Default::default() });
+        p.shapes.insert(sid, SheetShape { id: sid, sheet: s2, kind: ShapeKind::Line, pts: vec![[10.0, 10.0], [20.0, 10.0]], style: Default::default(), layer: Default::default() });
         let gid = p.gates.values().find(|g| g.sheet == Some(s2)).unwrap().id;
         p.gates.get_mut(&gid).unwrap().scale = 1.5;
         let c = p.cables.keys().next().copied();
@@ -3621,7 +3621,7 @@ mod tests {
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
         let iid = p.alloc();
-        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None });
+        p.images.insert(iid, SheetImage { id: iid, sheet: s1, x: 50.0, y: 50.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None, layer: Default::default() });
 
         let d = compute(&p);
         let bom_table = crate::reports::bom(&p);
@@ -4541,5 +4541,68 @@ mod template_tests {
         let ids: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
         let out = std::env::var("OHM_TPL_PDF").unwrap();
         std::fs::write(out, crate::render::export_pdf_sheets(&p, &d, &ids)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use crate::model::*;
+    use crate::render::{Pen, Rgb};
+
+    /// Records what is drawn: rectangles by fill colour, texts by content.
+    struct Log(Vec<String>);
+    impl Pen for Log {
+        fn line(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb) {}
+        fn rect(&mut self, _: [f32; 2], _: [f32; 2], _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn circle(&mut self, _: [f32; 2], _: f32, _: f32, _: Rgb, _: Option<Rgb>) {}
+        fn poly(&mut self, _: &[[f32; 2]], _: bool, _: f32, _: Rgb, f: Option<Rgb>) {
+            if let Some(c) = f {
+                self.0.push(format!("fill{}", c[0]));
+            }
+        }
+        fn text(&mut self, _: [f32; 2], _: f32, s: &str, _: Align, _: bool, _: Rgb, _: bool) {
+            self.0.push(s.to_string());
+        }
+    }
+
+    fn setup() -> (Project, Id, Id, Id) {
+        let mut p = Project::new("t");
+        let sh = p.add_sheet("1", "x", DocType::Schematic);
+        let mut rect = |p: &mut Project, red: u8| {
+            let id = p.alloc();
+            let style = ShapeStyle { fill: Some([red, 0, 0]), ..Default::default() };
+            p.shapes.insert(id, SheetShape { id, sheet: sh, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
+            id
+        };
+        let (a, b) = (rect(&mut p, 101), rect(&mut p, 102));
+        let t = p.alloc();
+        p.texts.insert(t, FreeText { id: t, sheet: sh, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        (p, sh, a, b)
+    }
+
+    fn drawn(p: &Project, sh: Id) -> Vec<String> {
+        let d = crate::engine::compute(p);
+        let mut log = Log(vec![]);
+        crate::render::draw_sheet(p, &d, sh, &mut log);
+        log.0.into_iter().filter(|s| s.starts_with("fill10") || s == "NOTE").collect()
+    }
+
+    #[test]
+    fn shapes_go_in_front_of_and_behind_the_drawing() {
+        let (mut p, sh, a, b) = setup();
+        assert_eq!(drawn(&p, sh), ["fill101", "fill102", "NOTE"], "shapes behind the drawing by default");
+        assert!(p.arrange(sh, &[LayerItem::Shape(a)], Arrange::ToFront));
+        assert_eq!(drawn(&p, sh), ["fill102", "NOTE", "fill101"], "brought in front of the text");
+        // one step back crosses the drawing again
+        assert!(p.arrange(sh, &[LayerItem::Shape(a)], Arrange::Backward));
+        assert_eq!(drawn(&p, sh), ["fill102", "fill101", "NOTE"]);
+        assert!(p.arrange(sh, &[LayerItem::Shape(a)], Arrange::ToBack));
+        assert_eq!(drawn(&p, sh), ["fill101", "fill102", "NOTE"]);
+        assert!(!p.arrange(sh, &[LayerItem::Shape(a)], Arrange::ToBack), "already at the back");
+        assert!(p.arrange(sh, &[LayerItem::Shape(b)], Arrange::Forward));
+        assert!(p.shapes[&b].layer.front);
+        // the layer survives a save
+        let q: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!(drawn(&q, sh), ["fill101", "NOTE", "fill102"]);
     }
 }

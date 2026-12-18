@@ -1382,7 +1382,7 @@ impl App {
         let id = self.project.alloc();
         self.project.images.insert(
             id,
-            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None },
+            SheetImage { id, sheet: self.cur_sheet, x, y, w: w_mm, h: h_mm, name: name.clone(), image: emb, dxf: None, layer: Default::default() },
         );
         self.project.touch();
         self.clear_selection();
@@ -1788,8 +1788,35 @@ impl App {
         None
     }
 
+    fn hit_layer_item(&self, it: LayerItem, mm: [f32; 2], tol: f32) -> Option<Sel> {
+        match it {
+            LayerItem::Shape(id) => self.project.shapes.get(&id).filter(|s| crate::shapes::hit(s, mm, tol)).map(|_| Sel::Shape(id)),
+            LayerItem::Image(id) => self.project.images.get(&id).filter(|im| mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h).map(|_| Sel::Image(id)),
+        }
+    }
+
+    /// Arrange the selected shapes and images (U21): in front of or behind the drawing.
+    pub(crate) fn arrange_selected(&mut self, how: Arrange) {
+        let items: Vec<LayerItem> = self.selected_images().into_iter().map(LayerItem::Image).chain(self.selected_shapes().into_iter().map(LayerItem::Shape)).collect();
+        if items.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        if !self.project.arrange(self.cur_sheet, &items, how) {
+            self.cancel_checkpoint();
+            return;
+        }
+        let front = items.iter().filter(|it| self.project.layer_order(self.cur_sheet).iter().any(|(l, x)| x == *it && l.front)).count();
+        self.log(format!("I - {} object(s) arranged: {front} in front of the drawing, {} behind it", items.len(), items.len() - front));
+    }
+
     pub(crate) fn hit(&self, mm: [f32; 2]) -> Option<Sel> {
         let tol = (4.0 / self.zoom).max(0.6);
+        // shapes and images in front of the drawing come first, the topmost first (U21)
+        let stack = self.project.layer_order(self.cur_sheet);
+        if let Some(s) = stack.iter().rev().filter(|(l, _)| l.front).find_map(|(_, it)| self.hit_layer_item(*it, mm, tol)) {
+            return Some(s);
+        }
         // a symbol's designation is its own object: a click on it picks only the text (G2)
         if let Some((g, slot)) = self.hit_label(mm) {
             return Some(Sel::Label(g, slot));
@@ -1821,14 +1848,10 @@ impl App {
                 return Some(Sel::Field(f.id));
             }
         }
-        // shapes on their line (or inside a filled one), the last drawn first
-        if let Some(sh) = self.project.shapes.values().rev().find(|s| s.sheet == self.cur_sheet && crate::shapes::hit(s, mm, tol)) {
-            return Some(Sel::Shape(sh.id));
-        }
-        for im in self.project.images.values().filter(|im| im.sheet == self.cur_sheet) {
-            if mm[0] >= im.x && mm[0] <= im.x + im.w && mm[1] >= im.y && mm[1] <= im.y + im.h {
-                return Some(Sel::Image(im.id));
-            }
+        // shapes (on their line, or inside a filled one) and images behind the drawing, the
+        // topmost first
+        if let Some(s) = stack.iter().rev().filter(|(l, _)| !l.front).find_map(|(_, it)| self.hit_layer_item(*it, mm, tol)) {
+            return Some(s);
         }
         if let Some(sheet) = self.project.sheet(self.cur_sheet) {
             let pad = (2.0 / self.zoom).max(0.4);
@@ -4881,6 +4904,28 @@ mod tests {
         assert_eq!(fixed_before, fixed_after);
     }
     #[test]
+    fn a_filled_shape_in_front_of_a_text_is_picked_before_it() {
+        use crate::app::Sel;
+        use crate::model::{Arrange, FreeText, ShapeKind, ShapeStyle, SheetShape};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sheet = app.project.add_sheet("T", "t", crate::model::DocType::Schematic);
+        app.cur_sheet = sheet;
+        let t = app.project.alloc();
+        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        let id = app.project.alloc();
+        let style = ShapeStyle { fill: Some([255, 255, 0]), ..Default::default() };
+        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
+        assert!(matches!(app.hit([21.0, 20.0]), Some(Sel::Text(x)) if x == t), "behind: the text is on top");
+        app.sel = Some(Sel::Shape(id));
+        let n = app.undo.len();
+        app.arrange_selected(Arrange::ToFront);
+        assert_eq!(app.undo.len(), n + 1, "one undo step");
+        assert!(matches!(app.hit([21.0, 20.0]), Some(Sel::Shape(x)) if x == id), "in front: the shape is picked");
+        app.arrange_selected(Arrange::ToFront);
+        assert_eq!(app.undo.len(), n + 1, "nothing moved, no undo step");
+    }
+    #[test]
     fn shapes_are_drawn_restyled_moved_and_exported() {
         use crate::app::Sel;
         use crate::input::{Resize, ResizeWhat};
@@ -4895,7 +4940,7 @@ mod tests {
         app.shape_style.color = Some([200, 0, 0]);
         app.shape_style.fill = Some([255, 255, 0]);
         let id = app.project.alloc();
-        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[300.0, 40.0], [340.0, 60.0]], style: app.shape_style });
+        app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[300.0, 40.0], [340.0, 60.0]], style: app.shape_style, layer: Default::default() });
         app.project.touch();
         // picked inside (filled), eight handles, a handle drag widens it
         assert!(matches!(app.hit([320.0, 50.0]), Some(Sel::Shape(x)) if x == id));

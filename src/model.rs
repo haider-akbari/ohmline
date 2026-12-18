@@ -416,6 +416,36 @@ pub struct SheetShape {
     pub pts: Vec<[f32; 2]>,
     #[serde(default)]
     pub style: ShapeStyle,
+    /// U21: behind or in front of the drawing, and the place in that stack
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub layer: Layer,
+}
+
+/// U21: where a drawn shape or placed image sits in the sheet's stack: behind the drawing
+/// (wires, symbols, texts; the default) or in front of it, and its order within that layer
+/// (higher `z` on top).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layer {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub front: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub z: i32,
+}
+
+/// A shape or image of a sheet's stack (U21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LayerItem {
+    Image(Id),
+    Shape(Id),
+}
+
+/// Arrange ▸ Bring to Front / Bring Forward / Send Backward / Send to Back (U21).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    ToFront,
+    Forward,
+    Backward,
+    ToBack,
 }
 
 /// Placed raster image on a cover or schematic sheet (G47).
@@ -433,6 +463,9 @@ pub struct SheetImage {
     /// item's box; `image` is then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dxf: Option<DxfGroup>,
+    /// U21: behind or in front of the drawing, and the place in that stack
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub layer: Layer,
 }
 
 impl ComponentDef {
@@ -4063,6 +4096,77 @@ impl Project {
         let used: BTreeSet<String> = p.sheets.iter().filter_map(|s| s.frame_name.clone()).chain([p.frame.name.clone()]).collect();
         p.library.frames.retain(|f| used.contains(&f.name));
         p
+    }
+
+    /// The shapes and images of `sheet` in drawing order, bottom first: those behind the
+    /// drawing, then those in front of it (U21). Images come before shapes of the same place
+    /// (as they were drawn before layers existed).
+    pub fn layer_order(&self, sheet: Id) -> Vec<(Layer, LayerItem)> {
+        let mut v: Vec<(Layer, LayerItem)> = self.images.values().filter(|i| i.sheet == sheet).map(|i| (i.layer, LayerItem::Image(i.id))).collect();
+        v.extend(self.shapes.values().filter(|s| s.sheet == sheet).map(|s| (s.layer, LayerItem::Shape(s.id))));
+        v.sort_by_key(|(l, it)| (l.front, l.z, *it));
+        v
+    }
+
+    fn layer_mut(&mut self, it: LayerItem) -> Option<&mut Layer> {
+        match it {
+            LayerItem::Image(id) => self.images.get_mut(&id).map(|i| &mut i.layer),
+            LayerItem::Shape(id) => self.shapes.get_mut(&id).map(|s| &mut s.layer),
+        }
+    }
+
+    /// Move shapes and images of `sheet` up or down its stack (U21). The drawing (wires,
+    /// symbols, texts) is one place in that stack: Bring Forward from the top of the layer
+    /// behind it puts an item in front of the drawing, Send Backward from the bottom of the
+    /// front layer puts it behind. Returns whether anything moved.
+    pub fn arrange(&mut self, sheet: Id, items: &[LayerItem], how: Arrange) -> bool {
+        // the stack with the drawing as `None`
+        let order = self.layer_order(sheet);
+        let split = order.iter().position(|(l, _)| l.front).unwrap_or(order.len());
+        let mut st: Vec<Option<LayerItem>> = order.iter().map(|(_, it)| Some(*it)).collect();
+        st.insert(split, None);
+        let before = st.clone();
+        let sel = |x: &Option<LayerItem>| x.map(|it| items.contains(&it)).unwrap_or(false);
+        match how {
+            Arrange::ToFront => {
+                let (mut moved, rest): (Vec<_>, Vec<_>) = st.into_iter().partition(sel);
+                st = rest;
+                st.append(&mut moved);
+            }
+            Arrange::ToBack => {
+                let (mut moved, mut rest): (Vec<_>, Vec<_>) = st.into_iter().partition(sel);
+                moved.append(&mut rest);
+                st = moved;
+            }
+            Arrange::Forward => {
+                for i in (0..st.len().saturating_sub(1)).rev() {
+                    if sel(&st[i]) && !sel(&st[i + 1]) {
+                        st.swap(i, i + 1);
+                    }
+                }
+            }
+            Arrange::Backward => {
+                for i in 1..st.len() {
+                    if sel(&st[i]) && !sel(&st[i - 1]) {
+                        st.swap(i, i - 1);
+                    }
+                }
+            }
+        }
+        if st == before {
+            return false;
+        }
+        let split = st.iter().position(|x| x.is_none()).unwrap_or(st.len());
+        for (i, x) in st.iter().enumerate() {
+            if let Some(it) = x {
+                let l = Layer { front: i > split, z: i as i32 - split as i32 };
+                if let Some(m) = self.layer_mut(*it) {
+                    *m = l;
+                }
+            }
+        }
+        self.touch();
+        true
     }
 
     pub fn delete_device(&mut self, dev: Id) {

@@ -56,7 +56,7 @@ pub(super) fn run(lib: &Library, demo: &Project, dir: Option<&Path>) -> io::Resu
         chain.texts.insert(tid2, FreeText { id: tid2, sheet, x: 40.0, y: 110.0, h: 3.0, text: "{tid:400}".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
         if let Some(img) = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]) {
             let iid = chain.alloc();
-            chain.images.insert(iid, SheetImage { id: iid, sheet, x: 150.0, y: 80.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None });
+            chain.images.insert(iid, SheetImage { id: iid, sheet, x: 150.0, y: 80.0, w: 20.0, h: 15.0, name: "logo.png".into(), image: img, dxf: None, layer: Default::default() });
         }
         let pdf_a = render::export_pdf_sheets_with_options(
             &chain,

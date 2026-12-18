@@ -55,7 +55,7 @@ impl<'a> B<'a> {
         let id = self.p.alloc();
         let pts = vec![self.at(a[0], a[1]), self.at(b[0], b[1])];
         let style = ShapeStyle { width, fill, ..Default::default() };
-        self.p.shapes.insert(id, SheetShape { id, sheet: self.sheet, kind, pts, style });
+        self.p.shapes.insert(id, SheetShape { id, sheet: self.sheet, kind, pts, style, layer: Default::default() });
     }
     fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32) {
         self.shape(ShapeKind::Line, a, b, width, None);
@@ -102,7 +102,7 @@ impl<'a> B<'a> {
         let c = self.at(cx, cy);
         let id = self.p.alloc();
         (dg.x, dg.y, dg.w, dg.h) = (c[0] - gw / 2.0, c[1] - gh / 2.0, gw, gh);
-        let im = SheetImage { id, sheet: self.sheet, x: dg.x, y: dg.y, w: gw, h: gh, name: sym.description.clone(), image: EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() }, dxf: Some(dg) };
+        let im = SheetImage { id, sheet: self.sheet, x: dg.x, y: dg.y, w: gw, h: gh, name: sym.description.clone(), image: EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() }, dxf: Some(dg), layer: Default::default() };
         self.p.images.insert(id, im);
     }
 }
