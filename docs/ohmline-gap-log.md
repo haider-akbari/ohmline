@@ -107,6 +107,10 @@ Two issued ELCAD drawing sets (a 132 kV transformer control panel and a 132 kV l
 
 Status: **G57 fixed** (2026-12-18, PR #60). File ▸ New ▸ *DACI panel* brings the cover, list of documents, designation system (AB1–AB2), graphical symbols (AB3), general notes (AB4), circuit sheets, equipment list and terminal diagrams on the frame chosen. File ▸ Save as Template keeps company templates in the library. Tests are `daci_panel_template_*`, `project_template_round_trip_*` and `new_project_from_a_library_template_on_another_frame`; it was tried in the web app. **G58 and G59 fixed** (2026-12-18): documents within a project (kind of document, document number, sheet count per document with "3+" / "5-", list sheet prefixes) and column-only cross-references; tests `g58_*`, `g59_*`. G60–G74 are open.
 
+## Project window round (B8, G75–G96)
+
+The Sheets, Devices and Signals trees, Tree Control Properties, sheet management and =HLA / +LOC management were audited against the E³ help on 2026-12-18. Rows, evidence and the suggested order are in [18_PROJECT_TREE_AUDIT.md](18_PROJECT_TREE_AUDIT.md). P1: **B8** (Delete / Ctrl+C / Ctrl+V with the tree focused act on the drawing selection; checked in the web app), **G75** (copy / paste of sheets and structure parts), **G76** (empty =HLA / +LOC folders). All open.
+
 ## Full bug and dead-code audit (C, H, M, L items)
 
 A static audit of `main` at `079740e` (2026-12-15; not kept in the repository) listed 7 critical (C1–C7), 27 high (H1–H27), 25 medium groups (M1–M25), 13 low (L1–L13) items and the compiler's dead-code warnings. All are closed on `main` as of 2026-12-16 (`d1c60e2`). Each fix carries a test named after what it checks, unless the row says otherwise; IDs are in the commit messages.
