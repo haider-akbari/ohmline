@@ -1566,6 +1566,17 @@ impl Sheet {
         }
         self.name.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches(['.', '-', '_', ' ']).to_string()
     }
+    /// U23: the sheet code the sheet is numbered in (AC for AC1 … ACn): its document number
+    /// when it carries one of its own or its name ends in a running number. None for serial
+    /// sheets (1, 2 …) and named sheets without a number (Contents).
+    pub fn group_code(&self) -> Option<String> {
+        let c = self.document_no();
+        if c.is_empty() || (self.document.trim().is_empty() && !self.name.ends_with(|c: char| c.is_ascii_digit())) {
+            None
+        } else {
+            Some(c)
+        }
+    }
 }
 
 /// One attribute of a sheet: its name, entry and whether it is printed on the drawing.
@@ -3428,10 +3439,36 @@ impl Project {
     pub fn renumber_plan(&self, ids: &[Id], start: u32) -> Result<Vec<(Id, String, String)>, String> {
         let mut out = vec![];
         let mut n = start;
+        // U23: a sheet of a sheet code is numbered inside its group: every sheet of that code
+        // takes code + 1, 2 … in project order (a list sheet named with a prefix of its own,
+        // G58, as well)
+        let coded = |s: &Sheet| match s.report {
+            Some(k) if self.settings.report_prefixes.get(&k).map(|p| p.trim().is_empty()).unwrap_or(true) => None,
+            _ => s.group_code(),
+        };
+        let mut codes: Vec<String> = vec![];
+        for s in self.sheets.iter().filter(|s| ids.contains(&s.id)) {
+            if let Some(c) = coded(s) {
+                if !codes.contains(&c) {
+                    codes.push(c);
+                }
+            }
+        }
         // the report sheets among and after the chosen ones (parts lists and terminal plans
         // per =HLA sit between the schematics) take the next number in turn
-        let first = self.sheets.iter().position(|s| ids.contains(&s.id));
+        let first = self.sheets.iter().position(|s| ids.contains(&s.id) && coded(s).is_none());
+        let serial = first.is_some();
+        let mut count: std::collections::HashMap<String, u32> = Default::default();
         for (i, s) in self.sheets.iter().enumerate() {
+            if let Some(c) = coded(s) {
+                if codes.contains(&c) {
+                    let k = count.entry(c.clone()).or_insert(if serial { 1 } else { start });
+                    let sep = self.group_sep(&c, None).0;
+                    out.push((s.id, s.name.clone(), format!("{c}{sep}{k}")));
+                    *k += 1;
+                }
+                continue;
+            }
             let report_after = first.map(|f| i > f).unwrap_or(false) && s.report.is_some();
             if ids.contains(&s.id) || report_after {
                 out.push((s.id, s.name.clone(), n.to_string()));
@@ -3644,8 +3681,240 @@ impl Project {
     /// document number).
     pub fn document_sheets(&self, sheet: Id) -> Vec<Id> {
         let Some(s) = self.sheet(sheet) else { return vec![] };
-        let key = (s.kind_of_document(), s.document_no());
-        self.sheets.iter().filter(|x| (x.kind_of_document(), x.document_no()) == key).map(|x| x.id).collect()
+        // U23: one sheet code, one document (AC1 … ACn), whatever kind each sheet says
+        let key = s.document_no();
+        if key.is_empty() {
+            return vec![sheet];
+        }
+        self.sheets.iter().filter(|x| x.document_no() == key).map(|x| x.id).collect()
+    }
+
+    /// U23: what goes between a sheet code and its running number in the sheets of that code
+    /// ("" for AC1, "." for TP.1).
+    fn group_sep(&self, code: &str, except: Option<Id>) -> (String, u32) {
+        let mut sep = String::new();
+        let mut max = 0;
+        for s in self.sheets.iter().filter(|s| Some(s.id) != except && s.document_no() == code) {
+            let Some(rest) = s.name.strip_prefix(code) else { continue };
+            let digits = rest.len() - rest.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            if let Ok(n) = rest[rest.len() - digits..].parse::<u32>() {
+                if n >= max {
+                    max = n;
+                    sep = rest[..rest.len() - digits].to_string();
+                }
+            }
+        }
+        (sep, max)
+    }
+
+    /// U23: the name the next sheet of sheet code `code` takes: the code, the separator its
+    /// sheets use and the number after the highest one in use (AC3 after AC1, AC2).
+    pub fn next_group_name(&self, code: &str, except: Option<Id>) -> String {
+        let (sep, max) = self.group_sep(code, except);
+        let mut n = max + 1;
+        loop {
+            let name = format!("{code}{sep}{n}");
+            if !self.sheets.iter().any(|s| Some(s.id) != except && s.name == name) {
+                return name;
+            }
+            n += 1;
+        }
+    }
+
+    /// U23: the sheets of a sheet's group (same =HLA and sheet code), in project order.
+    pub fn group_members(&self, sheet: Id) -> Vec<Id> {
+        let Some(s) = self.sheet(sheet) else { return vec![] };
+        let (h, c) = (s.hla.clone(), s.document_no());
+        if c.is_empty() {
+            return vec![sheet];
+        }
+        self.sheets.iter().filter(|x| x.hla == h && x.document_no() == c).map(|x| x.id).collect()
+    }
+
+    /// U23: put a sheet into the sheet group `code` of its =HLA (Sheet Properties ▸ Sheet code,
+    /// or dropped on the group): it takes the group's next name (AC3) unless its name already
+    /// belongs to the group, and moves behind the group's last sheet. Returns the new name.
+    pub fn join_sheet_group(&mut self, id: Id, code: &str) -> Option<String> {
+        let code = code.trim().to_string();
+        let s = self.sheet(id)?.clone();
+        if code.is_empty() {
+            return None;
+        }
+        let named_in = Sheet { document: String::new(), ..s.clone() }.group_code().as_deref() == Some(code.as_str());
+        let name = if named_in { s.name.clone() } else { self.next_group_name(&code, Some(id)) };
+        if let Some(m) = self.sheets.iter_mut().find(|x| x.id == id) {
+            m.name = name.clone();
+            m.document = code.clone();
+        }
+        // behind the group's last other sheet
+        let last = self.sheets.iter().rposition(|x| x.id != id && x.hla == s.hla && x.document_no() == code);
+        if let Some(i) = last {
+            let before = self.sheets[i + 1..].iter().find(|x| x.id != id).map(|x| x.id);
+            self.move_sheets(&[id], before);
+        }
+        self.touch();
+        Some(name)
+    }
+
+    /// U23: a new sheet at the end of the group of `member` (same =HLA, sheet code, location,
+    /// frame and kind of document), named with the group's next number.
+    pub fn add_group_sheet(&mut self, member: Id) -> Option<Id> {
+        let group = self.group_members(member);
+        let last = self.sheet(*group.last()?)?.clone();
+        let code = last.document_no();
+        if code.is_empty() {
+            return None;
+        }
+        let name = self.next_group_name(&code, None);
+        let id = self.add_sheet(&name, &last.title, last.doc_type);
+        let before = {
+            let i = self.sheets.iter().position(|s| s.id == last.id)?;
+            self.sheets[i + 1..].iter().find(|s| s.id != id).map(|s| s.id)
+        };
+        if let Some(s) = self.sheets.iter_mut().find(|s| s.id == id) {
+            s.hla = last.hla.clone();
+            s.loc = last.loc.clone();
+            s.paper = last.paper;
+            s.frame_name = last.frame_name.clone();
+            s.characteristic = last.characteristic.clone();
+            s.doc_kind = if last.report.is_some() { String::new() } else { last.doc_kind.clone() };
+            s.document = last.document.clone();
+        }
+        self.move_sheets(&[id], before);
+        Some(id)
+    }
+
+    /// U23: keep every sheet group together in project order: the sheets of one =HLA and
+    /// sheet code follow the group's first sheet (after sheets were dragged about).
+    pub fn regroup_sheets(&mut self) {
+        let old: Vec<Id> = self.sheets.iter().map(|s| s.id).collect();
+        let mut out: Vec<Sheet> = Vec::with_capacity(self.sheets.len());
+        let mut done: std::collections::HashSet<Id> = Default::default();
+        for s in &self.sheets {
+            if done.contains(&s.id) {
+                continue;
+            }
+            let c = s.document_no();
+            if c.is_empty() {
+                done.insert(s.id);
+                out.push(s.clone());
+                continue;
+            }
+            for x in self.sheets.iter().filter(|x| x.hla == s.hla && x.document_no() == c) {
+                done.insert(x.id);
+                out.push(x.clone());
+            }
+        }
+        if out.iter().map(|s| s.id).ne(old) {
+            self.sheets = out;
+            self.touch();
+        }
+    }
+
+    /// F2 on an =HLA folder: the sheets, devices, fields, cables and terminal strips whose =
+    /// is exactly `old` take `new`. Anything with an = of its own keeps it, also a device drawn
+    /// on such a sheet (in a field, or from another =HLA). Returns the sheets and devices
+    /// renamed; refused when a device would take a designation another one has there.
+    pub fn rename_hla(&mut self, old: &str, new: &str) -> Result<(usize, usize), String> {
+        let new = new.trim().to_string();
+        if new.is_empty() {
+            return Err("an =HLA needs a name".into());
+        }
+        self.rename_area(&|h, _| h == old, &|_, l| (new.clone(), l.to_string()))
+    }
+
+    /// F2 on a +LOC folder (under its =HLA): what has exactly that = and + takes the new +.
+    pub fn rename_loc(&mut self, hla: &str, old: &str, new: &str) -> Result<(usize, usize), String> {
+        let new = new.trim().to_string();
+        if new.is_empty() {
+            return Err("a +location needs a name".into());
+        }
+        let n = self.rename_area(&|h, l| h == hla && l == old, &|h, _| (h.to_string(), new.clone()))?;
+        // the location's mounting plate, once nothing is at the old + any more
+        if !self.devices.values().any(|d| d.loc == old) {
+            for pl in self.plates.iter_mut().filter(|pl| pl.loc == old) {
+                pl.loc = new.clone();
+            }
+        }
+        Ok(n)
+    }
+
+    fn rename_area(&mut self, hit: &dyn Fn(&str, &str) -> bool, to: &dyn Fn(&str, &str) -> (String, String)) -> Result<(usize, usize), String> {
+        let moving: Vec<Id> = self.devices.values().filter(|d| hit(&d.hla, &d.loc)).map(|d| d.id).collect();
+        for id in &moving {
+            let d = &self.devices[id];
+            let (h, l) = to(&d.hla, &d.loc);
+            let term = self.is_terminal(d);
+            if let Some(o) = self.devices.values().find(|o| !moving.contains(&o.id) && o.name == d.name && o.hla == h && o.loc == l && !(term && self.is_terminal(o))) {
+                return Err(format!("{} is already used there", self.designation(o)));
+            }
+        }
+        let mut sheets = 0;
+        for s in self.sheets.iter_mut().filter(|s| hit(&s.hla, &s.loc)) {
+            (s.hla, s.loc) = to(&s.hla, &s.loc);
+            sheets += 1;
+        }
+        for id in &moving {
+            if let Some(d) = self.devices.get_mut(id) {
+                (d.hla, d.loc) = to(&d.hla, &d.loc);
+            }
+        }
+        for f in self.fields.values_mut().filter(|f| hit(&f.hla, &f.loc)) {
+            (f.hla, f.loc) = to(&f.hla, &f.loc);
+        }
+        for c in self.cables.values_mut().filter(|c| hit(&c.hla, &c.loc)) {
+            (c.hla, c.loc) = to(&c.hla, &c.loc);
+        }
+        for st in self.strips.values_mut().filter(|st| hit(&st.hla, &st.loc)) {
+            (st.hla, st.loc) = to(&st.hla, &st.loc);
+        }
+        self.sync_strips();
+        self.touch();
+        Ok((sheets, moving.len()))
+    }
+
+    /// Rename a sheet (F2 in the Sheets tree). Refused when the name is empty or another sheet
+    /// has it.
+    pub fn rename_sheet(&mut self, id: Id, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a sheet needs a name".into());
+        }
+        if let Some(o) = self.sheets.iter().find(|s| s.id != id && s.name == name) {
+            return Err(format!("sheet name {name} is already used by another sheet ({})", o.title));
+        }
+        let s = self.sheets.iter_mut().find(|s| s.id == id).ok_or("no such sheet")?;
+        s.name = name.to_string();
+        self.touch();
+        Ok(())
+    }
+
+    /// Rename a device (F2 in the Devices tree); a terminal renames its whole strip. Refused
+    /// when the name is empty or another device has it at the same = / +.
+    pub fn rename_device(&mut self, id: Id, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        let d = self.devices.get(&id).cloned().ok_or("no such device")?;
+        if name.is_empty() {
+            return Err("a device needs a name".into());
+        }
+        if name == d.name {
+            return Ok(());
+        }
+        let strip = self.is_terminal(&d);
+        let ids: Vec<Id> = if strip { self.devices.values().filter(|o| o.name == d.name && o.hla == d.hla && o.loc == d.loc && self.is_terminal(o)).map(|o| o.id).collect() } else { vec![id] };
+        if let Some(o) = self.devices.values().find(|o| !ids.contains(&o.id) && o.name == name && o.hla == d.hla && o.loc == d.loc) {
+            return Err(format!("{} is already used there", self.designation(o)));
+        }
+        for i in &ids {
+            if let Some(m) = self.devices.get_mut(i) {
+                m.name = name.to_string();
+            }
+        }
+        if strip {
+            self.sync_strips();
+        }
+        self.touch();
+        Ok(())
     }
 
     /// G58: the sheet's place in its document (1-based), the document's sheet count and its

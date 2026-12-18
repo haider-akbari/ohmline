@@ -179,6 +179,17 @@ pub(crate) enum TreePick {
     Gate(Id),
 }
 
+/// A tree item whose name is being edited in place (F2 or Rename in the Sheets / Devices tree).
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum TreeRename {
+    Sheet(Id),
+    Device(Id),
+    /// an =HLA folder (its =)
+    Hla(String),
+    /// a +LOC folder: its = and +
+    Loc(String, String),
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) enum LibSel {
     Comp(String, u32),
@@ -321,6 +332,16 @@ pub struct App {
     pub(crate) sheet_anchor: Option<Id>,
     /// Sheets being dragged in the Sheets tree.
     pub(crate) sheet_drag: Option<Vec<Id>>,
+    /// U23: the sheets being dragged are a whole sheet group (its folder was dragged)
+    pub(crate) sheet_drag_group: bool,
+    /// F2 / Rename: the tree item whose name is edited in place
+    pub(crate) tree_rename: Option<TreeRename>,
+    /// the =HLA (and +LOC) folder clicked last in a tree, when no sheet or device was picked after it
+    pub(crate) tree_folder: Option<(LeftTab, String, Option<String>)>,
+    /// the left tree pane was clicked last (F2 renames there instead of opening properties)
+    pub(crate) tree_focus: bool,
+    /// where the left tree pane was drawn last
+    pub(crate) tree_rect: Rect,
     /// Open Sheet Renumber dialog: the sheets and the start number.
     pub(crate) renumber: Option<(Vec<Id>, u32)>,
     pub(crate) sheet_draft: SheetDraft,
@@ -414,6 +435,8 @@ pub struct App {
     pub(crate) folder_edit: Option<(String, Option<String>, String, String)>,
     /// last item clicked in the Sheets/Devices tree, shown in the Preview window
     pub(crate) tree_pick: Option<TreePick>,
+    /// The Devices tree's pick is a terminal strip's row (its first terminal in `tree_pick`).
+    pub(crate) tree_pick_strip: bool,
     /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
     pub(crate) props_base: Option<(Props, Project)>,
     /// The sheet the user last picked (tree selection or active sheet) while Sheet Properties
@@ -637,6 +660,11 @@ impl App {
             sheet_sel: Default::default(),
             sheet_anchor: None,
             sheet_drag: None,
+            sheet_drag_group: false,
+            tree_rename: None,
+            tree_folder: None,
+            tree_focus: false,
+            tree_rect: Rect::NOTHING,
             renumber: None,
             sheet_draft: SheetDraft::default(),
             wire_vfirst: false,
@@ -701,6 +729,7 @@ impl App {
             dev_drag: None,
             folder_edit: None,
             tree_pick: None,
+            tree_pick_strip: false,
             props_base: None,
             props_sheet_seen: None,
             props_undo_len: 0,
@@ -2273,6 +2302,17 @@ impl App {
     pub(crate) fn sheet_area_follow(&mut self, pr: Props) {
         match pr {
             Props::Sheet(id) => {
+                // U23: a new sheet code: the sheet joins that group (next number, behind its last sheet)
+                let old_code = self.props_base.as_ref().and_then(|(_, b)| b.sheet(id)).map(|s| s.document.trim().to_string());
+                let new_code = self.project.sheet(id).map(|s| s.document.trim().to_string());
+                if let (Some(o), Some(n)) = (old_code, new_code) {
+                    if o != n && !n.is_empty() {
+                        let was = self.project.sheet(id).map(|s| s.name.clone()).unwrap_or_default();
+                        if let Some(name) = self.project.join_sheet_group(id, &n) {
+                            self.log(format!("I - Sheet {was} is now {name} in sheet group {n}"));
+                        }
+                    }
+                }
                 let old = self.props_base.as_ref().and_then(|(_, b)| b.sheet(id)).map(|s| (s.hla.clone(), s.loc.clone()));
                 let new = self.project.sheet(id).map(|s| (s.hla.clone(), s.loc.clone()));
                 if let (Some(old), Some(new)) = (old, new) {
@@ -3276,6 +3316,7 @@ impl App {
 impl App {
     pub(crate) fn poll_web(&mut self, ctx: &egui::Context) {
         use crate::web::Incoming;
+        crate::web::theme_color(self.palette().accent);
         for m in crate::web::drain() {
             match m {
                 Incoming::LibLoaded { name, text } => match serde_json::from_str::<Library>(&text) {
@@ -4888,6 +4929,36 @@ mod tests {
     }
 
     #[test]
+    fn renaming_a_strip_renames_every_terminal_and_f2_renames_a_device() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let x1: Vec<u64> = app.project.devices.values().filter(|d| d.name == "X1" && d.hla.is_empty() && app.project.is_terminal(d)).map(|d| d.id).collect();
+        assert!(x1.len() >= 2);
+        // one terminal of -X1 not placed: still part of the strip
+        let unplaced = x1[x1.len() - 1];
+        for g in app.project.gates.values_mut().filter(|g| g.device == unplaced) {
+            g.sheet = None;
+        }
+        app.rename_whole_strip(x1[0], "X7");
+        assert!(x1.iter().all(|i| app.project.devices[i].name == "X7"), "every terminal follows");
+        assert!(app.project.strips.values().any(|s| s.name == "X7") && !app.project.strips.values().any(|s| s.name == "X1" && s.hla.is_empty() && s.loc == app.project.devices[&x1[0]].loc));
+        // a name already used there is refused
+        let other = app.project.devices.values().find(|d| !app.project.is_terminal(d) && d.hla == app.project.devices[&x1[0]].hla && d.loc == app.project.devices[&x1[0]].loc).map(|d| d.name.clone());
+        if let Some(n) = other {
+            app.rename_whole_strip(x1[0], &n);
+            assert!(x1.iter().all(|i| app.project.devices[i].name == "X7"));
+        }
+        // F2 in the Devices tree on a device
+        let k = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        app.finish_tree_rename(super::TreeRename::Device(k), Some("K9".into()));
+        assert_eq!(app.project.devices[&k].name, "K9");
+        app.do_undo();
+        assert_eq!(app.project.devices[&k].name, "K1", "one undo step");
+    }
+
+    #[test]
     fn signal_references_take_the_signal_and_connect_to_each_other() {
         use crate::engine::{self, SigDir};
         use crate::model::DocType;
@@ -4962,11 +5033,167 @@ mod tests {
         let fixed_after: Vec<String> = app.project.devices.values().filter(|d| engine::sig_dir(&app.project, d).is_some() && !d.sig_auto).map(|d| d.name.clone()).collect();
         assert_eq!(fixed_before, fixed_after);
     }
+    /// A project of named sheets under one =HLA (helper of the U23 tests).
+    fn group_project(names: &[&str]) -> crate::model::Project {
+        let mut p = crate::model::Project::new("t");
+        for n in names {
+            p.add_sheet(n, "x", crate::model::DocType::Schematic);
+            p.sheets.last_mut().unwrap().hla = "E01".into();
+        }
+        p
+    }
+
+    fn sheet_names(p: &crate::model::Project) -> Vec<String> {
+        p.sheets.iter().map(|s| s.name.clone()).collect()
+    }
+
+    #[test]
+    fn a_sheet_code_set_in_sheet_properties_moves_the_sheet_into_that_group_with_the_next_number() {
+        use super::Props;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = group_project(&["AC1", "AC2", "B1", "5"]);
+        let five = app.project.sheets[3].id;
+        app.props_base = Some((Props::Sheet(five), app.project.clone()));
+        app.project.sheets[3].document = "AC".into();
+        app.sheet_area_follow(Props::Sheet(five));
+        assert_eq!(sheet_names(&app.project), ["AC1", "AC2", "AC3", "B1"], "named AC3, behind AC2");
+        assert_eq!(app.project.document_page(five), (3, 3, "-"));
+    }
+
+    #[test]
+    fn renumbering_numbers_each_sheet_group_on_its_own() {
+        let mut p = group_project(&["AC1", "AC5", "B2", "AC7", "3", "9"]);
+        let all: Vec<crate::model::Id> = p.sheets.iter().map(|s| s.id).collect();
+        p.renumber_sheets(&all, 1).unwrap();
+        assert_eq!(sheet_names(&p), ["AC1", "AC2", "B1", "AC3", "1", "2"]);
+        // one group from its folder: only that group, from the start asked for
+        let mut q = group_project(&["TP.3", "TP.7", "5"]);
+        let tp: Vec<crate::model::Id> = q.sheets[..2].iter().map(|s| s.id).collect();
+        q.renumber_sheets(&tp, 1).unwrap();
+        assert_eq!(sheet_names(&q), ["TP.1", "TP.2", "5"], "the group's separator is kept");
+    }
+
+    #[test]
+    fn a_new_sheet_from_a_sheet_group_takes_the_next_number_at_the_group_end() {
+        let mut p = group_project(&["AC1", "AC2", "B1"]);
+        p.sheets[1].loc = "CAB".into();
+        let id = p.add_group_sheet(p.sheets[0].id).unwrap();
+        assert_eq!(sheet_names(&p), ["AC1", "AC2", "AC3", "B1"]);
+        let s = p.sheet(id).unwrap();
+        assert_eq!((s.hla.as_str(), s.loc.as_str()), ("E01", "CAB"), "= and + of the group's last sheet");
+    }
+
+    #[test]
+    fn dragging_a_sheet_group_moves_all_its_sheets_and_a_dropped_sheet_joins_a_group() {
+        use crate::trees::SheetDrop;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = group_project(&["B1", "B2", "AC1", "AC2", "7"]);
+        let id = |app: &super::App, n: &str| app.project.sheets.iter().find(|s| s.name == n).unwrap().id;
+        let areas = std::collections::HashMap::new();
+        // the AC group dropped on B1 (or the B folder): in front of the B group
+        let ac = vec![id(&app, "AC1"), id(&app, "AC2")];
+        app.drop_sheet_group(ac, SheetDrop::Sheet(id(&app, "B2")), &areas);
+        assert_eq!(sheet_names(&app.project), ["AC1", "AC2", "B1", "B2", "7"]);
+        // sheet 7 dropped on the AC folder joins the group as AC3
+        let mut areas = std::collections::HashMap::new();
+        areas.insert("hE01d|AC".to_string(), ("E01".to_string(), None));
+        app.drop_sheets(vec![id(&app, "7")], SheetDrop::Folder("hE01d|AC".into()), &areas);
+        assert_eq!(sheet_names(&app.project), ["AC1", "AC2", "AC3", "B1", "B2"]);
+        // dropped in among another group's sheets: it joins that group there
+        app.drop_sheets(vec![id(&app, "AC3")], SheetDrop::Sheet(id(&app, "B2")), &areas);
+        assert_eq!(sheet_names(&app.project), ["AC1", "AC2", "B1", "B3", "B2"]);
+    }
+
+    #[test]
+    fn f2_in_the_sheets_or_devices_tree_renames_the_picked_item_there() {
+        use super::{LeftTab, TreePick, TreeRename};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let s = app.project.sheets[0].id;
+        let other = app.project.sheets[1].name.clone();
+        app.tree_focus = true;
+        app.left_tab = LeftTab::Sheet;
+        app.sheet_sel = [s].into_iter().collect();
+        assert!(app.start_tree_rename(&ctx));
+        assert_eq!(app.tree_rename, Some(TreeRename::Sheet(s)));
+        app.finish_tree_rename(TreeRename::Sheet(s), Some("NEW".into()));
+        assert_eq!(app.project.sheet(s).unwrap().name, "NEW");
+        assert_eq!(app.tree_rename, None);
+        // a name another sheet has is refused; Esc keeps the name
+        app.finish_tree_rename(TreeRename::Sheet(s), Some(other));
+        assert_eq!(app.project.sheet(s).unwrap().name, "NEW");
+        app.finish_tree_rename(TreeRename::Sheet(s), None);
+        assert_eq!(app.project.sheet(s).unwrap().name, "NEW");
+        // a device picked in the Devices tree
+        let dev = *app.project.devices.values().find(|d| !app.project.is_terminal(d)).map(|d| &d.id).unwrap();
+        app.left_tab = LeftTab::Devices;
+        app.tree_pick = Some(TreePick::Device(dev));
+        assert!(app.start_tree_rename(&ctx));
+        assert_eq!(app.tree_rename, Some(TreeRename::Device(dev)));
+        app.finish_tree_rename(TreeRename::Device(dev), Some("K99".into()));
+        assert_eq!(app.project.devices[&dev].name, "K99");
+    }
+
+    #[test]
+    fn f2_on_an_hla_folder_renames_only_what_has_exactly_that_hla() {
+        use super::{LeftTab, TreeRename};
+        use crate::model::{DocType, Field};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let p = &mut app.project;
+        let s1 = p.add_sheet("1", "x", DocType::Schematic);
+        let s2 = p.add_sheet("2", "x", DocType::Schematic);
+        p.sheets.iter_mut().for_each(|s| if s.id == s1 || s.id == s2 { s.hla = if s.id == s1 { "A1".into() } else { "B1".into() }; s.loc = "CAB".into() });
+        let ids: Vec<crate::model::Id> = p.devices.keys().copied().take(3).collect();
+        let (own, field_dev, other) = (ids[0], ids[1], ids[2]);
+        for (id, h) in [(own, "A1"), (field_dev, "F9"), (other, "B1")] {
+            let d = p.devices.get_mut(&id).unwrap();
+            d.hla = h.into();
+            d.loc = "CAB".into();
+        }
+        let f = p.alloc();
+        let fld: Field = serde_json::from_str(&format!("{{\"id\":{f},\"sheet\":{s1},\"lo\":[0,0],\"hi\":[10,10],\"hla\":\"F9\",\"loc\":\"CAB\"}}")).unwrap();
+        p.fields.insert(f, fld);
+        // F2 on the =A1 folder of the Sheets tree
+        app.tree_focus = true;
+        app.left_tab = LeftTab::Sheet;
+        app.tree_folder = Some((LeftTab::Sheet, "A1".into(), None));
+        assert!(app.start_tree_rename(&ctx));
+        assert_eq!(app.tree_rename, Some(TreeRename::Hla("A1".into())));
+        app.finish_tree_rename(TreeRename::Hla("A1".into()), Some("A2".into()));
+        let p = &app.project;
+        assert_eq!(p.sheet(s1).unwrap().hla, "A2");
+        assert_eq!(p.devices[&own].hla, "A2", "a device with exactly =A1 follows");
+        assert_eq!(p.devices[&field_dev].hla, "F9", "a device with an = of its own (a field's) keeps it");
+        assert_eq!((p.sheet(s2).unwrap().hla.as_str(), p.devices[&other].hla.as_str()), ("B1", "B1"));
+        assert_eq!(p.fields[&f].hla, "F9");
+        // +LOC folder of the Devices tree: only =A2 +CAB takes the new +
+        app.finish_tree_rename(TreeRename::Loc("A2".into(), "CAB".into()), Some("CAB2".into()));
+        let p = &app.project;
+        assert_eq!((p.sheet(s1).unwrap().loc.as_str(), p.devices[&own].loc.as_str()), ("CAB2", "CAB2"));
+        assert_eq!((p.devices[&field_dev].loc.as_str(), p.devices[&other].loc.as_str()), ("CAB", "CAB"));
+    }
+
+    #[test]
+    fn tree_control_properties_from_a_tree_menu_opens_the_dialog() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        ctx.data_mut(|m| m.insert_temp(eframe::egui::Id::unique(crate::trees::TREE_PROPS_REQ), true));
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let c = ui.ctx().clone();
+            app.tree_props_window(&c);
+        });
+        out.textures_delta.clear();
+        assert!(app.tree_props);
+    }
+
     #[test]
     fn the_sheets_tree_groups_sheets_by_sheet_code_under_their_hla() {
         use crate::model::{DocType, Project};
         let mut p = Project::new("t");
-        let mut add = |p: &mut Project, name: &str, hla: &str| {
+        let add = |p: &mut Project, name: &str, hla: &str| {
             let id = p.add_sheet(name, "x", DocType::Schematic);
             p.sheets.last_mut().unwrap().hla = hla.into();
             id

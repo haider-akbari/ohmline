@@ -628,7 +628,7 @@ impl App {
         let preview_key = ui.make_persistent_id("left_dock_preview_h");
         let preview_h = if self.show_preview { ui.data(|m| m.get_temp::<f32>(preview_key)).unwrap_or(126.0) } else { 0.0 };
         let avail = (ui.available_height() - preview_h - 4.0).max(80.0);
-        egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).show(ui, |ui| {
+        let tree_frame = egui::Frame::new().fill(pal.well).stroke(Stroke::new(1.0, pal.border)).corner_radius(3.0).show(ui, |ui| {
             ui.set_min_height(avail);
             ui.set_width(ui.available_width());
             egui::ScrollArea::both().id_salt("left_scroll").max_height(avail).auto_shrink([false, false]).show(ui, |ui| match self.left_tab {
@@ -639,6 +639,7 @@ impl App {
                 LeftTab::Signals => self.signal_tree(ui),
             });
         });
+        self.tree_rect = tree_frame.response.rect;
         if self.left_tab != LeftTab::Sheet && self.sheet_drag.is_some() && ui.input(|i| i.pointer.any_released()) {
             self.sheet_drag = None;
         }

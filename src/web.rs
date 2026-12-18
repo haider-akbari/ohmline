@@ -307,3 +307,21 @@ pub fn local_ymd() -> (i64, i64, i64) {
 pub fn now_ms() -> f64 {
     ohm_today_ms()
 }
+
+thread_local! {
+    static THEME_COLOR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// The title bar of the installed app (and the browser's tab strip on phones) takes the
+/// page's theme colour: keep it on the accent of the theme chosen.
+pub fn theme_color(c: egui::Color32) {
+    let hex = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+    if THEME_COLOR.with(|t| *t.borrow() == hex) {
+        return;
+    }
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    if let Ok(Some(m)) = doc.query_selector("meta[name=\"theme-color\"]") {
+        let _ = m.set_attribute("content", &hex);
+        THEME_COLOR.with(|t| *t.borrow_mut() = hex);
+    }
+}
