@@ -36,8 +36,8 @@ Each set is a stack of **documents**. A document is one or more sheets that shar
 |---|---|---|
 | Cover sheet (A1) | Standard graphics and text, project fields | **Yes.** Frame cover with `{attr:…}` placeholders (U14). The producer's logo would be our own |
 | List of documents (B1–B3) | Generated | **Partly.** `ReportKind::Contents` lists page, description and index columns only. It has no designation (kind, =, +), producer document number, sheet-of-sheets, date or "designed by". Columns are hard-coded in `draw_contents`. See G58, G62 |
-| Designation system explanation (AB1, CP50) | Standard text and graphics | **Yes, as a drawn sheet** (free texts, shapes, fields). Nothing lets it arrive with a new project. See G57 |
-| Graphical symbols legend (AB2–AB3 CP50, AB1 RP3) | Semi-standard: list of the symbols used | **Drawn by hand only.** No legend report. See G64 |
+| Designation system explanation (AB1, CP50) | Standard text and graphics | **Yes.** Comes with File ▸ New ▸ *DACI panel* as AB1/AB2, redrawn for DACI (G57, fixed) |
+| Graphical symbols legend (AB2–AB3 CP50, AB1 RP3) | Semi-standard: list of the symbols used | **Yes, as a standard sheet** (AB3 of the *DACI panel* template, symbols drawn from the library, G57). Not yet generated from the symbols a project uses. See G64 |
 | Protection designation and type (AB2, RP3) | Project text table | **Yes, by hand** (free text, black-box symbols) |
 | Component list (AC1–AC2) | Generated BOM | **Partly.** The BOM report exists and part data is complete (`ComponentDef` part number, supplier, description). The column set and the footnote differ (Qty / Description and function / Identification data / Item / Identifying symbol / Remarks). The layout is fixed; G18 is still open. See G62 |
 | Circuit diagrams (D1, G1, MA1, QA1, QB1, RA1–RA5, SA1–SA2, NA*, NC*, ND*, NE1) | Drawn | **Yes for content, with visible differences:** cross-reference format, junction style, section and colour marks, cam-switch table, CT-shorting test block. See G59, G65–G69 |
@@ -52,7 +52,7 @@ Each set is a stack of **documents**. A document is one or more sheets that shar
 - the connection-table layout differs (G61);
 - report column layouts are fixed (G62).
 
-The standard sheets can be drawn once by hand. Ohmline has no way to make them arrive with a new project (G57).
+The standard sheets now arrive with a new project (G57, fixed 2026-12-18): File ▸ New ▸ *DACI panel* on the frame chosen, or a company template saved with File ▸ Save as Template.
 
 ## 3. Gap log
 
@@ -97,6 +97,22 @@ The standard sheets can be drawn once by hand. Ohmline has no way to make them a
 - About 200 built-in symbols, covering every basic symbol on the legend sheets: NO/NC contact, coil, MCB 1P/2P with aux, key switch, lamp, diode, resistor, socket, terminal, CT, VT, earth switch, isolator, circuit breaker, bell, horn/hooter, meters.
 
 ## 4. Standard sheets: proposal for G57
+
+**Status (2026-12-18): phase 1 done.** Built as proposed, with these choices:
+
+- **Built-in template** *DACI panel* (`src/stdsheets.rs`):
+  - A1 cover, then the list of documents;
+  - AB1 designation system (structure, plant, location, kinds of document, examples, cross-reference reading);
+  - AB2 device letters and function codes;
+  - AB3 graphical symbols, 33 rows drawn from the symbol library;
+  - AB4 general notes (wiring, terminals, panel);
+  - DA1 and GA1 circuit sheets, then the equipment list and terminal diagrams.
+- **Content:** the standard sheets are texts, shapes and symbol graphics with no devices. They are redrawn for DACI and keep the reference information. They are laid out for the A3 drawing area and scaled to the frame chosen in File ▸ New.
+- **Company templates** live in the company library (`Library.templates`, saved with `library.ohmlib` or the browser library), not in a separate template file.
+  - File ▸ Save as Template stores the project or its selected sheets, without revisions, change marks or frozen list data.
+  - Choosing another frame for a company template swaps the frame only; its content is not laid out again.
+- **Still open:** the designation and cross-reference settings in the template (G58, G59), and report slots in the reference layout (G60–G62).
+
 
 What should arrive with a new project, judging by these sets:
 
