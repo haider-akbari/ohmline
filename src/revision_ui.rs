@@ -50,7 +50,10 @@ impl App {
     pub(crate) fn clear_all_releases(&mut self) {
         self.checkpoint();
         let n = self.project.clear_releases();
-        self.refresh_change_lists();
+        // the Modification list sheets went with the releases
+        let ids: Vec<Id> = self.project.sheets.iter().map(|s| s.id).collect();
+        self.open_sheets.retain(|x| ids.contains(x));
+        self.ensure_sheet();
         self.log(format!("I - All releases cleared ({n} release(s) removed); revision history reset"));
     }
 
@@ -252,7 +255,7 @@ impl App {
             let mut cancel = false;
             crate::dialog::Dialog::new("Clear All Releases").open(&mut open).show(ctx, |ui| {
                 ui.label(format!(
-                    "Remove all {} release(s) and change marks? The title blocks lose their revision rows and the Modification list is emptied. (Undo restores them.)",
+                    "Remove all {} release(s) and change marks? The title blocks lose their revision rows and the Modification list sheets are deleted. (Undo restores them.)",
                     self.project.revisions.len()
                 ));
                 ui.horizontal(|ui| {

@@ -561,7 +561,7 @@ impl ReportData {
                             format!("{dt_tr} – {st_tr}")
                         };
                         let marks = if releases {
-                            p.revisions.iter().skip(p.revisions.len().saturating_sub(10)).map(|r| if r.applies_to(s.id) { r.index() } else { String::new() }).collect()
+                            p.revisions.iter().skip(p.revisions.len().saturating_sub(10)).map(|r| if p.release_documents(r, s) { r.index() } else { String::new() }).collect()
                         } else {
                             vec![s.issue.clone()]
                         };
