@@ -289,6 +289,10 @@ pub struct App {
     pub(crate) tree_delete: Option<crate::trees::TreeDelete>,
     /// G137 / G114: the open New Assignment / New Location / Structure Node Properties dialog
     pub(crate) struct_draft: Option<crate::trees::StructDraft>,
+    /// G117 / G132: sheets or devices cut / copied in a tree
+    pub(crate) tree_clip: Option<crate::trees::TreeClip>,
+    /// put a note of the tree clipboard in the system clipboard (so Ctrl+V is reported)
+    pub(crate) tree_clip_sys: bool,
     /// "Don't show this message again" in the Delete query (kept per user)
     pub(crate) skip_delete_query: bool,
     /// a PDF just written, waiting for "Show the exported PDF file?"
@@ -637,6 +641,8 @@ impl App {
             tree_draft: None,
             tree_delete: None,
             struct_draft: None,
+            tree_clip: None,
+            tree_clip_sys: false,
             skip_delete_query: crate::prefs::load("skip_delete_query").unwrap_or(false),
             pdf_written: None,
             close_ok: false,
@@ -4011,6 +4017,72 @@ mod tests {
         assert_eq!(app.project.sheets.len(), 4);
         assert_eq!(app.project.frame.name, other);
         assert!(app.undo.is_empty() && app.path.is_none());
+    }
+
+    #[test]
+    fn g117_g132_tree_copy_cut_and_paste_of_sheets_and_devices() {
+        use super::{LeftTab, TreePick};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let sid = |app: &super::App, n: &str| app.project.sheets.iter().find(|s| s.name == n).unwrap().id;
+        let s1 = sid(&app, "1");
+        let on = |app: &super::App, s: u64| (app.project.gates.values().filter(|g| g.sheet == Some(s)).count(), app.project.wires.values().filter(|w| w.sheet == s).count(), app.project.texts.values().filter(|t| t.sheet == s).count());
+        let src = on(&app, s1);
+        assert!(src.0 > 0 && src.1 > 0);
+        let n_sheets = app.project.sheets.len();
+        let n_devs = app.project.devices.len();
+        let undo = app.undo.len();
+        // Copy sheet 1 in the Sheets tree, paste with sheet 1 picked
+        app.left_tab = LeftTab::Sheet;
+        app.tree_pick = Some(TreePick::Sheet(s1));
+        app.sheet_sel = [s1].into_iter().collect();
+        assert!(app.tree_copy(false));
+        assert_eq!(app.project.sheets.len(), n_sheets, "Copy alone changes nothing");
+        app.tree_paste();
+        assert_eq!(app.project.sheets.len(), n_sheets + 1);
+        let i1 = app.project.sheet_index(s1);
+        let copy = app.project.sheets[i1 + 1].clone();
+        assert_ne!(copy.id, s1);
+        assert!(app.project.sheets.iter().filter(|s| s.name == copy.name).count() == 1, "the copy has a name of its own: {}", copy.name);
+        assert_eq!(on(&app, copy.id), src, "symbols, connections and texts are copied");
+        assert!(app.project.devices.len() > n_devs, "the copied symbols are new devices");
+        let devs_src: std::collections::BTreeSet<u64> = app.project.gates.values().filter(|g| g.sheet == Some(s1)).map(|g| g.device).collect();
+        assert!(app.project.gates.values().filter(|g| g.sheet == Some(copy.id)).all(|g| !devs_src.contains(&g.device)));
+        let refs = |app: &super::App, s: u64| {
+            let mut v: Vec<String> = app.project.gates.values().filter(|g| g.sheet == Some(s)).filter_map(|g| app.project.devices.get(&g.device)).filter(|d| app.project.device_comp(d).map(|c| c.kind == crate::model::CompKind::SignalRef).unwrap_or(false)).map(|d| d.name.clone()).collect();
+            v.sort();
+            v
+        };
+        assert!(!refs(&app, s1).is_empty());
+        assert_eq!(refs(&app, copy.id), refs(&app, s1), "signal references keep their signal names");
+        assert_eq!(app.undo.len(), undo + 1, "one undo step");
+        app.do_undo();
+        assert_eq!((app.project.sheets.len(), app.project.devices.len()), (n_sheets, n_devs));
+        // Cut + Paste into an =HLA folder moves the sheet
+        app.project.add_struct_node("MOVE", "", "").unwrap();
+        app.tree_pick = Some(TreePick::Sheet(s1));
+        app.sheet_sel = [s1].into_iter().collect();
+        assert!(app.tree_copy(true));
+        app.tree_folder = Some((LeftTab::Sheet, "MOVE".into(), None));
+        app.tree_paste();
+        assert_eq!(app.project.sheet(s1).map(|s| s.hla.as_str()), Some("MOVE"));
+        assert_eq!(app.project.sheets.len(), n_sheets);
+        assert!(app.tree_clip.is_none(), "a cut is pasted once");
+        // Devices tree: Copy pastes an unplaced copy into the picked folder
+        app.left_tab = LeftTab::Devices;
+        app.tree_folder = None;
+        let dev = app.project.gates.values().find(|g| g.sheet.is_some()).map(|g| g.device).unwrap();
+        app.tree_pick = Some(TreePick::Device(dev));
+        app.dev_sel.clear();
+        assert!(app.tree_copy(false));
+        app.tree_folder = Some((LeftTab::Devices, "PUMP".into(), Some("CAB".into())));
+        let before: std::collections::BTreeSet<u64> = app.project.devices.keys().copied().collect();
+        app.tree_paste();
+        let new: Vec<u64> = app.project.devices.keys().copied().filter(|k| !before.contains(k)).collect();
+        assert_eq!(new.len(), 1);
+        let d = &app.project.devices[&new[0]];
+        assert_eq!((d.hla.as_str(), d.loc.as_str(), d.component.as_str()), ("PUMP", "CAB", app.project.devices[&dev].component.as_str()));
+        assert!(app.project.device_gates(d.id).iter().all(|g| g.sheet.is_none()), "the copy is unplaced");
     }
 
     #[test]

@@ -134,6 +134,15 @@ impl App {
             let names: Vec<String> = self.clipboard.iter().filter_map(|c| self.project.devices.get(&c.dev_key).map(|d| self.project.designation(d))).collect();
             ctx.copy_text(format!("Ohmline symbols: {}", names.join(", ")));
         }
+        // the same for the tree clipboard (G117)
+        if std::mem::take(&mut self.tree_clip_sys) {
+            let text = match &self.tree_clip {
+                Some(crate::trees::TreeClip::Sheets { ids, .. }) => format!("Ohmline sheets: {}", ids.iter().filter_map(|id| self.project.sheet(*id).map(|s| s.name.clone())).collect::<Vec<_>>().join(", ")),
+                Some(crate::trees::TreeClip::Devices { ids, .. }) => format!("Ohmline devices: {}", ids.iter().filter_map(|id| self.project.devices.get(id).map(|d| self.project.designation(d))).collect::<Vec<_>>().join(", ")),
+                None => String::new(),
+            };
+            ctx.copy_text(text);
+        }
         // U7: only a focused text field takes the keys. A button, check box or combo box that
         // was clicked last keeps egui's keyboard focus, and used to swallow C, R, Del… until
         // Esc cleared it.
@@ -176,7 +185,12 @@ impl App {
         });
         // B8: with the focus in a tree, cut / copy / paste are for the tree, never the drawing
         if (ev_cut || ev_copy || ev_paste) && self.tree_focus {
-            self.log("I - Copy and paste of sheets and devices in the trees is not available yet (G117, G132); use the right-click menu");
+            // G117 / G132: the tree's own clipboard (sheets, devices)
+            if ev_paste {
+                self.tree_paste();
+            } else {
+                self.tree_copy(ev_cut);
+            }
             return;
         }
         if ev_cut {
@@ -249,8 +263,14 @@ impl App {
             Cmd::Delete if self.tree_focus => {
                 self.tree_delete_key();
             }
-            Cmd::Copy | Cmd::Cut | Cmd::Paste | Cmd::Duplicate if self.tree_focus => {
-                self.log("I - Copy and paste of sheets and devices in the trees is not available yet (G117, G132); use the right-click menu");
+            Cmd::Copy | Cmd::Cut if self.tree_focus => {
+                self.tree_copy(cmd == Cmd::Cut);
+            }
+            Cmd::Paste if self.tree_focus => self.tree_paste(),
+            Cmd::Duplicate if self.tree_focus => {
+                if self.tree_copy(false) {
+                    self.tree_paste();
+                }
             }
             Cmd::Copy if has_sheet => {
                 self.copy_selection();
@@ -930,7 +950,7 @@ impl App {
 
     /// Clipboard implementation for an explicit gate list; canvas callers pass their normalized
     /// snapshot, while tree commands pass the invoked device scope (G79/G81).
-    fn copy_gates(&mut self, ids: Vec<Id>, frame: Option<([f32; 2], [f32; 2], Vec<Id>)>) -> bool {
+    pub(crate) fn copy_gates(&mut self, ids: Vec<Id>, frame: Option<([f32; 2], [f32; 2], Vec<Id>)>) -> bool {
         let mut gate_ids = vec![];
         for id in ids {
             if self.project.gates.get(&id).map(|g| g.sheet.is_some()).unwrap_or(false) && !gate_ids.contains(&id) {
@@ -1048,6 +1068,17 @@ impl App {
 
     pub(crate) fn paste_at(&mut self, at: [f32; 2], items: &[ClipItem]) {
         self.checkpoint();
+        self.paste_items(at, items);
+    }
+
+    /// Paste on the current sheet without an undo step of its own (paste_at, sheet copies).
+    /// False when the symbols would overlap: the project is back at the last checkpoint.
+    pub(crate) fn paste_items(&mut self, at: [f32; 2], items: &[ClipItem]) -> bool {
+        self.paste_items_map(at, items).is_some()
+    }
+
+    /// paste_items, giving the device each source device became (None: refused).
+    pub(crate) fn paste_items_map(&mut self, at: [f32; 2], items: &[ClipItem]) -> Option<std::collections::HashMap<Id, Id>> {
         let mut map: std::collections::HashMap<Id, Id> = Default::default();
         let mut first = None;
         let mut names = vec![];
@@ -1151,7 +1182,7 @@ impl App {
         }
         self.project.touch();
         if !self.settle_symbols(&placed, "Pasting") {
-            return;
+            return None;
         }
         self.sel = first.map(Sel::Gate);
         self.extra_sel = placed.iter().copied().filter(|g| Some(*g) != first).collect();
@@ -1159,6 +1190,7 @@ impl App {
             Some(m) => self.log(format!("I - Macro {m} inserted: {} with {nwires} connection segment(s)", names.join(", "))),
             None => self.log(format!("I - Pasted {} with {nwires} connection segment(s)", names.join(", "))),
         }
+        Some(map)
     }
 
     // ───────────── moving ─────────────
