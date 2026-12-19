@@ -807,8 +807,8 @@ impl App {
                     self.cmd_palette_query.clear();
                 }
                 // Verify status pill
-                let e_cnt = self.derived.checks.iter().filter(|c| c.severity == engine::Severity::Error).count();
-                let w_cnt = self.derived.checks.iter().filter(|c| c.severity == engine::Severity::Warning).count();
+                let e_cnt = self.derived.checks.iter().filter(|c| engine::verify_allows(self.project.settings.verify_level, c.severity)).filter(|c| c.severity == engine::Severity::Error).count();
+                let w_cnt = self.derived.checks.iter().filter(|c| engine::verify_allows(self.project.settings.verify_level, c.severity)).filter(|c| c.severity == engine::Severity::Warning).count();
                 let (v_lbl, v_col, v_bg) = if e_cnt > 0 {
                     (format!("Verify {e_cnt}E"), pal.err, pal.err_soft)
                 } else if w_cnt > 0 {

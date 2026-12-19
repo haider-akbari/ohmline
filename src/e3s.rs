@@ -1015,6 +1015,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 attr_order: Vec::new(),
                 option: String::new(),
                 channels: BTreeMap::new(),
+                plc_starts: BTreeMap::new(),
                 sig_auto: false,
                 sig_link: None,
                 // a terminal under its strip
@@ -1161,6 +1162,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 attr_order: Vec::new(),
                 option: String::new(),
                 channels: BTreeMap::new(),
+                plc_starts: BTreeMap::new(),
                 sig_auto: false,
                 sig_link: None,
                 parent: None,
