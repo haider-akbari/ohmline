@@ -51,6 +51,8 @@ pub struct CompEditor {
     pub filter: String,
     pub status: String,
     pub builder: CompBuilderState,
+    /// The guided new-component wizard. `Some` temporarily replaces the builder workspace.
+    pub creation: Option<crate::compedit::ComponentWizardState>,
     // Symbol tab (G40 + Master Stamping)
     pub sym_selected: Option<String>,
     pub sym_draft: Option<SymbolDef>,
@@ -88,6 +90,7 @@ impl Default for CompEditor {
             filter: String::new(),
             status: String::new(),
             builder: CompBuilderState::default(),
+            creation: None,
             sym_selected: None,
             sym_draft: None,
             sym_filter: String::new(),
@@ -115,6 +118,7 @@ impl Default for CompEditor {
 impl CompEditor {
     pub fn open_for_with_fallback(&mut self, lib: &Library, proj_lib: &Library, name: Option<&str>) {
         self.open = true;
+        self.creation = None;
         self.tab = 0;
         self.builder.mode = BuilderMode::Assemble;
         if let Some(n) = name {
