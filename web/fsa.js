@@ -32,7 +32,7 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
-// One connection for the whole visit (autosave writes every 30 s): opened on first use,
+// One connection for the whole visit (autosave writes every 15 s): opened on first use,
 // opened again only if the browser closed it.
 let dbPromise = null;
 
@@ -259,7 +259,8 @@ export async function ohm_proj_open() {
 /// Save into the opened project file, or ask for one (`asNew`, or none yet). Name or null.
 export async function ohm_proj_save(text, asNew, suggested) {
   return guard(async () => {
-    if (!HAS_FSA) return downloadText(suggested || "project.ohm", text);
+    // a download: the caller is told so (prefix "download:"), the browser cannot confirm it
+    if (!HAS_FSA) return "download:" + downloadText(suggested || "project.ohm", text);
     let h = asNew ? null : projHandle;
     if (!h) {
       h = await window.showSaveFilePicker({ id: "ohm", suggestedName: suggested, types: OHM });
@@ -285,11 +286,69 @@ export function ohm_proj_forget() {
 // ── recovery copy (autosave) ────────────────────────────────────────────────────────
 
 const AUTOSAVE_KEY = "autosave";
+const SLOT_PREFIX = "autosave-";
+// Every tab keeps its recovery copy under a key of its own, held by a Web Lock the browser
+// releases when the tab closes or crashes: tabs never overwrite each other's copy, and a
+// start offers only copies whose tab is gone. Without Web Locks: the one shared key.
+let ownSlot = null;
 
-/// The recovery copy kept by the last visit (a JSON string), or null.
+const idbKeys = () => idbDo("readonly", (s) => s.getAllKeys());
+
+function holdLock(name) {
+  return new Promise((res) => {
+    navigator.locks.request(name, { ifAvailable: true }, (lock) => {
+      res(!!lock);
+      // held until the tab goes
+      return lock ? new Promise(() => {}) : null;
+    });
+  });
+}
+
+function lockFree(name) {
+  return new Promise((res) => {
+    navigator.locks.request(name, { ifAvailable: true }, (lock) => {
+      res(!!lock);
+      return null;
+    });
+  });
+}
+
+async function claimSlot() {
+  if (ownSlot) return ownSlot;
+  if (!navigator.locks) return (ownSlot = AUTOSAVE_KEY);
+  const keys = await idbKeys();
+  // a free key without a copy first, so a copy left by a crash is never written over
+  for (const wantEmpty of [true, false]) {
+    for (let n = 0; n < 32; n++) {
+      const k = SLOT_PREFIX + n;
+      if (wantEmpty && keys.includes(k)) continue;
+      if (await holdLock("ohm-" + k)) return (ownSlot = k);
+    }
+  }
+  return (ownSlot = AUTOSAVE_KEY);
+}
+
+/// The newest recovery copy left by a tab that is gone (a JSON string with its `slot`), or null.
 export async function ohm_autosave_get() {
   try {
-    return (await idbGet(AUTOSAVE_KEY)) || null;
+    await claimSlot();
+    const keys = (await idbKeys()).filter((k) => k === AUTOSAVE_KEY || String(k).startsWith(SLOT_PREFIX));
+    let best = null;
+    let bestAt = -Infinity;
+    for (const k of keys) {
+      if (navigator.locks && k === ownSlot) continue;
+      if (k !== AUTOSAVE_KEY && !(await lockFree("ohm-" + k))) continue;
+      const v = await idbGet(k);
+      if (!v) continue;
+      let o;
+      try { o = JSON.parse(v); } catch (_) { continue; }
+      if ((o.saved || 0) > bestAt) {
+        bestAt = o.saved || 0;
+        o.slot = k;
+        best = JSON.stringify(o);
+      }
+    }
+    return best;
   } catch (_) {
     return null;
   }
@@ -297,13 +356,19 @@ export async function ohm_autosave_get() {
 
 export async function ohm_autosave_put(json) {
   try {
-    await idbPut(AUTOSAVE_KEY, json);
+    await idbPut(await claimSlot(), json);
   } catch (_) {}
 }
 
 export async function ohm_autosave_clear() {
   try {
-    await idbDel(AUTOSAVE_KEY);
+    if (ownSlot) await idbDel(ownSlot);
+  } catch (_) {}
+}
+
+export async function ohm_autosave_discard(key) {
+  try {
+    await idbDel(key);
   } catch (_) {}
 }
 

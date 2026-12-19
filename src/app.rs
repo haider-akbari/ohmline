@@ -504,11 +504,19 @@ pub struct App {
     /// Recovery copies: `None` until the copy left by the last run was checked; then the
     /// revision last copied (`Some(None)`: none kept)
     pub(crate) autosave_rev: Option<Option<u64>>,
+    /// Web, browsers without file access: the revision last "saved" as a download. The browser
+    /// cannot tell whether the file was kept, so its recovery copy stays (M16).
+    pub(crate) unconfirmed_rev: Option<u64>,
     pub(crate) autosave_at: f64,
     /// a recovery copy waiting for Restore / Discard
     pub(crate) recover: Option<crate::autosave::Snapshot>,
     /// generated lists that no longer match the project (marked, regenerated on demand)
     pub(crate) stale_reports: Vec<ReportKind>,
+    /// The interactive app works out which list sheets are out of date once edits pause, not
+    /// on every edit or drag step (it builds every list); tests and commands do it at once.
+    pub(crate) defer_stale: bool,
+    pub(crate) stale_pending: bool,
+    pub(crate) stale_since: Option<f64>,
     /// W2: library changes not yet written to its file
     pub(crate) lib_unsaved: bool,
     /// Web build: a file command waiting for the asynchronous save to finish.
@@ -567,7 +575,20 @@ impl App {
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
             .unwrap_or_else(|| PathBuf::from("library.ohmlib"));
         let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", crate::app::version())];
-        let mut lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
+        let lib_text = std::fs::read_to_string(&lib_path).ok();
+        let parsed = lib_text.as_deref().map(|s| serde_json::from_str::<Library>(s).map_err(|e| e.to_string()));
+        if let Some(Err(e)) = &parsed {
+            // never let the built-in library be saved over a library that could not be read:
+            // keep the file aside for repair
+            let aside = lib_path.with_extension("ohmlib.unreadable");
+            let kept = std::fs::copy(&lib_path, &aside).is_ok();
+            messages.push(format!(
+                "E - Library {} could not be read ({e}); the built-in library is used{}",
+                lib_path.display(),
+                if kept { format!(" and the file was kept as {}", aside.display()) } else { String::new() }
+            ));
+        }
+        let mut lib = match parsed.and_then(|r| r.ok()) {
             Some(l) if shot.is_none() => {
                 messages.push(format!("I - Library {} loaded: {} components, {} symbols", lib_path.display(), l.components.len(), l.symbols.len()));
                 l
@@ -595,6 +616,7 @@ impl App {
             match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
                 Ok(mut pr) => {
                     pr.upgrade_frame();
+                    messages.extend(pr.repair_after_load(version()));
                     project = pr;
                     path = Some(p);
                 }
@@ -783,7 +805,11 @@ impl App {
             lib_prompt: None,
             lib_unsaved: false,
             stale_reports: vec![],
+            defer_stale: false,
+            stale_pending: false,
+            stale_since: None,
             autosave_rev: None,
+            unconfirmed_rev: None,
             autosave_at: 0.0,
             recover: None,
             canvas_rect: Rect::NOTHING,
@@ -975,20 +1001,11 @@ impl App {
             if engine::sync_signal_refs(&mut self.project, &self.derived) {
                 self.derived = engine::compute(&self.project);
             }
-            // report sheets keep what they showed when generated: lists the data no longer
-            // matches are marked out of date and regenerated on demand
-            if self.project.report_data.len() < ReportKind::ALL.iter().filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k))).count() {
-                crate::reports::freeze_missing_reports(&mut self.project, &self.derived);
-            }
-            self.stale_reports = crate::reports::stale_reports(&self.project, &self.derived);
-            for k in &self.stale_reports {
-                let sheet = self.project.sheets.iter().find(|s| s.report == Some(*k)).map(|s| s.id);
-                self.derived.checks.push(engine::Check {
-                    severity: engine::Severity::Warning,
-                    text: format!("{} is out of date: Tools ▸ Regenerate Reports", k.title()),
-                    sheet,
-                    at: None,
-                });
+            if self.defer_stale {
+                self.stale_pending = true;
+                self.stale_since = None;
+            } else {
+                self.compute_stale();
             }
             let mut remapped = std::collections::BTreeSet::new();
             for (k, potential) in self.derived.potentials.iter().enumerate() {
@@ -1005,9 +1022,53 @@ impl App {
         }
     }
 
+    /// Which list sheets no longer show what the project gives (see `defer_stale`).
+    pub(crate) fn compute_stale(&mut self) {
+        self.stale_pending = false;
+        // report sheets keep what they showed when generated: lists the data no longer
+        // matches are marked out of date and regenerated on demand
+        if self.project.report_data.len() < ReportKind::ALL.iter().filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k))).count() {
+            crate::reports::freeze_missing_reports(&mut self.project, &self.derived);
+        }
+        self.stale_reports = crate::reports::stale_reports(&self.project, &self.derived);
+        for k in &self.stale_reports {
+            let sheet = self.project.sheets.iter().find(|s| s.report == Some(*k)).map(|s| s.id);
+            self.derived.checks.push(engine::Check {
+                severity: engine::Severity::Warning,
+                text: format!("{} is out of date: Tools ▸ Regenerate Reports", k.title()),
+                sheet,
+                at: None,
+            });
+        }
+    }
+
+    /// The out-of-date lists, worked out now if they are pending (before export or print).
+    pub(crate) fn ensure_stale(&mut self) {
+        if self.stale_pending {
+            self.compute_stale();
+        }
+    }
+
+    /// Work out pending out-of-date lists once edits and drags have paused for a moment.
+    pub(crate) fn stale_tick(&mut self, ctx: &egui::Context) {
+        if !self.stale_pending {
+            return;
+        }
+        const PAUSE: f64 = 0.3;
+        let busy = self.drag.is_some() || self.wdrag.is_some() || self.resize.is_some() || self.label_drag.is_some() || ctx.input(|i| i.pointer.any_down());
+        let now = ctx.input(|i| i.time);
+        let since = *self.stale_since.get_or_insert(now);
+        if !busy && now - since >= PAUSE {
+            self.compute_stale();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE));
+        }
+    }
+
     // ───────────── file operations ─────────────
 
     pub(crate) fn save(&mut self, as_new: bool) {
+        self.project.saved_by = version().to_string();
         #[cfg(target_arch = "wasm32")]
         {
             match serde_json::to_string_pretty(&self.project) {
@@ -1143,7 +1204,7 @@ impl App {
     /// Replace the project with the one imported from the E³ file `bytes`; it is a new,
     /// unsaved project (saving asks where).
     pub(crate) fn import_e3s_bytes(&mut self, name: &str, bytes: &[u8]) {
-        match crate::e3s::import(name, bytes, Library::default()) {
+        match guarded(|| crate::e3s::import(name, bytes, Library::default())) {
             Ok((p, sum)) => {
                 self.project = p;
                 self.bump_rev();
@@ -1176,6 +1237,9 @@ impl App {
         match text.and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
             Ok(mut p) => {
                 p.upgrade_frame();
+                for m in p.repair_after_load(version()) {
+                    self.log(m);
+                }
                 self.project = p;
                 self.bump_rev();
                 self.path = Some(path.clone());
@@ -1377,6 +1441,20 @@ impl App {
         }
     }
 
+    /// Warn when sheets about to be exported or printed hold lists that are out of date.
+    fn warn_stale_in(&mut self, which: &[Id]) {
+        self.ensure_stale();
+        let stale: Vec<&'static str> = self
+            .stale_reports
+            .iter()
+            .filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k) && which.contains(&s.id)))
+            .map(|k| k.title())
+            .collect();
+        if !stale.is_empty() {
+            self.log(format!("W - Out-of-date lists in the output: {} (Tools ▸ Regenerate Reports)", stale.join(", ")));
+        }
+    }
+
     /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
     /// system's print command for PDF files (G47).
     pub(crate) fn print_now_scoped(&mut self, scope: ProjectScope, opts: render::PdfOptions) {
@@ -1386,6 +1464,7 @@ impl App {
             self.log("W - Print scope contains no sheets; nothing was sent to the printer");
             return;
         }
+        self.warn_stale_in(&which);
         let opts = render::PdfOptions { user_password: String::new(), owner_password: String::new(), pdf_a: false, ..opts };
         let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
         #[cfg(target_arch = "wasm32")]
@@ -1542,6 +1621,7 @@ impl App {
             self.log("W - PDF export scope contains no sheets; no file was written");
             return;
         }
+        self.warn_stale_in(&which);
         #[cfg(target_arch = "wasm32")]
         {
             let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
@@ -1590,7 +1670,16 @@ impl App {
             let invoked_count = invoked_scope.as_ref().map(|scope| scope.sheet_ids(&self.project).len()).unwrap_or(0);
             let has_invoked_scope = invoked_scope.as_ref().is_some_and(|scope| scope != &ProjectScope::Project);
             let printing = self.print_mode;
+            let stale: Vec<&'static str> = self.stale_reports.iter().map(|k| k.title()).collect();
+            let mut regen = false;
             crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
+                if !stale.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(200, 110, 0), format!("⚠ Out of date: {} – these sheets do not show the drawing as it is now.", stale.join(", ")));
+                        regen = ui.button("Regenerate Reports").clicked();
+                    });
+                    ui.add_space(6.0);
+                }
                 ui.strong("Range");
                 ui.radio_value(&mut range, 0, format!("All sheets ({total})"));
                 ui.add_enabled_ui(has_cur, |ui| {
@@ -1654,6 +1743,9 @@ impl App {
                 ui.add_space(8.0);
                 answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
             });
+            if regen {
+                self.regenerate_reports(false);
+            }
             match (answer, open) {
                 (Some(0), _) => {
                     let scope = self.pdf_scope_for_range(range, &invoked_scope);
@@ -1704,7 +1796,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return };
-            match std::fs::write(&file, t.to_csv()) {
+            match write_safely(&file, t.to_csv().as_bytes()) {
                 Ok(()) => self.log(format!("I - Wire list for panel builder: {} wires written to {}", t.rows.len(), file.display())),
                 Err(e) => self.log(format!("E - Wire list not written: {e}")),
             }
@@ -1715,7 +1807,7 @@ impl App {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
         {
-            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", self.project.name, t.title), t.to_csv())).collect();
+            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", file_safe(&self.project.name), t.title), t.to_csv())).collect();
             crate::web::write_folder(files);
             return;
         }
@@ -1727,9 +1819,10 @@ impl App {
         let mut n = 0;
         #[cfg(not(target_arch = "wasm32"))]
         for t in tables.values() {
-            let file = dir.join(format!("{} - {}.csv", self.project.name, t.title));
-            if std::fs::write(&file, t.to_csv()).is_ok() {
-                n += 1;
+            let file = dir.join(format!("{} - {}.csv", file_safe(&self.project.name), t.title));
+            match write_safely(&file, t.to_csv().as_bytes()) {
+                Ok(()) => n += 1,
+                Err(e) => self.log(format!("E - {} not written: {e}", file.display())),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1764,7 +1857,7 @@ impl App {
             else {
                 return;
             };
-            match std::fs::write(&file, ascii) {
+            match write_safely(&file, ascii.as_bytes()) {
                 Ok(()) => self.log(format!("I - {} written as ASCII to {}", table.title, file.display())),
                 Err(e) => self.log(format!("E - ASCII report not written: {e}")),
             }
@@ -1783,7 +1876,7 @@ impl App {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string())) {
+        match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| write_with_backup(&self.lib_path, s.as_bytes())) {
             Ok(()) => {
                 self.lib_unsaved = false;
                 self.log(format!("I - Library saved to {}", self.lib_path.display()))
@@ -1831,12 +1924,12 @@ impl App {
             }
             self.project.import_component(&self.lib, &name, cur.version);
             if let Some(pos) = self.project.library.components.iter().position(|c| c.name == name && c.version == cur.version) {
-                self.project.library.components[pos] = cur.clone();
+                std::sync::Arc::make_mut(&mut self.project.library).components[pos] = cur.clone();
             }
             for g in &cur.gates {
                 if let Some(s) = self.lib.symbol(&g.symbol) {
                     if let Some(pos) = self.project.library.symbols.iter().position(|x| x.name == g.symbol) {
-                        self.project.library.symbols[pos] = s.clone();
+                        std::sync::Arc::make_mut(&mut self.project.library).symbols[pos] = s.clone();
                     }
                 }
                 if !old_gates.contains(&g.no) {
@@ -2315,10 +2408,10 @@ impl App {
         let comp = symbolic_component(&sym);
         let name = comp.name.clone();
         if self.project.library.symbol(&sym.name).is_none() {
-            self.project.library.symbols.push(sym);
+            std::sync::Arc::make_mut(&mut self.project.library).symbols.push(sym);
         }
         if self.project.library.component(&name, 1).is_none() {
-            self.project.library.components.push(comp);
+            std::sync::Arc::make_mut(&mut self.project.library).components.push(comp);
         }
         self.start_place_comp(&name, 1);
     }
@@ -3152,8 +3245,8 @@ pub(crate) fn draw_cached_image(painter: &egui::Painter, rect: Rect, img: &Embed
     }
     let high_res = high_res_images();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&(img.width, img.height, high_res, img.rgba_hex.len()), &mut h);
-    std::hash::Hash::hash(&img.rgba_hex, &mut h);
+    // the image's own content hash: no pass over its pixels every frame
+    std::hash::Hash::hash(&(img.width, img.height, high_res, img.content_hash()), &mut h);
     let key = std::hash::Hasher::finish(&h);
     let id = egui::Id::NULL.with(("ohm_img_tex", key));
     let ctx = painter.ctx();
@@ -3295,6 +3388,7 @@ impl App {
     /// Tools ▸ Regenerate Reports: bring the out-of-date lists (all with `all`) up to date.
     pub(crate) fn regenerate_reports(&mut self, all: bool) {
         self.refresh();
+        self.ensure_stale();
         let kinds = if all { vec![] } else { self.stale_reports.clone() };
         if !all && kinds.is_empty() {
             self.log("I - All reports are up to date");
@@ -3335,7 +3429,7 @@ impl App {
             return;
         }
         let now = ctx.input(|i| i.time);
-        if self.dirty() {
+        if self.dirty() || self.unconfirmed_rev == Some(self.project.rev) {
             if kept != Some(self.project.rev) && (kept.is_none() || now - self.autosave_at >= crate::autosave::EVERY_SECS) {
                 if let Ok(text) = serde_json::to_string(&self.project) {
                     crate::autosave::put(&crate::autosave::Snapshot {
@@ -3343,6 +3437,7 @@ impl App {
                         path: self.path.as_ref().map(|p| p.display().to_string()),
                         saved: crate::autosave::now(),
                         text,
+                        slot: None,
                     });
                     self.autosave_rev = Some(Some(self.project.rev));
                     self.autosave_at = now;
@@ -3380,7 +3475,7 @@ impl App {
             Some(0) => {
                 self.recover = None;
                 let path = snap.path.clone().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("{}.ohm", snap.name)));
-                if self.load_project_text(path, Ok(snap.text)) {
+                if self.load_project_text(path, Ok(snap.text.clone())) {
                     // the web build cannot write to the original file again without a picker
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -3393,13 +3488,15 @@ impl App {
                     }
                     self.saved_rev = u64::MAX;
                     self.log("I - Unsaved work restored from the recovery copy: save it to keep it");
+                    // this window keeps its own copy of it from now on
+                    crate::autosave::discard(&snap);
                 } else {
-                    crate::autosave::clear();
+                    crate::autosave::discard(&snap);
                 }
             }
             Some(1) => {
                 self.recover = None;
-                crate::autosave::clear();
+                crate::autosave::discard(&snap);
                 self.log("I - Recovery copy discarded");
             }
             // × or Esc: neither restored nor deleted; the copy stays until this session's
@@ -3467,7 +3564,21 @@ impl App {
                     let ok = self.load_project_text(PathBuf::from(name), Ok(text));
                     crate::web::project_accept(ok);
                 }
+                Incoming::ProjectSaved { name, rev } if name.starts_with(crate::web::DOWNLOADED) => {
+                    let name = &name[crate::web::DOWNLOADED.len()..];
+                    self.log(format!("I - Project downloaded as {name}: the browser does not confirm the file was kept, so the recovery copy stays until the project is saved again"));
+                    self.saved_rev = rev;
+                    self.unconfirmed_rev = Some(rev);
+                    // the copy is brought up to the downloaded state at once
+                    self.autosave_at = f64::NEG_INFINITY;
+                    if let Some(act) = self.after_save.take() {
+                        if !self.dirty() {
+                            self.run_file_cmd(act, ctx);
+                        }
+                    }
+                }
                 Incoming::ProjectSaved { name, rev } => {
+                    self.unconfirmed_rev = None;
                     self.log(format!("I - Project saved to {name}"));
                     self.path = Some(PathBuf::from(name));
                     self.saved_rev = rev;
@@ -3581,9 +3692,11 @@ impl eframe::App for App {
         if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
             self.edit_step = None;
         }
+        self.defer_stale = true;
         self.handle_keys(&ctx);
         self.refresh();
         self.autosave_tick(&ctx);
+        self.stale_tick(&ctx);
         let sheet_part = self
             .project
             .sheet(self.cur_sheet)
@@ -3806,6 +3919,25 @@ pub(crate) enum FileAct {
     Exit,
 }
 
+/// Run an importer on a file from outside: a fault inside it (a malformed file the reader did
+/// not expect) is reported as an error instead of closing the program with the user's work.
+/// (The web build cannot catch it; there the recovery copy is offered on the next start.)
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(e) => {
+            let why = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| "internal error".into());
+            Err(format!("the file could not be read ({why})"))
+        }
+    }
+}
+
+/// A project name made safe for a file name (no path separators or characters Windows refuses).
+pub(crate) fn file_safe(name: &str) -> String {
+    let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
+    if s.trim().is_empty() { "project".into() } else { s }
+}
+
 /// Write `bytes` to `path` without ever leaving a half-written project there (G27): write a
 /// temporary file next to it, flush it to disk, then replace the old file in one step. If
 /// anything fails, the previous file is untouched.
@@ -3826,6 +3958,18 @@ pub(crate) fn write_safely(path: &std::path::Path, bytes: &[u8]) -> Result<(), S
         let _ = std::fs::remove_file(&tmp);
     }
     res.map_err(|e| e.to_string())
+}
+
+/// `write_safely`, keeping the file it replaces as `<name>.bak` (the shared component
+/// library: one bad save must not cost the previous one).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_with_backup(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if path.exists() {
+        let mut bak = path.as_os_str().to_owned();
+        bak.push(".bak");
+        let _ = std::fs::copy(path, PathBuf::from(bak));
+    }
+    write_safely(path, bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -4802,7 +4946,7 @@ mod tests {
         // 6. Save custom copy into library + project and assign specifically to Sheet 1 while keeping original Utility untouched!
         let saved_custom = app.frame_ed.draft.clone();
         app.lib.save_frame(saved_custom.clone());
-        app.project.library.save_frame(saved_custom.clone());
+        std::sync::Arc::make_mut(&mut app.project.library).save_frame(saved_custom.clone());
         assert_eq!(app.resolve_frame_by_name("Utility").unwrap(), orig_utility);
 
         let cover_id = app.project.sheets.iter().find(|s| s.doc_type == DocType::Cover).unwrap().id;
@@ -5070,7 +5214,7 @@ mod tests {
         assert_eq!(crate::framedit::frames_from_text(&serde_json::to_string(&f).unwrap()).unwrap().len(), 1);
         assert!(crate::framedit::frames_from_text("{}").is_err());
         // a project on it still exports
-        app.project.library.frames.push(f.clone());
+        std::sync::Arc::make_mut(&mut app.project.library).frames.push(f.clone());
         app.project.frame = f;
         app.project.touch();
         app.refresh();
@@ -5827,7 +5971,7 @@ mod tests {
         let mut app = super::App::new(&ctx, None, None);
         let a3 = app.lib.frames.iter().find(|f| f.name == "DACI A3").cloned().expect("DACI A3 built in");
         let a1 = app.lib.frames.iter().find(|f| f.name == "DACI A1").cloned().expect("DACI A1 built in");
-        app.project.library.frames.push(a1);
+        std::sync::Arc::make_mut(&mut app.project.library).frames.push(a1);
         // a library linked before the frames existed gets them on load
         let mut old = crate::seed::library();
         old.frames.retain(|f| !f.name.starts_with("DACI"));
@@ -5976,8 +6120,8 @@ mod tests {
             parts: vec![],
             descriptions: Default::default(),
         };
-        p.library.save_symbol(symbol);
-        p.library.save_component_version(component);
+        std::sync::Arc::make_mut(&mut p.library).save_symbol(symbol);
+        std::sync::Arc::make_mut(&mut p.library).save_component_version(component);
         let devices = [p.create_device("ROUTE_DEVICE", 1).unwrap(), p.create_device("ROUTE_DEVICE", 1).unwrap()];
         let gates: Vec<_> = devices.iter().map(|d| p.device_gates(*d)[0].id).collect();
         for (gid, x) in [(gates[0], 0.0), (gates[1], 10.0)] {

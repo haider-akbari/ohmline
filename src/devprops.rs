@@ -721,7 +721,7 @@ impl App {
                                 self.project.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
                             }
                         }
-                        self.project.library.save_frame(fdef);
+                        std::sync::Arc::make_mut(&mut self.project.library).save_frame(fdef);
                     }
                 }
                 let id = self.project.add_sheet(&d.name, &d.title, if d.cover { DocType::Cover } else { DocType::Schematic });

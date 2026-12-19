@@ -45,7 +45,7 @@ pub(crate) fn pin_choices(p: &Project) -> Vec<(PinRef, String)> {
             v.push((r, wiring::pin_ref_label(p, &r)));
         }
     }
-    v.sort_by_key(|(_, l)| natural_key(l));
+    v.sort_by_cached_key(|(_, l)| natural_key(l));
     v
 }
 
@@ -116,7 +116,7 @@ impl App {
                 });
                 ui.add_space(4.0);
                 let mut list: Vec<&Cable> = self.project.cables.values().collect();
-                list.sort_by_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
+                list.sort_by_cached_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
                 egui::Panel::left("cbl_list").resizable(true).default_size(220.0).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         for c in &list {
@@ -162,6 +162,16 @@ impl App {
                         }
                         ui.label(egui::RichText::new("new cores from the type; ends kept by position").small());
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Article number");
+                        focus |= ui.add(egui::TextEdit::singleline(&mut c.part_number).desired_width(110.0)).gained_focus();
+                        ui.label("Supplier");
+                        focus |= ui.add(egui::TextEdit::singleline(&mut c.supplier).desired_width(90.0)).gained_focus();
+                        ui.label("Description");
+                        focus |= ui.add(egui::TextEdit::singleline(&mut c.description).desired_width(160.0)).gained_focus();
+                    })
+                    .response
+                    .on_hover_text("A cable with an article number is listed in the parts list, with its total length");
                     ui.add_space(4.0);
                     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                         egui::Grid::new("cbl_cores").striped(true).num_columns(5).spacing([8.0, 2.0]).show(ui, |ui| {
@@ -235,7 +245,7 @@ impl App {
                 }
             }
         }
-        devs.sort_by_key(|d| natural_key(&d.0));
+        devs.sort_by_cached_key(|d| natural_key(&d.0));
         ui.horizontal(|ui| {
             ui.label("Device");
             let cur = st.device.and_then(|d| devs.iter().find(|x| x.1 == d)).map(|x| x.0.clone()).unwrap_or_else(|| "—".into());
@@ -250,7 +260,7 @@ impl App {
             return;
         };
         let mut cables: Vec<&Cable> = self.project.cables.values().collect();
-        cables.sort_by_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
+        cables.sort_by_cached_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("cbl_conn").striped(true).num_columns(4).spacing([10.0, 2.0]).show(ui, |ui| {
                 for h in ["Pin", "Cable / core", "Other end", ""] {

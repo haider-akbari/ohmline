@@ -132,7 +132,9 @@ impl App {
                         crate::web::download(&format!("{}.csv", t.title), "text/csv", t.to_csv().as_bytes(), false);
                         #[cfg(not(target_arch = "wasm32"))]
                         if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{}.csv", t.title)).save_file() {
-                            let _ = std::fs::write(&path, t.to_csv());
+                            if let Err(e) = crate::app::write_safely(&path, t.to_csv().as_bytes()) {
+                                self.log(format!("E - {} not written: {e}", path.display()));
+                            }
                         }
                     }
                 });
@@ -569,7 +571,7 @@ impl App {
                             }
                         }
                         self.project.add_frame_attributes(&fdef);
-                        self.project.library.save_frame(fdef);
+                        std::sync::Arc::make_mut(&mut self.project.library).save_frame(fdef);
                     }
                     self.need_fit = true;
                 }
@@ -957,7 +959,7 @@ impl App {
                                 changed |= ui.radio_value(&mut p.settings.verify_level, v, v.label()).changed();
                             }
                         })
-                        .on_hover_text("Release shows errors only, Development errors and warnings, Draft everything (G151)");
+                        .response.on_hover_text("Release shows errors only, Development errors and warnings, Draft everything (G151)");
                         ui.end_row();
                     });
                     ui.separator();

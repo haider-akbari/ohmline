@@ -106,53 +106,50 @@ pub fn natural_key(s: &str) -> (String, u64, String) {
     let (pre, rest) = s.split_at(digits_at);
     let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
     let n = rest[..end].parse::<u64>().unwrap_or(0);
-    (pre.to_string(), n, rest[end..].to_string())
+    // the digits as written break ties, so names that differ only in leading zeros (-X1 and
+    // -X01) or in a number too long for u64 never share a key: maps keyed by it would merge
+    // them and drop one (a whole terminal strip went missing from the terminal plan)
+    (pre.to_string(), n, format!("{}\u{0}{}", &rest[end..], &rest[..end]))
 }
 
+/// The project's parts list for ordering: one row per article (article number, or the
+/// component where it has none) over the whole project, from the same items as the printed
+/// parts list (`listpages::bom_items`), which splits the same rows per =HLA +location.
 pub fn bom(p: &Project) -> Table {
-    let mut groups: BTreeMap<(String, u32), Vec<&Device>> = BTreeMap::new();
-    for d in p.devices.values() {
-        if !d.no_bom && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
-            groups.entry((d.component.clone(), d.comp_version)).or_default().push(d);
-        }
+    let mut groups: BTreeMap<String, Vec<crate::listpages::BomItem>> = BTreeMap::new();
+    for it in crate::listpages::bom_items(p) {
+        groups.entry(it.key.clone()).or_default().push(it);
     }
+    // in the order of their first device, as the printed list
+    let mut groups: Vec<(String, Vec<crate::listpages::BomItem>)> = groups
+        .into_values()
+        .map(|items| {
+            let mut names: Vec<String> = items.iter().map(|i| i.designation.clone()).collect();
+            names.sort_by_cached_key(|n| natural_key(n));
+            // a terminal strip is listed once, as the strip (its terminals count in Qty)
+            names.dedup();
+            (names.join(", "), items)
+        })
+        .collect();
+    groups.sort_by(|a, b| natural_key(&a.0).cmp(&natural_key(&b.0)));
     let mut rows = vec![];
     let mut total = 0.0;
-    for (i, ((name, ver), devs)) in groups.iter().enumerate() {
-        let c = p.library.component(name, *ver).unwrap();
-        let mut names: Vec<String> = devs
-            .iter()
-            .map(|d| {
-                // a terminal strip is listed once, as the strip (its terminals count in Qty)
-                p.designation(d)
-            })
-            .collect();
-        names.sort_by_key(|n| natural_key(n));
-        names.dedup();
-        let qty = devs.len();
-        let sum = c.price * qty as f64;
+    for (i, (names, items)) in groups.iter().enumerate() {
+        let it = &items[0];
+        let qty = items.len();
+        let sum: f64 = items.iter().map(|x| x.price).sum();
         total += sum;
+        let priced = items.iter().any(|x| x.price != 0.0);
         rows.push(vec![
             (i + 1).to_string(),
             qty.to_string(),
-            c.part_number.clone(),
-            p.tr(&c.description),
-            c.supplier.clone(),
-            format!("{:.2}", c.price),
-            format!("{:.2}", sum),
-            names.join(", "),
+            it.part.clone(),
+            crate::listpages::row_description(items),
+            it.supplier.clone(),
+            if priced { format!("{:.2}", it.price) } else { String::new() },
+            if priced { format!("{:.2}", sum) } else { String::new() },
+            names.clone(),
         ]);
-    }
-    // M23: strips with a part of its own (no price known)
-    let mut strips: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
-    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
-        let e = strips.entry(st.part_number.clone()).or_insert_with(|| (vec![], p.tr(&st.description), st.supplier.clone()));
-        e.0.push(p.strip_designation(st));
-    }
-    let n = rows.len();
-    for (i, (part, (mut names, desc, supplier))) in strips.into_iter().enumerate() {
-        names.sort_by_key(|n| natural_key(n));
-        rows.push(vec![(n + i + 1).to_string(), names.len().to_string(), part, desc, supplier, String::new(), String::new(), names.join(", ")]);
     }
     rows.push(vec!["".into(), "".into(), "".into(), "Total".into(), "".into(), "".into(), format!("{:.2}", total), "".into()]);
     Table {
@@ -174,7 +171,7 @@ pub fn devices_scoped(p: &Project, scope: &ProjectScope) -> Table {
 
 fn devices_filtered(p: &Project, scope: Option<&BTreeSet<Id>>) -> Table {
     let mut list: Vec<&Device> = p.devices.values().filter(|d| scope.map(|ids| ids.contains(&d.id)).unwrap_or(true)).collect();
-    list.sort_by_key(|d| natural_key(&p.designation(d)));
+    list.sort_by_cached_key(|d| natural_key(&p.designation(d)));
     let mut rows = vec![];
     let mut gates_of: std::collections::HashMap<Id, Vec<&GateInst>> = Default::default();
     for g in p.gates.values() {
@@ -311,6 +308,16 @@ pub fn panel_wiring(p: &Project, d: &Derived) -> Table {
     }
 }
 
+/// The connection points of a placed terminal with the side each is drawn on: node 1 (and
+/// every odd node of a terminal with more levels) internal, node 2 (every even node) external.
+/// Terminals with four or more connection points are listed with all of them.
+pub fn terminal_nodes(p: &Project, g: &GateInst) -> Vec<(usize, u32)> {
+    let mut nodes: Vec<u32> = p.gate_def(g).map(|(_, gd, _)| gd.map.iter().map(|(n, _)| *n).collect()).unwrap_or_else(|| vec![1, 2]);
+    nodes.sort_unstable();
+    nodes.dedup();
+    nodes.into_iter().map(|n| (if n % 2 == 1 { 0 } else { 1 }, n)).collect()
+}
+
 /// Destinations of a placed terminal, split [internal, external] (G25). Internal means the
 /// same assignment (`=`) and location (`+`) as the terminal itself. When every destination is
 /// on the same side of that rule (all in the cabinet, or all outside) the location says
@@ -329,7 +336,7 @@ pub fn terminal_sides_in(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device, 
 /// `terminal_sides_in` with the device of every target.
 pub fn terminal_sides_dev(ix: &ReachIndex, p: &Project, d: &Derived, t: &Device, g: &GateInst) -> [Vec<(String, Id)>; 2] {
     let mut dest: Vec<(usize, Option<bool>, String, Id)> = vec![];
-    for (side, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+    for (side, node_no) in terminal_nodes(p, g) {
         let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
         // follow the drawn conductors from this connection point only, never through the
         // terminal itself, so the numbering setting cannot move destinations between sides
@@ -404,7 +411,7 @@ fn terminals_filtered(p: &Project, d: &Derived, scope: Option<&BTreeSet<Id>>) ->
             let mut signal = String::new();
             let mut int_f: Vec<String> = vec![];
             let mut ext_f: Vec<String> = vec![];
-            for (side_idx, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+            for (side_idx, node_no) in crate::reports::terminal_nodes(p, g) {
                 if let Some(&pi) = d.pin_index.get(&(g.id, node_no)) {
                     let s = &d.potentials[d.pot_of_pin[pi]].signal;
                     if signal.is_empty() || signal.starts_with('#') {
@@ -704,13 +711,25 @@ fn pos_key(q: [f32; 2]) -> PosKey {
 pub struct ReachIndex {
     at: std::collections::HashMap<(Id, PosKey), Vec<usize>>,
     adj: std::collections::HashMap<(Id, PosKey), Vec<PosKey>>,
+    /// signal reference pins (index into `Derived::pins`) → the reference's name
+    ref_name: std::collections::HashMap<usize, String>,
+    /// signal reference pins by name: where a connection continues on other sheets
+    refs: std::collections::HashMap<String, Vec<usize>>,
 }
 
 impl ReachIndex {
     pub fn new(p: &Project, d: &Derived) -> Self {
         let mut at: std::collections::HashMap<(Id, PosKey), Vec<usize>> = Default::default();
+        let mut ref_name: std::collections::HashMap<usize, String> = Default::default();
+        let mut refs: std::collections::HashMap<String, Vec<usize>> = Default::default();
         for (i, pp) in d.pins.iter().enumerate() {
             at.entry((pp.sheet, pos_key(pp.pos))).or_default().push(i);
+            if let Some(dev) = p.devices.get(&pp.device) {
+                if !dev.name.is_empty() && p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+                    ref_name.insert(i, dev.name.clone());
+                    refs.entry(dev.name.clone()).or_default().push(i);
+                }
+            }
         }
         let mut adj: std::collections::HashMap<(Id, PosKey), Vec<PosKey>> = Default::default();
         for w in p.wires.values() {
@@ -719,36 +738,45 @@ impl ReachIndex {
             adj.entry((w.sheet, ka)).or_default().push(kb);
             adj.entry((w.sheet, kb)).or_default().push(ka);
         }
-        ReachIndex { at, adj }
+        ReachIndex { at, adj, ref_name, refs }
     }
 
-    /// Device pins reached from pin `start` along drawn connection lines on its sheet, not
-    /// passing through any connection point of device `stop` (the terminal whose sides are
-    /// asked for). Pins touching each other directly count as reached.
+    /// Device pins reached from pin `start` along drawn connection lines, not passing through
+    /// any connection point of device `stop` (the terminal whose sides are asked for). Pins
+    /// touching each other directly count as reached. A signal reference continues the walk
+    /// at its counterparts on other sheets, so the destination is the device there, not the
+    /// arrow; a reference without a counterpart is itself the destination.
     pub fn reached_from(&self, d: &Derived, start: usize, stop: Id) -> Vec<usize> {
         let sp = &d.pins[start];
-        let sheet = sp.sheet;
-        let k0 = pos_key(sp.pos);
+        let k0 = (sp.sheet, pos_key(sp.pos));
         let mut out: Vec<usize> = vec![];
-        let mut seen: std::collections::HashSet<PosKey> = Default::default();
+        let mut seen: std::collections::HashSet<(Id, PosKey)> = Default::default();
         let mut queue = std::collections::VecDeque::from([k0]);
         while let Some(k) = queue.pop_front() {
             if !seen.insert(k) {
                 continue;
             }
-            let here: &[usize] = self.at.get(&(sheet, k)).map(|v| v.as_slice()).unwrap_or(&[]);
+            let here: &[usize] = self.at.get(&k).map(|v| v.as_slice()).unwrap_or(&[]);
             // another connection point of the terminal ends the walk (except where we started)
             if k != k0 && here.iter().any(|&i| d.pins[i].device == stop) {
                 continue;
             }
             for &i in here {
-                if d.pins[i].device != stop && !out.contains(&i) {
+                if d.pins[i].device == stop || out.contains(&i) {
+                    continue;
+                }
+                let partners: &[usize] = self.ref_name.get(&i).and_then(|n| self.refs.get(n)).map(|v| v.as_slice()).unwrap_or(&[]);
+                if partners.len() > 1 {
+                    for &j in partners.iter().filter(|&&j| j != i) {
+                        queue.push_back((d.pins[j].sheet, pos_key(d.pins[j].pos)));
+                    }
+                } else {
                     out.push(i);
                 }
             }
-            for &n in self.adj.get(&(sheet, k)).map(|v| v.as_slice()).unwrap_or(&[]) {
-                if !seen.contains(&n) {
-                    queue.push_back(n);
+            for &n in self.adj.get(&k).map(|v| v.as_slice()).unwrap_or(&[]) {
+                if !seen.contains(&(k.0, n)) {
+                    queue.push_back((k.0, n));
                 }
             }
         }

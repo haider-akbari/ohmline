@@ -39,7 +39,7 @@ impl DxfWizard {
     }
 
     fn load(&mut self) -> Result<(), String> {
-        let (g, om) = crate::dxf::import_dxf_with_options(&self.name, &self.text, 1.0, self.ignore_attribs)?;
+        let (g, om) = crate::app::guarded(|| crate::dxf::import_dxf_with_options(&self.name, &self.text, 1.0, self.ignore_attribs))?;
         self.group = g;
         self.omitted = om;
         Ok(())

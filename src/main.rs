@@ -50,6 +50,26 @@ mod web;
 
 use eframe::egui;
 
+/// When Ohmline fails: note it where the user can find it and say how the work comes back
+/// (the recovery copy, kept every few seconds while there are unsaved changes).
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = format!("Ohmline {} stopped: {info}", app::version());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = autosave::dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(dir.join("crash.log"), format!("{text}\n{}\n", std::backtrace::Backtrace::force_capture()));
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = web_sys::window() {
+            web_sys::console::error_1(&text.clone().into());
+            let _ = w.alert_with_message(&format!("{text}\n\nReload the page: Ohmline offers the recovery copy of your unsaved work."));
+        }
+        prev(info);
+    }));
+}
+
 fn load_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     // Arial for the whole interface and the drawing (installed Arial on Windows, else the bundled one)
@@ -59,6 +79,7 @@ fn load_fonts(ctx: &egui::Context) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     // L11: any letter case, and never the value of an option (`--screenshot out.ohm`)
@@ -105,6 +126,7 @@ fn main() -> eframe::Result {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
+    install_panic_hook();
     wasm_bindgen_futures::spawn_local(async {
         let canvas = web_sys::window()
             .and_then(|w| w.document())

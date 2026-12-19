@@ -1281,15 +1281,15 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     let mut p_sim = p.clone();
     // Ensure new component & symbols exist in p_sim.library
     if let Some(pos) = p_sim.library.components.iter().position(|c| c.name == new_comp.name && c.version == new_comp.version) {
-        p_sim.library.components[pos] = new_comp.clone();
+        std::sync::Arc::make_mut(&mut p_sim.library).components[pos] = new_comp.clone();
     } else {
-        p_sim.library.components.push(new_comp.clone());
+        std::sync::Arc::make_mut(&mut p_sim.library).components.push(new_comp.clone());
     }
     for g in &new_comp.gates {
         if let Some(s) = lib.symbol(&g.symbol) {
             // M20: every version goes, so the one looked up (the newest) is the library's
-            p_sim.library.symbols.retain(|x| x.name != g.symbol);
-            p_sim.library.symbols.push(s.clone());
+            std::sync::Arc::make_mut(&mut p_sim.library).symbols.retain(|x| x.name != g.symbol);
+            std::sync::Arc::make_mut(&mut p_sim.library).symbols.push(s.clone());
         }
     }
     let have: BTreeSet<u32> = p_sim.device_gates(dev_id).iter().map(|g| g.gate_no).collect();
@@ -1523,6 +1523,70 @@ fn run_checks(p: &Project, d: &mut Derived) {
             out.push(Check { severity: Severity::Error, text: format!("Terminal {strip}:{t} exists {n} times"), sheet: None, at: None });
         }
     }
+    // a device whose component is not in the library cannot be listed: say so, never drop it
+    // from the parts list, device list or terminal plan without a word
+    for dev in p.devices.values() {
+        if p.device_comp(dev).is_none() {
+            let at = p.gates.values().find(|g| g.device == dev.id && g.sheet.is_some());
+            out.push(Check {
+                severity: Severity::Error,
+                text: format!(
+                    "{}: component {} (version {}) is not in the project's library; the device is missing from the parts list, device list and terminal plan",
+                    p.designation(dev),
+                    if dev.component.is_empty() { "(none)" } else { dev.component.as_str() },
+                    dev.comp_version
+                ),
+                sheet: at.and_then(|g| g.sheet),
+                at: at.map(|g| [g.x, g.y]),
+            });
+        }
+    }
+    // the parts list shows one description, supplier and price per article
+    for (part, names) in crate::listpages::bom_conflicts(p) {
+        out.push(Check {
+            severity: Severity::Warning,
+            text: format!("Article {part}: its components differ in description, supplier or price ({}); the parts list shows the first", names.join(", ")),
+            sheet: None,
+            at: None,
+        });
+    }
+    // parts-list entries that cannot be ordered
+    {
+        let mut no_part: Vec<String> = crate::listpages::bom_items(p).into_iter().filter(|i| i.part.is_empty()).map(|i| i.designation).collect();
+        if !no_part.is_empty() {
+            no_part.sort_by_cached_key(|n| crate::reports::natural_key(n));
+            no_part.dedup();
+            out.push(Check {
+                severity: Severity::Warning,
+                text: format!(
+                    "{} device(s) in the parts list have no article number ({}{}); give the component one, or set the device not BOM relevant",
+                    no_part.len(),
+                    no_part.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                    if no_part.len() > 5 { ", …" } else { "" }
+                ),
+                sheet: None,
+                at: None,
+            });
+        }
+    }
+    // wires without a number have no ferrule: the wire list and terminal plan show them blank
+    {
+        let unnumbered: Vec<usize> = (0..d.conductors.len()).filter(|&k| d.conductors[k].number.is_empty() && d.conductors[k].ends.iter().all(|e| e.is_some())).collect();
+        if let Some(&k) = unnumbered.first() {
+            let numbered = d.conductors.iter().any(|c| !c.number.is_empty());
+            let pp = d.conductors[k].ends[0].map(|i| &d.pins[i]);
+            out.push(Check {
+                severity: if numbered { Severity::Warning } else { Severity::Info },
+                text: format!(
+                    "{} wire(s) have no wire number (first: {}); run Number Wires before issuing the wire list, terminal plan or ferrules",
+                    unnumbered.len(),
+                    conductor_name(p, d, k)
+                ),
+                sheet: pp.map(|pp| pp.sheet),
+                at: pp.map(|pp| pp.pos),
+            });
+        }
+    }
     // unconnected pins
     for (i, pp) in d.pins.iter().enumerate() {
         if !d.pin_connected[i] {
@@ -1601,19 +1665,38 @@ fn run_checks(p: &Project, d: &mut Derived) {
             out.push(Check { severity: Severity::Info, text: format!("{}: device not placed on any sheet", p.designation(dev)), sheet: None, at: None });
         }
     }
-    // signal references without partner
-    let mut sig_count: BTreeMap<String, usize> = BTreeMap::new();
+    // signal references without partner: per signal, how many lead out (TO) and in (FROM).
+    // An unnamed reference is its own signal; a linked pair (Connect to) shares the TO's name.
+    let mut sig_count: BTreeMap<String, (usize, usize, Option<(Id, [f32; 2])>)> = BTreeMap::new();
+    let mut unnamed: Vec<(Id, [f32; 2])> = vec![];
     for g in p.gates.values().filter(|g| g.sheet.is_some()) {
         if let Some(dev) = p.devices.get(&g.device) {
-            if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
-                *sig_count.entry(dev.name.clone()).or_default() += 1;
+            let Some(dir) = sig_dir(p, dev) else { continue };
+            if dev.name.is_empty() {
+                if !sig_paired(p, dev.id) {
+                    unnamed.push((g.sheet.unwrap(), [g.x, g.y]));
+                }
+                continue;
             }
+            let e = sig_count.entry(dev.name.clone()).or_insert((0, 0, None));
+            if dir == SigDir::To { e.0 += 1 } else { e.1 += 1 }
+            e.2.get_or_insert((g.sheet.unwrap(), [g.x, g.y]));
         }
     }
-    for (s, n) in sig_count {
-        if n == 1 {
-            out.push(Check { severity: Severity::Info, text: format!("Signal reference {s} has no counterpart"), sheet: None, at: None });
-        }
+    for (s, (to, from, at)) in sig_count {
+        let text = if to + from == 1 {
+            format!("Signal reference {s} has no counterpart")
+        } else if from == 0 {
+            format!("Signal reference {s}: {to} outgoing references and no incoming one")
+        } else if to == 0 {
+            format!("Signal reference {s}: {from} incoming references and no outgoing one")
+        } else {
+            continue;
+        };
+        out.push(Check { severity: Severity::Info, text, sheet: at.map(|a| a.0), at: at.map(|a| a.1) });
+    }
+    for (sheet, at) in unnamed {
+        out.push(Check { severity: Severity::Info, text: "Signal reference without a signal has no counterpart".into(), sheet: Some(sheet), at: Some(at) });
     }
     // connections of three or more pins whose wiring order is only proposed from the drawing
     let proposed: Vec<&Chain> = d.chains.iter().filter(|c| c.needs_order() && !c.confirmed).collect();
@@ -1722,6 +1805,50 @@ mod tests {
 
     fn sh(p: &Project, n: &str) -> usize {
         p.sheets.iter().position(|s| s.name == n).unwrap()
+    }
+
+    #[test]
+    fn sheet_grid_gives_the_same_zones_as_the_full_sheet_frame() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let ids: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+        // per-sheet paper override and a Utility frame on another sheet
+        p.sheets[0].paper = Some(Paper::A2);
+        let mut util = FrameDef::utility();
+        util.name = "UTIL".into();
+        std::sync::Arc::make_mut(&mut p.library).frames.push(util);
+        if p.sheets.len() > 1 {
+            p.sheets[1].frame_name = Some("UTIL".into());
+            p.sheets[1].paper = Some(Paper::A1);
+        }
+        for id in ids {
+            let (full, grid) = (p.sheet_frame(id), p.sheet_grid(id));
+            assert_eq!((full.paper, full.columns, full.rows), (grid.paper, grid.columns, grid.rows));
+            assert_eq!(full.col_bounds(), grid.col_bounds());
+            assert_eq!(full.row_bounds(), grid.row_bounds());
+            for at in [[10.0, 10.0], [200.0, 150.0], [500.0, 400.0]] {
+                assert_eq!(format!("{}{}", full.row_of(at[1]), full.column_of(at[0])), p.cell_ref(id, at));
+            }
+        }
+    }
+
+    #[test]
+    fn library_lookup_follows_components_changed_in_place() {
+        let mut lib = crate::seed::library();
+        let c0 = lib.components[0].clone();
+        assert_eq!(lib.component(&c0.name, c0.version).map(|c| &c.name), Some(&c0.name));
+        // rename in place: the old name is gone and the new one is found
+        lib.components[0].name = "RENAMED_X".into();
+        assert!(lib.component("RENAMED_X", c0.version).is_some());
+        assert!(lib.components.iter().all(|c| c.name != c0.name) == lib.component(&c0.name, c0.version).is_none());
+        // a second version of the same name is told apart
+        let mut v2 = lib.components[0].clone();
+        v2.version = c0.version + 1;
+        v2.description = "second".into();
+        lib.components.push(v2);
+        assert_eq!(lib.component("RENAMED_X", c0.version + 1).map(|c| c.description.as_str()), Some("second"));
+        assert!(lib.component("RENAMED_X", c0.version).map(|c| c.description != "second").unwrap_or(false));
+        assert!(lib.component("NO_SUCH_PART", 1).is_none());
     }
 
     #[test]
@@ -2998,7 +3125,7 @@ mod tests {
         let name = sym.name.clone();
         let (lo, hi) = sym.bbox();
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        let sym = p.library.symbols.iter_mut().find(|s| s.name == name).unwrap();
+        let sym = std::sync::Arc::make_mut(&mut p.library).symbols.iter_mut().find(|s| s.name == name).unwrap();
         let node = sym.nodes.iter_mut().find(|n| n.no == node_no).unwrap();
         (node.x, node.y) = (centre[0], centre[1]);
         sym.bounds = Some((lo, hi));
@@ -3029,7 +3156,7 @@ mod tests {
     #[test]
     fn embedded_image_dimensions_are_checked_before_allocation() {
         assert!(EmbeddedImage::from_rgba(u32::MAX, u32::MAX, &[]).is_none());
-        let malformed = EmbeddedImage { width: u32::MAX, height: u32::MAX, rgba_hex: String::new() };
+        let malformed = EmbeddedImage::malformed(u32::MAX, u32::MAX);
         assert!(malformed.to_rgba().is_none());
         let pixel = EmbeddedImage::from_rgba(1, 1, &[1, 2, 3, 4]).unwrap();
         assert_eq!(pixel.to_rgba().unwrap(), [1, 2, 3, 4]);
@@ -3046,7 +3173,7 @@ mod tests {
         // connectors brought in from other programs
         let g = p.gates.values().find(|g| g.sheet == Some(s2) && p.gate_box(g).is_some_and(|(lo, hi)| lo[0] < 60.0 && hi[0] > 60.0 && lo[1] < 66.0 && hi[1] > 66.0)).unwrap().clone();
         let name = p.gate_def(&g).unwrap().2.name.clone();
-        let sym = p.library.symbols.iter_mut().find(|s| s.name == name).unwrap();
+        let sym = std::sync::Arc::make_mut(&mut p.library).symbols.iter_mut().find(|s| s.name == name).unwrap();
         let (lo, hi) = sym.bbox();
         sym.nodes[0].x = (lo[0] + hi[0]) / 2.0;
         sym.nodes[0].y = (lo[1] + hi[1]) / 2.0;
@@ -3294,13 +3421,34 @@ mod tests {
     }
 
     #[test]
+    fn signal_references_of_one_direction_only_are_reported() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let tos: Vec<Id> = p.devices.values().filter(|d| sig_dir(&p, d) == Some(SigDir::To)).map(|d| d.id).collect();
+        let froms: Vec<Id> = p.devices.values().filter(|d| sig_dir(&p, d) == Some(SigDir::From)).map(|d| d.id).collect();
+        assert!(!tos.is_empty() && !froms.is_empty());
+        // every incoming reference renamed away: the outgoing ones are left without partner
+        let name = p.devices[&tos[0]].name.clone();
+        for f in &froms {
+            let d = p.devices.get_mut(f).unwrap();
+            if d.name == name {
+                d.name = "ELSEWHERE_X".into();
+                d.sig_link = None;
+                d.sig_auto = false;
+            }
+        }
+        let texts: Vec<String> = compute(&p).checks.into_iter().map(|c| c.text).collect();
+        assert!(texts.iter().any(|t| t.starts_with(&format!("Signal reference {name}")) && (t.contains("no counterpart") || t.contains("no incoming"))), "{texts:?}");
+    }
+
+    #[test]
     fn renaming_a_terminal_numbers_every_pin_even_those_without_a_name_yet() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
         let t = p.strip_terminals_by_designation("-X1")[0];
         // a two-pin terminal (e.g. a double-level one)
         let (cn, cv) = (p.devices[&t].component.clone(), p.devices[&t].comp_version);
-        let c = p.library.components.iter_mut().find(|c| c.name == cn && c.version == cv).unwrap();
+        let c = std::sync::Arc::make_mut(&mut p.library).components.iter_mut().find(|c| c.name == cn && c.version == cv).unwrap();
         let mut second = c.pins[0].clone();
         second.no = c.pins.iter().map(|q| q.no).max().unwrap() + 1;
         c.pins.push(second);
@@ -3989,7 +4137,7 @@ mod tests {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let rows = crate::listpages::bom_sheet_rows(&p);
         let art = rows.iter().find(|r| !r[2].is_empty()).unwrap()[2].clone();
-        let c = p.library.components.iter_mut().find(|c| c.part_number == art).unwrap();
+        let c = std::sync::Arc::make_mut(&mut p.library).components.iter_mut().find(|c| c.part_number == art).unwrap();
         c.descriptions.insert("de".into(), "Schütz".into());
         assert!(p.languages().contains("de"));
         assert!(!crate::listpages::bom_sheet_rows(&p).iter().any(|r| r.iter().any(|x| x == "Schütz")));
@@ -4122,8 +4270,8 @@ mod tests {
         sym.name = "E3:TESTSYM".into();
         c.gates.truncate(1);
         c.gates[0].symbol = sym.name.clone();
-        p.library.symbols.push(sym);
-        p.library.components.push(c.clone());
+        std::sync::Arc::make_mut(&mut p.library).symbols.push(sym);
+        std::sync::Arc::make_mut(&mut p.library).components.push(c.clone());
         let d = p.devices.values().next().unwrap().id;
         p.devices.get_mut(&d).unwrap().component = c.name.clone();
         p.devices.get_mut(&d).unwrap().comp_version = 1;
@@ -4138,7 +4286,7 @@ mod tests {
         // saved again: nothing to do; changed: replaced
         assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Same);
         assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], true), LibExportDone::default());
-        p.library.components.iter_mut().find(|x| x.name == "E3:TEST").unwrap().description = "changed".into();
+        std::sync::Arc::make_mut(&mut p.library).components.iter_mut().find(|x| x.name == "E3:TEST").unwrap().description = "changed".into();
         assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Differs);
         assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], false).replaced, 1);
         assert_eq!(lib.component("E3:TEST", 1).unwrap().description, "changed");
@@ -4261,7 +4409,7 @@ mod tests {
             assert!(p.import_component(&lib, name, 1), "{name}");
             assert!(p.create_device(name, 1).is_some(), "{name}");
         }
-        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![], templates: vec![] };
+        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![], templates: vec![], lookup: Default::default() };
         assert_eq!(crate::seed::add_missing_components(&mut linked), lib.components.len() - 3);
         assert_eq!(crate::seed::add_missing_components(&mut linked), 0);
     }
@@ -4273,9 +4421,9 @@ mod tests {
         let sym = lib.symbol("SOLENOID_VALVE").unwrap().clone();
         let c = symbolic_component(&sym);
         assert!(c.is_symbolic());
-        p.library.symbols.retain(|s| s.name != sym.name);
-        p.library.symbols.push(sym);
-        p.library.components.push(c.clone());
+        std::sync::Arc::make_mut(&mut p.library).symbols.retain(|s| s.name != sym.name);
+        std::sync::Arc::make_mut(&mut p.library).symbols.push(sym);
+        std::sync::Arc::make_mut(&mut p.library).components.push(c.clone());
         let before = crate::reports::bom(&p).rows.len();
         let dev = p.create_device(&c.name, 1).unwrap();
         let gid = p.device_gates(dev)[0].id;
@@ -4436,8 +4584,8 @@ mod shown_attr_tests {
             ],
             bounds: None,
         };
-        p.library.save_symbol(master_sym);
-        p.library.save_symbol(slave_sym);
+        std::sync::Arc::make_mut(&mut p.library).save_symbol(master_sym);
+        std::sync::Arc::make_mut(&mut p.library).save_symbol(slave_sym);
 
         // Non-positional explicit ref_slots: slot 1 -> gate 3, slot 2 -> gate 2
         let mut ref_slots = BTreeMap::new();
@@ -4504,7 +4652,7 @@ mod shown_attr_tests {
             parts: vec![],
             descriptions: Default::default(),
         };
-        p.library.save_component_version(comp.clone());
+        std::sync::Arc::make_mut(&mut p.library).save_component_version(comp.clone());
 
         let dev_id = p.create_device("REL_BI", 1).unwrap();
         for g in p.gates.values_mut().filter(|g| g.device == dev_id) {
@@ -4540,7 +4688,7 @@ mod shown_attr_tests {
 
         // Clearing ref_slots must fall back cleanly to positional order (slot 1 -> gate 2, slot 2 -> gate 3)
         let ci = p.library.components.iter().position(|c| c.name == "REL_BI" && c.version == 1).unwrap();
-        p.library.components[ci].gates[0].ref_slots.clear();
+        std::sync::Arc::make_mut(&mut p.library).components[ci].gates[0].ref_slots.clear();
         let d_fb = compute(&p);
         let texts_fb = crate::render::gate_texts(&p, &d_fb, p.gates.values().find(|g| g.device == dev_id && g.gate_no == 1).unwrap());
         let fb_at = |slot: u32| texts_fb.iter().find(|t| t.slot == slot).map(|t| t.text.clone()).unwrap_or_default();

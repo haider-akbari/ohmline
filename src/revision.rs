@@ -841,7 +841,7 @@ impl Project {
             changes,
             snapshot: Snapshot::of(self),
         };
-        self.revisions.push(rev);
+        std::sync::Arc::make_mut(&mut self.revisions).push(rev);
         self.touch();
         Ok((index, n))
     }
@@ -859,7 +859,8 @@ impl Project {
         let marks = self.change_marks.len();
         self.change_marks.clear();
         let revs = self.pending_modifications();
-        self.revisions.truncate(self.revisions.len() - revs);
+        let keep = self.revisions.len() - revs;
+        std::sync::Arc::make_mut(&mut self.revisions).truncate(keep);
         if marks + revs > 0 {
             self.touch();
         }
@@ -870,7 +871,7 @@ impl Project {
     /// sheets (nothing is left to list). Returns the releases removed.
     pub fn clear_releases(&mut self) -> usize {
         let n = self.revisions.len();
-        self.revisions.clear();
+        std::sync::Arc::make_mut(&mut self.revisions).clear();
         self.change_marks.clear();
         let lists: Vec<Id> = self.sheets.iter().filter(|s| s.report == Some(crate::model::ReportKind::Changes)).map(|s| s.id).collect();
         for id in &lists {

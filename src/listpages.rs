@@ -31,36 +31,124 @@ pub fn bom_sheet_rows(p: &Project) -> Vec<Vec<String>> {
     bom_rows_by_hla(p).into_iter().map(|r| r.1).collect()
 }
 
+/// One article of the parts list: a device (or a terminal strip with a part of its own).
+/// Every parts list (the printed sheets in both layouts and the CSV / ASCII export) is built
+/// from these, grouped by `key`, so they always count the same articles the same way.
+pub struct BomItem {
+    /// the device's name without =HLA / +LOC (`K1`)
+    pub name: String,
+    /// its full designation (`=A1+CAB-K1`)
+    pub designation: String,
+    pub hla: String,
+    pub loc: String,
+    /// what the parts list groups by: the article number, or the component where it has none
+    pub key: String,
+    pub part: String,
+    pub supplier: String,
+    pub description: String,
+    pub price: f64,
+    /// metres, for a cable (summed per row)
+    pub length_m: f32,
+}
+
+/// The description of a parts-list row; a cable row adds the total length of its cables.
+pub fn row_description(items: &[BomItem]) -> String {
+    let len: f32 = items.iter().map(|i| i.length_m).sum();
+    if len > 0.0 {
+        format!("{} – {:.1} m", items[0].description, len)
+    } else {
+        items[0].description.clone()
+    }
+}
+
+/// Group key of a component's article: its article number; a component without one stands
+/// for itself (name and version), so two such components are never merged.
+pub fn article_key(c: &ComponentDef) -> String {
+    if c.part_number.trim().is_empty() {
+        format!("\u{1}{}\u{1}{}", c.name, c.version)
+    } else {
+        c.part_number.trim().to_string()
+    }
+}
+
+/// Every article the parts list holds, in no particular order. Devices whose component is
+/// not in the project's library cannot be listed: the checks report them (`run_checks`).
+pub fn bom_items(p: &Project) -> Vec<BomItem> {
+    let mut out = vec![];
+    for d in p.devices.values() {
+        let Some(c) = p.device_comp(d) else { continue };
+        if d.no_bom || c.kind == CompKind::SignalRef || c.is_symbolic() {
+            continue;
+        }
+        out.push(BomItem {
+            name: d.name.clone(),
+            designation: p.designation(d),
+            hla: d.hla.clone(),
+            loc: d.loc.clone(),
+            key: article_key(c),
+            part: c.part_number.trim().to_string(),
+            supplier: c.supplier.clone(),
+            description: p.part_description(c),
+            price: c.price,
+            length_m: 0.0,
+        });
+    }
+    // cables with an article of their own; their lengths add up in the description
+    for c in p.cables.values().filter(|c| !c.part_number.trim().is_empty()) {
+        out.push(BomItem {
+            name: c.name.clone(),
+            designation: crate::wiring::cable_designation(p, c),
+            hla: c.hla.clone(),
+            loc: c.loc.clone(),
+            key: format!("{}\u{2}cable", c.part_number.trim()),
+            part: c.part_number.trim().to_string(),
+            supplier: c.supplier.clone(),
+            description: {
+                let d = p.tr(&c.description);
+                if d.trim().is_empty() { c.kind.clone() } else { d }
+            },
+            price: 0.0,
+            length_m: c.length_m.max(0.0),
+        });
+    }
+    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
+        out.push(BomItem {
+            name: st.name.clone(),
+            designation: p.strip_designation(st),
+            hla: st.hla.clone(),
+            loc: st.loc.clone(),
+            key: st.part_number.trim().to_string(),
+            part: st.part_number.trim().to_string(),
+            supplier: st.supplier.clone(),
+            description: p.tr(&st.description),
+            price: 0.0,
+            length_m: 0.0,
+        });
+    }
+    out
+}
+
 /// Parts-list rows with the =HLA each belongs to. With reports per =HLA the rows come grouped
 /// by =HLA (in natural order) so every =HLA can start its own page.
 pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     if p.settings.bom_layout == BomLayout::Template {
         return bom_template_rows_hla(p);
     }
-    // one row per article (the component where it has none) and place: (designation, part
-    // number, supplier, description) of each device, and of each strip with a part of its own
-    let mut groups: BTreeMap<(String, String, String), Vec<(String, String, String, String)>> = BTreeMap::new();
-    for d in p.devices.values() {
-        let Some(c) = p.device_comp(d) else { continue };
-        if d.no_bom || c.kind == CompKind::SignalRef || c.is_symbolic() {
-            continue;
-        }
-        let key = if c.part_number.trim().is_empty() { format!("\u{1}{}\u{1}{}", c.name, c.version) } else { c.part_number.clone() };
-        groups.entry((d.loc.clone(), d.hla.clone(), key)).or_default().push((d.name.clone(), c.part_number.clone(), c.supplier.clone(), p.part_description(c)));
-    }
-    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
-        groups.entry((st.loc.clone(), st.hla.clone(), st.part_number.clone())).or_default().push((st.name.clone(), st.part_number.clone(), st.supplier.clone(), p.tr(&st.description)));
+    // one row per article and place
+    let mut groups: BTreeMap<(String, String, String), Vec<BomItem>> = BTreeMap::new();
+    for it in bom_items(p) {
+        groups.entry((it.loc.clone(), it.hla.clone(), it.key.clone())).or_default().push(it);
     }
     let mut rows: Vec<((String, u64, String), String, (String, u64, String), String, Vec<String>)> = vec![];
     let per_hla = p.settings.reports_per_hla;
     for ((loc, hla, _), mut items) in groups {
-        items.sort_by_key(|i| natural_key(&i.0));
-        let mut names: Vec<String> = items.iter().map(|i| format!("{}{}", p.settings.sep_dev, i.0)).collect();
-        names.sort_by_key(|n| natural_key(n));
+        items.sort_by_cached_key(|i| natural_key(&i.name));
+        let mut names: Vec<String> = items.iter().map(|i| format!("{}{}", p.settings.sep_dev, i.name)).collect();
+        names.sort_by_cached_key(|n| natural_key(n));
         names.dedup();
         let first = natural_key(names.first().map(|s| s.as_str()).unwrap_or(""));
-        // the first device's texts (E³ lists one description for an article)
-        let (_, part, supplier, desc) = items[0].clone();
+        // one description for an article (`bom_conflicts` reports components that disagree)
+        let it = &items[0];
         rows.push((
             if per_hla { natural_key(&hla) } else { natural_key("") },
             loc.clone(),
@@ -69,15 +157,33 @@ pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
             vec![
                 format!("({}) {}", items.len(), names.join(",")),
                 if loc.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_loc, loc) },
-                part,
-                supplier,
-                desc,
+                it.part.clone(),
+                it.supplier.clone(),
+                row_description(&items),
                 if hla.is_empty() { String::new() } else { format!("{}{}", p.settings.sep_hla, hla) },
             ],
         ));
     }
     rows.sort_by(|a, b| (&a.0, &a.1, &a.2).cmp(&(&b.0, &b.1, &b.2)));
     rows.into_iter().map(|r| (r.3, r.4)).collect()
+}
+
+/// Articles whose components disagree on what the parts list shows once for them
+/// (description, supplier or price): (article number, the designations involved).
+pub fn bom_conflicts(p: &Project) -> Vec<(String, Vec<String>)> {
+    let mut by_key: BTreeMap<String, Vec<BomItem>> = BTreeMap::new();
+    for it in bom_items(p).into_iter().filter(|i| !i.part.is_empty()) {
+        by_key.entry(it.key.clone()).or_default().push(it);
+    }
+    let mut out = vec![];
+    for (key, items) in by_key {
+        let a = &items[0];
+        let differs = |b: &BomItem| b.description != a.description || b.supplier != a.supplier || (b.price - a.price).abs() > 1e-9;
+        if let Some(b) = items.iter().find(|b| differs(b)) {
+            out.push((key, vec![a.designation.clone(), b.designation.clone()]));
+        }
+    }
+    out
 }
 
 /// G18 template "BOM_1": per =HLA +Location a two-cell header row `["#", "=A1 +CAB"]`, then
@@ -89,27 +195,23 @@ pub fn bom_template_rows(p: &Project) -> Vec<Vec<String>> {
 }
 
 fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
-    type Group<'a> = (String, String, BTreeMap<(String, u32), Vec<&'a Device>>, Vec<&'a Strip>);
+    // per =HLA +location, one row per article (the same grouping as every other parts list;
+    // M23: strips with a part of their own are articles too)
+    type Group = (String, String, BTreeMap<String, Vec<BomItem>>);
     let mut groups: BTreeMap<((String, u64, String), (String, u64, String)), Group> = BTreeMap::new();
-    for d in p.devices.values() {
-        if !d.no_bom && p.device_comp(d).map(|c| c.kind != CompKind::SignalRef && !c.is_symbolic()).unwrap_or(false) {
-            groups
-                .entry((natural_key(&d.hla), natural_key(&d.loc)))
-                .or_insert_with(|| (d.hla.clone(), d.loc.clone(), BTreeMap::new(), vec![]))
-                .2
-                .entry((d.component.clone(), d.comp_version))
-                .or_default()
-                .push(d);
-        }
-    }
-    // M23: a strip with a part of its own (rail, end plates) is listed too
-    for st in p.strips.values().filter(|s| !s.part_number.trim().is_empty()) {
-        groups.entry((natural_key(&st.hla), natural_key(&st.loc))).or_insert_with(|| (st.hla.clone(), st.loc.clone(), BTreeMap::new(), vec![])).3.push(st);
+    for it in bom_items(p) {
+        groups
+            .entry((natural_key(&it.hla), natural_key(&it.loc)))
+            .or_insert_with(|| (it.hla.clone(), it.loc.clone(), BTreeMap::new()))
+            .2
+            .entry(it.key.clone())
+            .or_default()
+            .push(it);
     }
     let mut rows = vec![];
     let mut pos = 0;
     let mut last_hla: Option<String> = None;
-    for (_, (hla, loc, arts, strips)) in groups {
+    for (_, (hla, loc, arts)) in groups {
         // every =HLA's list starts again at position 1
         if p.settings.reports_per_hla && last_hla.as_ref() != Some(&hla) {
             pos = 0;
@@ -128,29 +230,16 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
         rows.push((hla.clone(), vec!["#".into(), if head.is_empty() { "(no assignment / location)".into() } else { head }]));
         // (first name, names, article number, description, supplier)
         let mut list: Vec<(String, Vec<String>, String, String, String, usize)> = vec![];
-        for ((name, ver), devs) in arts {
-            let Some(c) = p.library.component(&name, ver) else { continue };
-            let mut names: Vec<String> = devs
-                .iter()
-                .map(|d| format!("{}{}", p.settings.sep_dev, d.name))
-                .collect();
-            names.sort_by_key(|n| natural_key(n));
+        for (_, items) in arts {
+            let mut names: Vec<String> = items.iter().map(|i| format!("{}{}", p.settings.sep_dev, i.name)).collect();
+            names.sort_by_cached_key(|n| natural_key(n));
             // a terminal strip is listed once, as the strip; its terminals count in No.
             names.dedup();
             let first = names.first().cloned().unwrap_or_default();
-            list.push((first, names, c.part_number.clone(), p.part_description(c), c.supplier.clone(), devs.len()));
+            let it = &items[0];
+            list.push((first, names, it.part.clone(), row_description(&items), it.supplier.clone(), items.len()));
         }
-        let mut by_part: BTreeMap<String, (Vec<String>, String, String)> = BTreeMap::new();
-        for st in strips {
-            let e = by_part.entry(st.part_number.clone()).or_insert_with(|| (vec![], p.tr(&st.description), st.supplier.clone()));
-            e.0.push(format!("{}{}", p.settings.sep_dev, st.name));
-        }
-        for (part, (mut names, desc, supplier)) in by_part {
-            names.sort_by_key(|n| natural_key(n));
-            let n = names.len();
-            list.push((names[0].clone(), names, part, desc, supplier, n));
-        }
-        list.sort_by_key(|l| natural_key(&l.0));
+        list.sort_by_cached_key(|l| natural_key(&l.0));
         for (_, names, part, desc, supplier, qty) in list {
             pos += 1;
             rows.push((hla.clone(), vec![pos.to_string(), qty.to_string(), part, desc, supplier, names.join(", ")]));
@@ -276,11 +365,23 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
             wirenet_of_pin.entry(pi).or_insert(k);
         }
     }
+    // device pairs one conductor joins directly (for the jumper marks)
+    let joined: std::collections::HashSet<(Id, Id)> = d
+        .conductors
+        .iter()
+        .filter_map(|c| match c.ends {
+            [Some(a), Some(b)] => {
+                let (x, y) = (d.pins[a].device, d.pins[b].device);
+                (x != y).then_some((x.min(y), x.max(y)))
+            }
+            _ => None,
+        })
+        .collect();
     for (_, strip) in strips {
         let term_ids = by_strip.get(&strip).cloned().unwrap_or_default();
         let terms: Vec<&Device> = term_ids.iter().filter_map(|id| p.devices.get(id)).collect();
         let mut cols = vec![];
-        let mut col_pots: Vec<Option<usize>> = vec![];
+        let mut col_pots: Vec<Option<Id>> = vec![];
         let mut kinds: Vec<(String, String)> = vec![];
         for t in &terms {
             let tno = t.pin_names.values().next().cloned().unwrap_or_default();
@@ -307,7 +408,6 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
             let mut int_devs: Vec<Id> = vec![];
             let mut col_cores: Vec<(bool, String, String, String)> = vec![];
             let mut ext_devs: Vec<Id> = vec![];
-            let mut pot_idx = None;
             if let Some(g) = gate {
                 if let Some(s) = g.sheet.and_then(|s| p.sheet(s)) {
                     col.placement = format!("/{}.{}", s.name, p.cell_ref(s.id, [g.x, g.y]));
@@ -321,11 +421,8 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 let mut nums: Vec<String> = vec![];
                 let mut int_specs: Vec<String> = vec![];
                 let mut ext_specs: Vec<String> = vec![];
-                for (side_idx, node_no) in [(0usize, 1u32), (1usize, 2u32)] {
+                for (side_idx, node_no) in crate::reports::terminal_nodes(p, g) {
                     let Some(&pi) = d.pin_index.get(&(g.id, node_no)) else { continue };
-                    if pot_idx.is_none() && d.pin_connected.get(pi).copied().unwrap_or(false) {
-                        pot_idx = Some(d.pot_of_pin[pi]);
-                    }
                     let sig = d.potentials[d.pot_of_pin[pi]].signal.clone();
                     if col.potential.is_empty() {
                         col.potential = sig.clone();
@@ -361,12 +458,9 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                                 .unwrap_or(side_idx == 0),
                             None => side_idx == 0,
                         };
-                        let ferrule = if !n.is_empty() {
-                            n.clone()
-                        } else {
-                            let ps = &d.potentials[c.potential].signal;
-                            if !ps.is_empty() && !ps.starts_with('#') { ps.clone() } else { String::new() }
-                        };
+                        // a ferrule carries the wire number only: never the signal name, which
+                        // the wire list does not print as a number
+                        let ferrule = n.clone();
                         if !ferrule.is_empty() {
                             let target_f = if is_int { &mut col.int_ferrules } else { &mut col.ext_ferrules };
                             if !target_f.contains(&ferrule) {
@@ -410,11 +504,11 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
                 }
             }
             cols.push((col, std::mem::take(&mut col_cores)));
-            col_pots.push(pot_idx);
+            col_pots.push(Some(t.id));
         }
         // long strips continue on further pages
         let mut chunks: Vec<Vec<(TermCol, Vec<(bool, String, String, String)>)>> = vec![];
-        let mut pot_chunks: Vec<Vec<Option<usize>>> = vec![];
+        let mut pot_chunks: Vec<Vec<Option<Id>>> = vec![];
         let mut cur = vec![];
         let mut cur_p = vec![];
         for (c, pi) in cols.into_iter().zip(col_pots) {
@@ -468,8 +562,10 @@ pub fn terminal_pages(p: &Project, d: &Derived) -> Vec<TermPage> {
             }
             if p.settings.terminal_plan_jumpers {
                 for i in 0..chunk.len().saturating_sub(1) {
+                    // a bridge only where a wire of the drawing joins the two terminals
+                    // directly; sharing a potential through other devices is no jumper
                     if let (Some(a), Some(b)) = (pchunk[i], pchunk[i + 1]) {
-                        if a == b {
+                        if joined.contains(&(a.min(b), a.max(b))) {
                             chunk[i].jumper_next = true;
                         }
                     }

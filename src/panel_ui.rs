@@ -38,7 +38,7 @@ pub(crate) fn loc_label(p: &Project, loc: &str) -> String {
 pub(crate) fn device_locations(p: &Project) -> Vec<String> {
     let s: BTreeSet<String> = p.devices.values().filter(|d| p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false)).map(|d| d.loc.clone()).collect();
     let mut v: Vec<String> = s.into_iter().collect();
-    v.sort_by_key(|l| natural_key(l));
+    v.sort_by_cached_key(|l| natural_key(l));
     v
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn unplaced(p: &Project, plate: &Plate) -> Vec<Id> {
         .filter(|d| d.loc == plate.loc && !on.contains(&d.id))
         .filter(|d| p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false))
         .collect();
-    v.sort_by_key(|d| natural_key(&p.designation(d)));
+    v.sort_by_cached_key(|d| natural_key(&p.designation(d)));
     v.into_iter().map(|d| d.id).collect()
 }
 

@@ -306,44 +306,153 @@ pub struct AsmPart {
 }
 
 /// Embedded raster image (product preview picture in G10, or placed sheet image in G47).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// The pixels are shared between copies (undo steps, revision snapshots) instead of being
+/// copied with them, and the file keeps them as base64 PNG (`png`). Files written before keep
+/// them as hex RGBA (`rgba_hex`, eight characters a pixel); both are read.
+#[derive(Clone)]
 pub struct EmbeddedImage {
     pub width: u32,
     pub height: u32,
-    /// Hex-encoded RGBA8 bytes (`width * height * 4` bytes -> `width * height * 8` hex chars),
-    /// avoiding any external base64 dependency while surviving JSON round-trips cleanly.
-    pub rgba_hex: String,
+    rgba: std::sync::Arc<[u8]>,
+    /// a hash of the pixels, for texture caches
+    hash: u64,
+    /// the base64 PNG of the file, made once and shared by every copy
+    png: std::sync::Arc<std::sync::OnceLock<String>>,
+}
+
+impl std::fmt::Debug for EmbeddedImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EmbeddedImage({}×{}, {:016x})", self.width, self.height, self.hash)
+    }
+}
+
+impl PartialEq for EmbeddedImage {
+    fn eq(&self, o: &Self) -> bool {
+        self.width == o.width && self.height == o.height && self.hash == o.hash && (std::sync::Arc::ptr_eq(&self.rgba, &o.rgba) || self.rgba == o.rgba)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct EmbeddedImageFile {
+    width: u32,
+    height: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    png: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    rgba_hex: String,
+}
+
+impl Serialize for EmbeddedImage {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let png = self.png.get_or_init(|| encode_png(self.width, self.height, &self.rgba).map(|b| base64_encode(&b)).unwrap_or_default()).clone();
+        // a picture PNG cannot hold (none so far) is kept as before
+        let rgba_hex = if png.is_empty() && !self.rgba.is_empty() { self.rgba.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() };
+        EmbeddedImageFile { width: self.width, height: self.height, png, rgba_hex }.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for EmbeddedImage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let f = EmbeddedImageFile::deserialize(d)?;
+        let bytes: Vec<u8> = if !f.png.is_empty() {
+            base64_decode(&f.png).and_then(|png| image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()).map(|im| im.to_rgba8().into_raw()).unwrap_or_default()
+        } else {
+            let h = f.rgba_hex.as_bytes();
+            h.chunks_exact(2).map_while(|c| Some((((c[0] as char).to_digit(16)? << 4) | (c[1] as char).to_digit(16)?) as u8)).collect()
+        };
+        let im = EmbeddedImage::with_bytes(f.width, f.height, bytes);
+        if !f.png.is_empty() {
+            let _ = im.png.set(f.png);
+        }
+        Ok(im)
+    }
+}
+
+fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    if w == 0 || h == 0 || rgba.len() as u64 != w as u64 * h as u64 * 4 {
+        return None;
+    }
+    let mut out = vec![];
+    image::codecs::png::PngEncoder::new(&mut out).write_image(rgba, w, h, image::ExtendedColorType::Rgba8).ok()?;
+    Some(out)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub(crate) fn base64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            out.push(if k <= c.len() { B64[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| B64.iter().position(|&x| x == c).map(|v| v as u32);
+    let s: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if s.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for c in s.chunks(4) {
+        let pad = c.iter().rev().take_while(|&&x| x == b'=').count();
+        let mut n = 0u32;
+        for (k, &x) in c.iter().enumerate() {
+            n |= if x == b'=' { 0 } else { val(x)? } << (18 - 6 * k);
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
 }
 
 impl EmbeddedImage {
+    fn with_bytes(width: u32, height: u32, bytes: Vec<u8>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (width, height, bytes.len()).hash(&mut h);
+        bytes.hash(&mut h);
+        EmbeddedImage { width, height, rgba: bytes.into(), hash: h.finish(), png: Default::default() }
+    }
+    /// An image with no pixels (a placeholder).
+    pub fn empty() -> Self {
+        Self::with_bytes(0, 0, vec![])
+    }
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
         let expected = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?.checked_mul(4)?;
         if expected != rgba.len() {
             return None;
         }
-        let hex_len = expected.checked_mul(2)?;
-        let mut s = String::new();
-        s.try_reserve_exact(hex_len).ok()?;
-        for &b in rgba {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        Some(Self { width, height, rgba_hex: s })
+        let mut v = Vec::new();
+        v.try_reserve_exact(expected).ok()?;
+        v.extend_from_slice(rgba);
+        Some(Self::with_bytes(width, height, v))
     }
+    /// The pixels, or None when they do not match the size.
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
+        self.rgba_bytes().map(|b| b.to_vec())
+    }
+    pub fn rgba_bytes(&self) -> Option<&[u8]> {
         let expected = usize::try_from(self.width).ok()?.checked_mul(usize::try_from(self.height).ok()?)?.checked_mul(4)?;
-        if self.rgba_hex.len() != expected.checked_mul(2)? {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.try_reserve_exact(expected).ok()?;
-        let bytes = self.rgba_hex.as_bytes();
-        for chunk in bytes.chunks_exact(2) {
-            let hi = (chunk[0] as char).to_digit(16)?;
-            let lo = (chunk[1] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-        }
-        Some(out)
+        (self.rgba.len() == expected).then_some(&self.rgba[..])
+    }
+    /// A hash of size and pixels (stable while the image lives).
+    pub fn content_hash(&self) -> u64 {
+        self.hash
+    }
+    #[cfg(test)]
+    pub fn malformed(width: u32, height: u32) -> Self {
+        Self::with_bytes(width, height, vec![])
     }
 }
 
@@ -520,6 +629,39 @@ pub struct Library {
     /// offered by File ▸ New. Saved with File ▸ Save as Template.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<TemplateDef>,
+    /// Where each component and symbol sits, for the lookups every drawing, list and check
+    /// makes many times over (rebuilt whenever it no longer matches the lists).
+    #[serde(skip)]
+    pub lookup: LibLookup,
+}
+
+/// Index of a library's components (name, version) and symbols (name: its newest version).
+#[derive(Default)]
+pub struct LibLookup {
+    inner: std::sync::RwLock<Option<LibIndex>>,
+}
+
+struct LibIndex {
+    lens: (usize, usize),
+    /// name → (version, index) of every component with that name
+    comps: HashMap<String, Vec<(u32, usize)>>,
+    syms: HashMap<String, usize>,
+}
+
+impl Clone for LibLookup {
+    fn clone(&self) -> Self {
+        LibLookup::default()
+    }
+}
+impl PartialEq for LibLookup {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl std::fmt::Debug for LibLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LibLookup")
+    }
 }
 
 /// A project template (G57): a project kept as the start of new ones, with its frame, standard
@@ -728,7 +870,7 @@ impl Project {
     /// The parts of the assembly `head`, by name.
     pub fn assembly_parts(&self, head: Id) -> Vec<Id> {
         let mut v: Vec<&Device> = self.devices.values().filter(|d| d.parent == Some(head)).collect();
-        v.sort_by_key(|d| crate::reports::natural_key(&d.name));
+        v.sort_by_cached_key(|d| crate::reports::natural_key(&d.name));
         v.into_iter().map(|d| d.id).collect()
     }
 
@@ -752,7 +894,7 @@ impl Project {
                 let cname = format!("ASM:{}", if part_number.trim().is_empty() { name.clone() } else { part_number.clone() });
                 let version = self.library.components.iter().filter(|c| c.name == cname).map(|c| c.version).max().unwrap_or(0) + 1;
                 let letter: String = name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-                self.library.components.push(ComponentDef {
+                std::sync::Arc::make_mut(&mut self.library).components.push(ComponentDef {
                     name: cname.clone(),
                     version,
                     status: VersionStatus::Current,
@@ -854,7 +996,7 @@ impl Project {
             .filter_map(|id| self.devices.get(&id))
             .map(|d| AsmPart { component: d.component.clone(), version: d.comp_version, name: self.part_short_name(d), in_bom: !d.no_bom })
             .collect();
-        let Some(c) = self.library.components.iter_mut().find(|c| c.name == h.component && c.version == h.comp_version) else { return false };
+        let Some(c) = std::sync::Arc::make_mut(&mut self.library).components.iter_mut().find(|c| c.name == h.component && c.version == h.comp_version) else { return false };
         c.parts = parts;
         self.touch();
         true
@@ -1010,7 +1152,18 @@ impl Project {
 
 impl Library {
     pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
-        self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)
+        if let Some(sy) = self.indexed(|ix| ix.syms.get(name).copied()).and_then(|i| self.symbols.get(i)) {
+            if sy.name == name {
+                return Some(sy);
+            }
+        }
+        let found = self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version);
+        if found.is_some() {
+            if let Ok(mut g) = self.lookup.inner.write() {
+                *g = None;
+            }
+        }
+        found
     }
     /// The symbol drawn for vertical use (E³'s `NAME¶Vertical`; `NAME@Vertical` is typed
     /// more easily), if the library has one.
@@ -1021,8 +1174,48 @@ impl Library {
             .filter(|s| s.name.len() > base.len() && s.name.starts_with(base) && { let rest = &s.name[base.len()..]; (rest.starts_with('¶') || rest.starts_with('@')) && rest[rest.chars().next().unwrap().len_utf8()..].eq_ignore_ascii_case("vertical") })
             .max_by_key(|s| s.version)
     }
+    fn indexed(&self, f: impl Fn(&LibIndex) -> Option<usize>) -> Option<usize> {
+        let lens = (self.components.len(), self.symbols.len());
+        if let Ok(g) = self.lookup.inner.read() {
+            if let Some(ix) = g.as_ref().filter(|ix| ix.lens == lens) {
+                return f(ix);
+            }
+        }
+        let mut comps: HashMap<String, Vec<(u32, usize)>> = HashMap::new();
+        for (i, c) in self.components.iter().enumerate() {
+            let v: &mut Vec<(u32, usize)> = comps.entry(c.name.clone()).or_default();
+            if !v.iter().any(|e| e.0 == c.version) {
+                v.push((c.version, i));
+            }
+        }
+        let mut syms: HashMap<String, usize> = HashMap::new();
+        for (i, sy) in self.symbols.iter().enumerate() {
+            let e = syms.entry(sy.name.clone()).or_insert(i);
+            if self.symbols[*e].version < sy.version {
+                *e = i;
+            }
+        }
+        let ix = LibIndex { lens, comps, syms };
+        let r = f(&ix);
+        if let Ok(mut g) = self.lookup.inner.write() {
+            *g = Some(ix);
+        }
+        r
+    }
+
     pub fn component(&self, name: &str, version: u32) -> Option<&ComponentDef> {
-        self.components.iter().find(|c| c.name == name && c.version == version)
+        // the index is checked against the entry it names: a list changed in place (a renamed
+        // or replaced component) falls back to a search and a fresh index
+        if let Some(c) = self.indexed(|ix| ix.comps.get(name).and_then(|v| v.iter().find(|e| e.0 == version)).map(|e| e.1)).and_then(|i| self.components.get(i)) {
+            if c.name == name && c.version == version {
+                return Some(c);
+            }
+        }
+        let found = self.components.iter().position(|c| c.name == name && c.version == version)?;
+        if let Ok(mut g) = self.lookup.inner.write() {
+            *g = None;
+        }
+        self.components.get(found)
     }
     pub fn current_component(&self, name: &str) -> Option<&ComponentDef> {
         self.components
@@ -2795,6 +2988,13 @@ pub struct Cable {
     #[serde(default)]
     pub length_m: f32,
     pub cores: Vec<Core>,
+    /// The cable's article (it goes into the parts list when it has one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub supplier: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// A DIN rail on a mounting plate (coordinates in mm from the plate's top-left corner).
@@ -3294,8 +3494,9 @@ pub struct Project {
     pub name: String,
     pub order_no: String,
     pub settings: Settings,
-    /// Embedded copies of every library item used (name + version).
-    pub library: Library,
+    /// Embedded copies of every library item used (name + version). Shared by the undo
+    /// steps (copied only when changed: `Arc::make_mut`), so an edit does not copy it.
+    pub library: std::sync::Arc<Library>,
     pub sheets: Vec<Sheet>,
     pub devices: BTreeMap<Id, Device>,
     pub gates: BTreeMap<Id, GateInst>,
@@ -3320,9 +3521,10 @@ pub struct Project {
     /// U14: logos for the frame ({logo:Company}, {logo:Client}), set in Project Settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logos: BTreeMap<String, EmbeddedImage>,
-    /// Released states (revision management), oldest first.
+    /// Released states (revision management), oldest first. Shared by the undo steps like
+    /// the library: each release holds a full snapshot of the drawing.
     #[serde(default)]
-    pub revisions: Vec<crate::revision::Revision>,
+    pub revisions: std::sync::Arc<Vec<crate::revision::Revision>>,
     /// Change marks of the last modification release.
     #[serde(default)]
     pub change_marks: Vec<crate::revision::ChangeMark>,
@@ -3365,6 +3567,13 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structure: Vec<StructNode>,
     pub next_id: Id,
+    /// The Ohmline version that wrote the file (empty: older files).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub saved_by: String,
+    /// Fields of the file this version does not know (written by a newer Ohmline): kept and
+    /// written back as they came, so opening and saving never drops them.
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
     #[serde(skip)]
     pub rev: u64,
 }
@@ -3398,7 +3607,7 @@ impl Project {
             name: name.into(),
             order_no: String::new(),
             settings: Settings::default(),
-            library: Library::default(),
+            library: Default::default(),
             sheets: vec![],
             devices: BTreeMap::new(),
             gates: BTreeMap::new(),
@@ -3411,7 +3620,7 @@ impl Project {
             attr_defs: vec![],
             sheet_attrs: BTreeMap::new(),
             logos: BTreeMap::new(),
-            revisions: vec![],
+            revisions: Default::default(),
             change_marks: vec![],
             images: BTreeMap::new(),
             shapes: BTreeMap::new(),
@@ -3425,6 +3634,8 @@ impl Project {
             strips: BTreeMap::new(),
             structure: vec![],
             next_id: 1,
+            saved_by: String::new(),
+            unknown: BTreeMap::new(),
             rev: 1,
         }
     }
@@ -4397,7 +4608,7 @@ impl Project {
     /// G59: the grid cell of a point of a sheet as a cross-reference names it: row and column
     /// ("B7"), or the column only ("7") when the project says so.
     pub fn cell_ref(&self, sheet: Id, at: [f32; 2]) -> String {
-        let sf = self.sheet_frame(sheet);
+        let sf = self.sheet_grid(sheet);
         if self.settings.xref_column_only {
             sf.column_of(at[0]).to_string()
         } else {
@@ -4450,6 +4661,53 @@ impl Project {
             return Some(FrameDef::utility());
         }
         None
+    }
+
+    /// The zone grid of `sheet_id`'s effective frame (paper, columns, rows, border, zones) without
+    /// copying its cells and graphics: what `cell_ref` needs, called for every cross-reference.
+    pub fn sheet_grid(&self, sheet_id: Id) -> FrameDef {
+        let sh = self.sheet(sheet_id);
+        let name = sh.and_then(|s| s.frame_name.as_deref()).filter(|n| !n.trim().is_empty());
+        let grid = |f: &FrameDef| FrameDef {
+            name: String::new(),
+            description: String::new(),
+            paper: f.paper,
+            columns: f.columns,
+            rows: f.rows,
+            title_h: f.title_h,
+            cells: Vec::new(),
+            strip_w: f.strip_w,
+            cover_cells: Vec::new(),
+            graphics: Vec::new(),
+            texts: Vec::new(),
+            images: Vec::new(),
+            dxf_groups: Vec::new(),
+            version: f.version,
+            template: f.template,
+            border: f.border,
+            zone_x: f.zone_x.clone(),
+            zone_y: f.zone_y.clone(),
+        };
+        let mut f = match name {
+            Some(n) => match self.library.frame(n) {
+                Some(f) => grid(f),
+                None if self.frame.name.eq_ignore_ascii_case(n) => grid(&self.frame),
+                None => match self.named_frame(n) {
+                    Some(f) => grid(&f),
+                    None => grid(&self.frame),
+                },
+            },
+            None => grid(&self.frame),
+        };
+        if let Some(p) = sh.and_then(|s| s.paper) {
+            f.paper = p;
+        }
+        if f.template == FrameTemplate::Utility {
+            let (c, r) = FrameDef::utility_grid(f.paper);
+            f.columns = c;
+            f.rows = r;
+        }
+        f
     }
 
     /// Effective plot frame for `sheet_id`: resolves per-sheet `frame_name` (if set) and per-sheet `paper` override (G14).
@@ -4735,12 +4993,12 @@ impl Project {
         if self.library.component(name, version).is_none() {
             let mut c2 = c.clone();
             c2.status = VersionStatus::Current;
-            self.library.components.push(c2);
+            std::sync::Arc::make_mut(&mut self.library).components.push(c2);
         }
         for g in &c.gates {
             if self.library.symbol(&g.symbol).is_none() {
                 if let Some(s) = lib.symbol(&g.symbol) {
-                    self.library.symbols.push(s.clone());
+                    std::sync::Arc::make_mut(&mut self.library).symbols.push(s.clone());
                 }
             }
         }
@@ -4960,12 +5218,12 @@ impl Project {
                 }
             }
         }
-        p.revisions.clear();
+        std::sync::Arc::make_mut(&mut p.revisions).clear();
         p.change_marks.clear();
         p.report_data.clear();
-        p.library.templates.clear();
+        std::sync::Arc::make_mut(&mut p.library).templates.clear();
         let used: BTreeSet<String> = p.sheets.iter().filter_map(|s| s.frame_name.clone()).chain([p.frame.name.clone()]).collect();
-        p.library.frames.retain(|f| used.contains(&f.name));
+        std::sync::Arc::make_mut(&mut p.library).frames.retain(|f| used.contains(&f.name));
         p
     }
 
@@ -6732,6 +6990,59 @@ impl Project {
     /// Bring a project saved with an older frame layout up to the current one (keeping its
     /// paper size, grid and attributes; missing attributes are added). Custom graphics,
     /// placed texts, images, and DXF groups are always preserved.
+    /// Make a project read from a file safe to edit, and say what was found: the id counter
+    /// is moved past every id in use (a merged or hand-edited file could otherwise hand out
+    /// an id twice and mix up two objects), references to missing objects are reported, and a
+    /// file written by a newer Ohmline is named.
+    pub fn repair_after_load(&mut self, this_version: &str) -> Vec<String> {
+        let mut out = vec![];
+        let mut max: Id = 0;
+        {
+            let mut see = |id: Id| max = max.max(id);
+            self.sheets.iter().for_each(|x| see(x.id));
+            self.devices.keys().chain(self.gates.keys()).chain(self.nodes.keys()).chain(self.wires.keys()).for_each(|&id| see(id));
+            self.texts.keys().chain(self.fields.keys()).chain(self.images.keys()).chain(self.shapes.keys()).for_each(|&id| see(id));
+            self.cables.keys().chain(self.strips.keys()).for_each(|&id| see(id));
+            for pl in &self.plates {
+                pl.rails.iter().for_each(|r| see(r.id));
+                pl.ducts.iter().for_each(|d| see(d.id));
+            }
+            for o in &self.options {
+                o.parked.devices.iter().for_each(|x| see(x.id));
+                o.parked.gates.iter().for_each(|x| see(x.id));
+                o.parked.wires.iter().for_each(|x| see(x.id));
+                o.parked.nodes.iter().for_each(|x| see(x.id));
+            }
+            for r in self.revisions.iter() {
+                let sn = &r.snapshot;
+                sn.sheets.iter().for_each(|x| see(x.id));
+                sn.devices.keys().chain(sn.gates.keys()).chain(sn.nodes.keys()).chain(sn.wires.keys()).chain(sn.texts.keys()).chain(sn.fields.keys()).for_each(|&id| see(id));
+            }
+        }
+        if self.next_id <= max {
+            out.push(format!("W - The file's id counter ({}) was behind the ids in use (up to {max}); corrected", self.next_id));
+            self.next_id = max + 1;
+        }
+        let lost_dev = self.gates.values().filter(|g| !self.devices.contains_key(&g.device)).count();
+        let lost_node = self.wires.values().filter(|w| !self.nodes.contains_key(&w.a) || !self.nodes.contains_key(&w.b)).count();
+        let sheet_ids: BTreeSet<Id> = self.sheets.iter().map(|s| s.id).collect();
+        let lost_sheet = self.gates.values().filter(|g| g.sheet.is_some_and(|s| !sheet_ids.contains(&s))).count() + self.wires.values().filter(|w| !sheet_ids.contains(&w.sheet)).count();
+        if lost_dev + lost_node + lost_sheet > 0 {
+            out.push(format!("W - The file refers to objects it does not hold: {lost_dev} symbol(s) without their device, {lost_node} wire(s) without an end point, {lost_sheet} object(s) on a missing sheet; they are not shown"));
+        }
+        let ver = |v: &str| -> Vec<u64> { v.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse().unwrap_or(0)).collect() };
+        if !self.saved_by.is_empty() && ver(&self.saved_by) > ver(this_version) {
+            out.push(format!(
+                "W - This project was saved by Ohmline {}, newer than this version ({this_version}); data this version does not know is kept as it is, but update Ohmline before editing it",
+                self.saved_by
+            ));
+        }
+        if !self.unknown.is_empty() {
+            out.push(format!("W - The file holds data this version does not know ({}); it is kept and saved back unchanged", self.unknown.keys().cloned().collect::<Vec<_>>().join(", ")));
+        }
+        out
+    }
+
     pub fn upgrade_frame(&mut self) {
         let has_custom = !self.frame.graphics.is_empty()
             || !self.frame.texts.is_empty()
