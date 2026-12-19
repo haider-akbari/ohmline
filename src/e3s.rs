@@ -1051,7 +1051,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
             let Some(y) = y else {
-                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
+                p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default(), text_fmt: Default::default() });
                 continue;
             };
             let sheet = sheet_id[&db.u(y, 56)];
@@ -1102,7 +1102,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     }
                 }
             }
-            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0, variant: false, text_turns });
+            p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: gi as u32 + 1, sheet: Some(sheet), x, y: yy, rot, text_moves, texts, hidden, scale: 1.0, variant: false, text_turns, text_fmt: Default::default() });
             // pictures in the symbol (logos): sheet images at the placement
             let pics: Vec<Prim> = prims(&db, db.u(y, 60)).into_iter().filter(|q| matches!(q, Prim::Image { .. })).collect();
             add_prims(&mut p, sheet, pg, ox, oy, placement_m(&db, y), &pics);
@@ -1192,7 +1192,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let gid = p.alloc();
         let [x, yy] = pg.p(db.f8(y, 32), db.f8(y, 40));
         let rot = m_rot(placement_m(&db, y));
-        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
+        p.gates.insert(gid, GateInst { id: gid, device: id, gate_no: 1, sheet: Some(sheet), x, y: yy, rot, text_moves: BTreeMap::new(), texts: BTreeMap::new(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default(), text_fmt: Default::default() });
         sum.gates += 1;
     }
     let _ = gate_nodes;
@@ -1290,7 +1290,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let hh = (h / 10.0) as f32;
         let id = p.alloc();
         let boxed = db.byte(t, 89) == 1;
-        let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None };
+        let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() };
         // the text's own colour (byte 46); E³'s default black leaves the style plain
         ft.style.color = color(db.byte(t, 46));
         // narrowed or widened letters (byte 44), when they differ from the project's 94 %
@@ -1397,7 +1397,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let g = db.u(top, 80);
         let (color, style) = if db.is(g, T_SHEETGR) && db.byte(g, 88) != 5 { (Some([0, 0, 0]), LineStyle::Dashed) } else { (Some([255, 145, 0]), LineStyle::Dotted) };
         let id = p.alloc();
-        p.fields.insert(id, Field { id, sheet, lo: a, hi: b, hla: strip(&db.s(f, 64), '='), loc: strip(&db.s(f, 68), '+'), text: String::new(), color, style, width: 0.0, hide_label: false });
+        p.fields.insert(id, Field { id, sheet, lo: a, hi: b, hla: strip(&db.s(f, 64), '='), loc: strip(&db.s(f, 68), '+'), text: String::new(), color, style, width: 0.0, hide_texts: 0 });
     }
 
     // --- sheet-level lines, boxes and pictures ---

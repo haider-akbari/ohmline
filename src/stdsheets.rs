@@ -35,7 +35,7 @@ impl<'a> B<'a> {
         let id = self.p.alloc();
         let a = self.at(x, y);
         let style = TextStyle { bold, align, ..Default::default() };
-        let t = FreeText { id, sheet: self.sheet, x: a[0], y: a[1], h: h * self.k, text: s.into(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: None };
+        let t = FreeText { id, sheet: self.sheet, x: a[0], y: a[1], h: h * self.k, text: s.into(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() };
         self.p.texts.insert(id, t);
     }
     fn text(&mut self, x: f32, y: f32, s: &str) {
@@ -48,7 +48,7 @@ impl<'a> B<'a> {
     fn para(&mut self, x: f32, y: f32, w: f32, s: &str) {
         let id = self.p.alloc();
         let a = self.at(x, y);
-        let t = FreeText { id, sheet: self.sheet, x: a[0], y: a[1], h: self.th * self.k, text: s.into(), style: TextStyle::default(), w: w * self.k, bh: 0.0, vertical: false, owner: None, field: None };
+        let t = FreeText { id, sheet: self.sheet, x: a[0], y: a[1], h: self.th * self.k, text: s.into(), style: TextStyle::default(), w: w * self.k, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() };
         self.p.texts.insert(id, t);
     }
     fn shape(&mut self, kind: ShapeKind, a: [f32; 2], b: [f32; 2], width: f32, fill: Option<[u8; 3]>) {

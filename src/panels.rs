@@ -476,6 +476,14 @@ impl App {
                             pill(ui, "TEXT");
                             self.text_format_bar(ui);
                         }
+                        // a symbol's text: formatted like a free text, F2 edits it
+                        Some(Sel::Label(..)) => {
+                            pill(ui, "SYMBOL TEXT");
+                            self.text_format_bar(ui);
+                            if ui.button("Properties (F2)").clicked() {
+                                self.open_props_for_sel();
+                            }
+                        }
                         Some(Sel::Shape(_)) => {
                             pill(ui, "SHAPE");
                             self.shape_bar(ui);
@@ -1645,10 +1653,14 @@ impl App {
     /// texts selected it changes them (one undo step per change); otherwise it sets the look of
     /// the next text inserted.
     pub(crate) fn text_format_bar(&mut self, ui: &mut egui::Ui) {
-        let sel = self.selection_snapshot().texts;
-        let (mut st, mut h) = match sel.first().and_then(|t| self.project.texts.get(t)) {
-            Some(t) => (t.style, t.h),
-            None => (self.text_style, self.text_h),
+        let snap = self.selection_snapshot();
+        let (sel, labels) = (snap.texts, snap.labels);
+        // a symbol's texts take the look given on the sheet (alignment as drawn)
+        let label_text = |app: &Self, (g, slot): (Id, u32)| app.project.gates.get(&g).and_then(|gi| crate::render::gate_texts(&app.project, &app.derived, gi).into_iter().find(|t| t.slot == slot));
+        let (mut st, mut h) = match (sel.first().and_then(|t| self.project.texts.get(t)), labels.first().and_then(|l| label_text(self, *l))) {
+            (Some(t), _) => (t.style, t.h),
+            (None, Some(gt)) => (TextStyle { align: gt.align, ..gt.style.unwrap_or_default() }, gt.h),
+            (None, None) => (self.text_style, self.text_h),
         };
         let (st0, h0) = (st, h);
         let tip = if sel.is_empty() { "for the next text inserted" } else { "for the selected text(s)" };
@@ -1704,13 +1716,43 @@ impl App {
         if st == st0 && h == h0 {
             return;
         }
-        if sel.is_empty() {
+        if sel.is_empty() && labels.is_empty() {
             self.text_style = st;
             self.text_h = h;
             return;
         }
         // one undo step for a drag or a colour being picked, not one per frame
         self.checkpoint_edit("text_style");
+        for (gid, slot) in labels {
+            let Some(gi) = self.project.gates.get_mut(&gid) else { continue };
+            let mut f = gi.text_fmt.get(&slot).copied().unwrap_or_default();
+            let s = &mut f.style;
+            if st.font != st0.font {
+                s.font = st.font;
+            }
+            if st.bold != st0.bold {
+                s.bold = st.bold;
+            }
+            if st.italic != st0.italic {
+                s.italic = st.italic;
+            }
+            if st.underline != st0.underline {
+                s.underline = st.underline;
+            }
+            if st.width_pct != st0.width_pct {
+                s.width_pct = st.width_pct;
+            }
+            if st.color != st0.color {
+                s.color = st.color;
+            }
+            if st.align != st0.align {
+                f.align = Some(st.align);
+            }
+            if h != h0 {
+                f.h = h;
+            }
+            gi.text_fmt.insert(slot, f);
+        }
         for id in sel {
             if let Some(t) = self.project.texts.get_mut(&id) {
                 // only what was changed here goes to every selected text

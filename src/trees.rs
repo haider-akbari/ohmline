@@ -3005,6 +3005,15 @@ impl App {
                 f.sheet = id;
                 self.project.fields.insert(f.id, f);
             }
+            // with their +LOC / =HLA / name texts, where they were put (before anything else
+            // touches the project and gives the new fields texts of their own)
+            let ftexts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src && t.field.is_some()).cloned().collect();
+            for mut t in ftexts {
+                t.id = self.project.alloc();
+                t.sheet = id;
+                t.field = t.field.and_then(|f| field_map.get(&f).copied());
+                self.project.texts.insert(t.id, t);
+            }
             // symbols through the clipboard: new devices with fresh designations
             let gates: Vec<Id> = self.project.gates.values().filter(|g| g.sheet == Some(src)).map(|g| g.id).collect();
             if !gates.is_empty() && self.copy_gates(gates, None) {
@@ -3050,12 +3059,10 @@ impl App {
                 (w.a, w.b) = (*a, *b);
                 self.project.wires.insert(w.id, w);
             }
-            let texts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src).cloned().collect();
+            let texts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src && t.field.is_none()).cloned().collect();
             for mut t in texts {
                 t.id = self.project.alloc();
                 t.sheet = id;
-                // a field's name text goes with the copy of its field
-                t.field = t.field.and_then(|f| field_map.get(&f).copied());
                 self.project.texts.insert(t.id, t);
             }
             let shapes: Vec<_> = self.project.shapes.values().filter(|t| t.sheet == src).cloned().collect();

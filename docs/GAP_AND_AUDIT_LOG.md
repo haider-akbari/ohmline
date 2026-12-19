@@ -44,7 +44,7 @@ P2 an E³ workflow is missing; P3 convenience or rarely used.
 desktop); *Trace* = code read only; *PDF* = generated file inspected; *R* = E³ manual / help read.
 Never write a check you did not run.
 
-**IDs.** G-numbers are gaps (next free: **G153**). B bugs, N wire numbers, R revisions, W web,
+**IDs.** G-numbers are gaps (next free: **G155**; G153 is kept for NC pins). B bugs, N wire numbers, R revisions, W web,
 U user reports, HA help-audit rows (§7), S suspected bugs (§13). Slice rows of §6 are named `<slice>.<row>` (e.g. `C.23`);
 give one a G-number when you take it on. Put the IDs in commit messages.
 
@@ -134,6 +134,7 @@ From the desktop E³ sessions (W/O/P observations, E³ 2021 SP2), the functional
 
 | ID | Area | Status and what was done | Evidence |
 |---|---|---|---|
+| G154 | Texts of symbols and field boxes (user, 19 Dec 2026) | **Fixed** — As E³ writes a designation, +LOC, =HLA and -NAME stand one under the other, on symbols and on field boxes (signal references keep their one-line name). Each is a **text of its own**: picked, moved (dragged), deleted, F2-edited and formatted alone. On a symbol the + and = lines have their own text slots (`render::tag_part_slot`) above the name; every symbol text (designation, =, +, function, part number, references, shown attributes, fixed texts) takes the format bar (font, height, bold / italic / underline, alignment, colour, letter width; `GateInst::text_fmt`), and F2 opens Text Properties of that text: designation, = and + edit the device as Device Properties does (draft, OK / Apply, the S1/S2 designation check), function and shown attributes edit the device, fixed texts keep a value for the placement, worked-out texts are shown only. A field's +LOC, =HLA and name are three free texts linked to the field (`FreeText::field`, `field_part`): moved, resized into a wrapping box and formatted like any text, moved and copied with the field, removed with it; deleting one hides only that one (Field Properties ▸ Texts shown). Untouched texts close up when a part comes or goes. Open: pin and signal names on symbols stay with their connection points (not moved alone); wrapping applies to field texts, not to symbol texts. | Test `designation_and_field_parts_are_separate_texts_stacked_loc_hla_name`; App (web): field +FIELD and Conveyor picked separately; F2 on -K1 ▸ Text Properties, -Q1 refused, K7 applied with OK |
 | G1 | Place from database | **fixed** — A successful drop places one device and [switches back to Select](../src/input.rs#L890-L920); O1’s second ghost is no longer expected. See G29 for numbering. | W3, O1; Trace; App (prior) |
 | G2 | Device designation text | **fixed** (select/move) — A designation can be selected and dragged without moving the symbol; its offset survives JSON reload and follows the symbol. Pin/signal names remain anchored. This fixes the O4 move, not the separate double-click (G11) or a per-label height editor. | W6, O4; `g2_*`; Command; App (prior) |
 | G3 | Wire collision | **fixed** (drawing a connection) — The [connection tool](../src/input.rs#L822-L851) rejects a leg through a body, reports the W4 warning and collision coordinates, and previews it in red. The test crosses Stop and also allows an approach ending at its pin. Not a check on moving symbols over wi… | W4; `g3_*`; Trace; App (prior) |

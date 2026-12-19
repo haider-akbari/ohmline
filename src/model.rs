@@ -2027,10 +2027,44 @@ pub struct Field {
     /// U9: outline line width in mm; 0 means the standard 0.25 mm.
     #[serde(default)]
     pub width: f32,
-    /// The field's name text was deleted: no text is drawn for it until Field Properties
-    /// shows it again.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub hide_label: bool,
+    /// The field's texts that were deleted (bits of `FieldPart::bit`): not drawn until Field
+    /// Properties shows them again.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub hide_texts: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+/// The texts of a field, each a free text of its own, stacked as E³ writes them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FieldPart {
+    /// +LOC
+    Loc,
+    /// =HLA
+    Hla,
+    /// the field's text (its name)
+    #[default]
+    Name,
+}
+
+impl FieldPart {
+    pub const ALL: [FieldPart; 3] = [FieldPart::Loc, FieldPart::Hla, FieldPart::Name];
+    pub fn bit(self) -> u8 {
+        match self {
+            FieldPart::Loc => 4,
+            FieldPart::Hla => 2,
+            FieldPart::Name => 1,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            FieldPart::Loc => "Location (+)",
+            FieldPart::Hla => "Higher level assignment (=)",
+            FieldPart::Name => "Field name",
+        }
+    }
 }
 
 /// Line style of an outline (fields, U9).
@@ -3315,6 +3349,23 @@ pub struct GateInst {
     /// index → the alignment the turned text is anchored with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub text_turns: BTreeMap<u32, Align>,
+    /// Texts of this placement formatted like free texts (text slot index → height, font,
+    /// emphasis, colour, alignment, letter width).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub text_fmt: BTreeMap<u32, SymTextFmt>,
+}
+
+/// The format a placed symbol's text was given on the sheet: the symbol's own look where a
+/// value is left at its default (height 0, no alignment).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SymTextFmt {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub h: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Align>,
+    /// font, bold, italic, underline, colour and letter width (its alignment fields unused)
+    #[serde(default, skip_serializing_if = "TextStyle::is_plain")]
+    pub style: TextStyle,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -3387,10 +3438,12 @@ pub struct FreeText {
     /// `{description}` and `{dattr:Name}` the text shows
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Id>,
-    /// The field whose name text this is: it shows the field's +LOC, =HLA and text, stacked,
+    /// The field this text belongs to: it shows the field's +LOC, =HLA or name (`field_part`)
     /// and moves, copies and goes with its field (`Project::sync_field_labels`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<Id>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub field_part: FieldPart,
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -4322,30 +4375,90 @@ impl Project {
         self.rev += 1;
     }
 
-    /// Every field has one name text on its sheet (unless its text was deleted); a text left
-    /// without its field, or a second one for a field, is removed. A new text starts in the
-    /// field's top-left corner, where the name has always been drawn.
+    /// What a field's text `part` shows: its +LOC or =HLA (left out, like E³, where the sheet
+    /// says the same) or its name.
+    pub fn field_part_string(&self, f: &Field, part: FieldPart) -> String {
+        let (sh_hla, sh_loc) = self.sheet(f.sheet).map(|s| (s.hla.as_str(), s.loc.as_str())).unwrap_or_default();
+        match part {
+            FieldPart::Loc if !f.loc.is_empty() && f.loc != sh_loc => format!("{}{}", self.settings.sep_loc, f.loc),
+            FieldPart::Hla if !f.hla.is_empty() && f.hla != sh_hla => format!("{}{}", self.settings.sep_hla, f.hla),
+            FieldPart::Name => self.tr(&f.text),
+            _ => String::new(),
+        }
+    }
+
+    /// Every field has one text per part it shows (+LOC, =HLA, name) on its sheet, unless that
+    /// text was deleted; a text left without its field or part, or a second one, is removed.
+    /// New texts stack as E³ writes a designation: +LOC, =HLA, name, from the field's top-left
+    /// corner (where the name has always been); a part that appears later stands above (+, =)
+    /// or below (name) the texts already there, which keep where the user put them.
     pub fn sync_field_labels(&mut self) {
+        let wanted = |p: &Project, f: &Field, part: FieldPart| f.hide_texts & part.bit() == 0 && !p.field_part_string(f, part).is_empty();
         let mut seen = std::collections::BTreeSet::new();
         let stale: Vec<Id> = self
             .texts
             .values()
-            .filter(|t| t.field.map(|f| !self.fields.get(&f).map(|fl| !fl.hide_label && fl.sheet == t.sheet).unwrap_or(false) || !seen.insert(f)).unwrap_or(false))
+            .filter(|t| match t.field {
+                None => false,
+                Some(fid) => match self.fields.get(&fid) {
+                    Some(f) => f.sheet != t.sheet || !wanted(self, f, t.field_part) || !seen.insert((fid, t.field_part)),
+                    None => true,
+                },
+            })
             .map(|t| t.id)
             .collect();
         for id in stale {
             self.texts.remove(&id);
         }
-        let missing: Vec<(Id, Id, [f32; 2])> = self
-            .fields
-            .values()
-            .filter(|f| !f.hide_label && !seen.contains(&f.id))
-            .map(|f| (f.id, f.sheet, [f.lo[0].min(f.hi[0]), f.lo[1].min(f.hi[1])]))
-            .collect();
-        for (fid, sheet, lo) in missing {
-            let id = self.alloc();
-            let style = TextStyle { bold: true, ..TextStyle::default() };
-            self.texts.insert(id, FreeText { id, sheet, x: lo[0] + 1.2, y: lo[1] + 2.4, h: 2.5, text: String::new(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: Some(fid) });
+        let fids: Vec<Id> = self.fields.keys().copied().collect();
+        for fid in fids {
+            let f = self.fields[&fid].clone();
+            let missing: Vec<FieldPart> = FieldPart::ALL.into_iter().filter(|&pt| wanted(self, &f, pt) && !seen.contains(&(fid, pt))).collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let (h, pitch) = (2.5, 2.5 * 1.4);
+            let ys: Vec<f32> = self.texts.values().filter(|t| t.field == Some(fid)).map(|t| t.y).collect();
+            let x0 = self.texts.values().find(|t| t.field == Some(fid)).map(|t| t.x).unwrap_or(f.lo[0].min(f.hi[0]) + 1.2);
+            let top = ys.iter().copied().fold(f32::INFINITY, f32::min);
+            let bottom = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let y_first = f.lo[1].min(f.hi[1]) + 2.4;
+            let n_above = missing.iter().filter(|p| **p != FieldPart::Name).count() as f32;
+            let mut k_above = 0.0;
+            for (k, part) in missing.iter().enumerate() {
+                // texts still on the stack take the new one in line (closed up below)
+                let on_stack = self.texts.values().filter(|t| t.field == Some(fid)).all(|t| {
+                    let j = (t.y - y_first) / pitch;
+                    (t.x - (f.lo[0].min(f.hi[0]) + 1.2)).abs() < 1e-3 && t.h == 2.5 && t.w == 0.0 && t.bh == 0.0 && !t.vertical && j > -1e-3 && (j - j.round()).abs() < 1e-3
+                });
+                let y = if ys.is_empty() || on_stack {
+                    y_first + pitch * (ys.len() + k) as f32
+                } else if *part == FieldPart::Name {
+                    bottom + pitch
+                } else {
+                    k_above += 1.0;
+                    top - pitch * (n_above - k_above + 1.0)
+                };
+                let id = self.alloc();
+                let style = TextStyle { bold: true, ..TextStyle::default() };
+                self.texts.insert(id, FreeText { id, sheet: f.sheet, x: x0, y, h, text: String::new(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: Some(fid), field_part: *part });
+            }
+        }
+        // texts still where the stack put them (none moved, resized or turned) close up again
+        // in the order +LOC, =HLA, name when one comes or goes
+        for f in self.fields.values() {
+            let (x0, y0, pitch) = (f.lo[0].min(f.hi[0]) + 1.2, f.lo[1].min(f.hi[1]) + 2.4, 2.5 * 1.4);
+            let mut mine: Vec<&mut FreeText> = self.texts.values_mut().filter(|t| t.field == Some(f.id)).collect();
+            let untouched = mine.iter().all(|t| {
+                let k = (t.y - y0) / pitch;
+                (t.x - x0).abs() < 1e-3 && t.h == 2.5 && t.w == 0.0 && t.bh == 0.0 && !t.vertical && k > -1e-3 && (k - k.round()).abs() < 1e-3
+            });
+            if untouched {
+                mine.sort_by_key(|t| t.field_part);
+                for (k, t) in mine.into_iter().enumerate() {
+                    t.y = y0 + pitch * k as f32;
+                }
+            }
         }
     }
 
@@ -5321,7 +5434,7 @@ impl Project {
             let gid = self.alloc();
             self.gates.insert(
                 gid,
-                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() },
+                GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default(), text_fmt: Default::default() },
             );
         }
         self.touch();

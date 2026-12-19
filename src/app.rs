@@ -111,6 +111,8 @@ pub(crate) enum Props {
     Field(Id),
     Image(Id),
     FrameAttr(Id, usize),
+    /// One text of a placed symbol (gate, text slot): its value and its format on the sheet.
+    SymText(Id, u32),
 }
 
 /// Fields for editing several sheets at once; each applies only when its box is ticked.
@@ -2055,7 +2057,7 @@ impl App {
             AttrTextOf::Device(d) => Some(d),
             _ => None,
         };
-        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: at[0], y: at[1], h: self.text_h, text, style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner, field: None });
+        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: at[0], y: at[1], h: self.text_h, text, style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner, field: None, field_part: Default::default() });
         self.project.touch();
         self.clear_selection();
         self.sel = Some(Sel::Text(id));
@@ -2205,7 +2207,7 @@ impl App {
                 }
                 if !old_gates.contains(&g.no) {
                     let gid = self.project.alloc();
-                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
+                    self.project.gates.insert(gid, GateInst { id: gid, device: id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default(), text_fmt: Default::default() });
                 }
             }
             self.project.devices.get_mut(&id).unwrap().comp_version = cur.version;
@@ -2301,7 +2303,8 @@ impl App {
                 self.open_shape_properties();
                 return;
             }
-            Sel::Label(g, _) => self.project.gates.get(&g).map(|g| Props::Device(g.device)),
+            // F2 on a symbol's text edits that text alone (designation, =, +, function, ...)
+            Sel::Label(g, slot) => self.project.gates.contains_key(&g).then_some(Props::SymText(g, slot)),
             Sel::FrameAttr(idx) if self.cur_sheet != 0 => Some(Props::FrameAttr(self.cur_sheet, idx)),
             Sel::FrameAttr(_) => None,
         };
@@ -2625,12 +2628,12 @@ impl App {
             self.project.shapes.remove(sid);
         }
         for tid in &selection.texts {
-            // a field's name text alone: the field keeps no name text until Field Properties
-            // shows it again
-            if let Some(fid) = self.project.texts.get(tid).and_then(|t| t.field) {
+            // a field's +LOC, =HLA or name text alone: the field leaves that text out until
+            // Field Properties shows it again
+            if let Some((fid, part)) = self.project.texts.get(tid).and_then(|t| t.field.map(|f| (f, t.field_part))) {
                 if !selection.fields.contains(&fid) {
                     if let Some(f) = self.project.fields.get_mut(&fid) {
-                        f.hide_label = true;
+                        f.hide_texts |= part.bit();
                     }
                 }
             }
@@ -4963,6 +4966,7 @@ mod tests {
                 scale: 1.0,
                 variant: false,
                 text_turns: Default::default(),
+                text_fmt: Default::default(),
             },
         );
         let later_gate = project.alloc();
@@ -4982,6 +4986,7 @@ mod tests {
                 scale: 1.0,
                 variant: false,
                 text_turns: Default::default(),
+                text_fmt: Default::default(),
             },
         );
 
@@ -5783,7 +5788,7 @@ mod tests {
         // a text: eight handles; dragging the right edge sets a box the text wraps in
         let id = app.project.alloc();
         let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]), ..Default::default() };
-        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
+        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         app.clear_selection();
         app.sel = Some(Sel::Text(id));
         let hs = app.selection_handles();
@@ -5982,35 +5987,82 @@ mod tests {
     }
 
     #[test]
-    fn designations_on_symbols_and_field_names_are_stacked_loc_hla_name() {
-        use crate::model::TextType;
+    fn designation_and_field_parts_are_separate_texts_stacked_loc_hla_name() {
+        use crate::model::{FieldPart, TextType};
+        use crate::render::{tag_part_slot, TagPart};
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
         app.project = crate::seed::demo_project(&app.lib);
         app.refresh();
-        // a device whose = and + differ from its sheet: +LOC, =HLA, -NAME one under the other
+        // a device whose = and + differ from its sheet: +LOC, =HLA and -NAME are three texts,
+        // stacked one under the other with the name where the symbol puts it
         let k = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
         let g = app.project.gates.values().find(|g| g.device == k && g.sheet.is_some()).unwrap().id;
         app.project.devices.get_mut(&k).unwrap().loc = "DOOR".into();
         app.project.devices.get_mut(&k).unwrap().hla = "DOL STARTER".into();
         app.project.touch();
         app.refresh();
-        let tag = crate::render::gate_texts(&app.project, &app.derived, &app.project.gates[&g]).into_iter().find(|t| t.ttype == TextType::DeviceTag).unwrap();
-        assert_eq!(tag.text, "+DOOR\n=DOL STARTER\n-K1");
-        // the name stays where the symbol puts it; the other lines stand above it
-        let lines = tag.lines();
-        assert_eq!(lines[2], (tag.pos, "-K1"));
-        assert!(lines[0].0[1] < lines[1].0[1] && lines[1].0[1] < tag.pos[1]);
-        let (lo, hi) = tag.bbox();
-        assert!(lo[1] < lines[0].0[1] && hi[1] > tag.pos[1], "the box holds every line");
-        // a signal reference stays one line
+        let texts = |app: &super::App| crate::render::gate_texts(&app.project, &app.derived, &app.project.gates[&g]);
+        let ts = texts(&app);
+        let name = ts.iter().find(|t| t.ttype == TextType::DeviceTag).unwrap();
+        let hla = ts.iter().find(|t| t.ttype == TextType::Hla).unwrap();
+        let loc = ts.iter().find(|t| t.ttype == TextType::Location).unwrap();
+        assert_eq!((name.text.as_str(), hla.text.as_str(), loc.text.as_str()), ("-K1", "=DOL STARTER", "+DOOR"));
+        assert!(loc.pos[1] < hla.pos[1] && hla.pos[1] < name.pos[1], "+LOC over =HLA over -NAME");
+        assert_eq!((hla.slot, loc.slot), (tag_part_slot(name.slot, TagPart::Hla), tag_part_slot(name.slot, TagPart::Loc)));
+        assert!(name.movable() && hla.movable() && loc.movable());
+        // each is picked on its own
+        app.cur_sheet = app.project.gates[&g].sheet.unwrap();
+        let pick = |app: &super::App, t: &crate::render::GateText| {
+            let (lo, hi) = t.bbox();
+            app.hit_label([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0])
+        };
+        assert_eq!(pick(&app, hla), Some((g, hla.slot)));
+        assert_eq!(pick(&app, loc), Some((g, loc.slot)));
+        assert_eq!(pick(&app, name), Some((g, name.slot)));
+        // the =HLA text alone moves; the others stay
+        let (hslot, lslot, nslot) = (hla.slot, loc.slot, name.slot);
+        let (h0, l0, n0) = (hla.pos, loc.pos, name.pos);
+        app.project.gates.get_mut(&g).unwrap().text_moves.insert(hslot, [20.0, 0.0]);
+        let ts = texts(&app);
+        let at = |s: u32| ts.iter().find(|t| t.slot == s).unwrap().pos;
+        assert_eq!((at(hslot), at(lslot), at(nslot)), ([h0[0] + 20.0, h0[1]], l0, n0));
+        // F2 on the +LOC text: Text Properties of that text; its value is the device's location,
+        // checked like Device Properties before OK / Apply
+        app.sel = Some(super::Sel::Label(g, lslot));
+        app.open_props_for_sel();
+        assert_eq!(app.props, Some(super::Props::SymText(g, lslot)));
+        let other = app.project.devices.values().find(|d| d.name == "Q1").unwrap().clone();
+        let was = app.project.devices[&k].clone();
+        {
+            let d = app.project.devices.get_mut(&k).unwrap();
+            d.name = other.name.clone();
+            d.hla = other.hla.clone();
+            d.loc = other.loc.clone();
+        }
+        assert!(app.props_blocker(super::Props::SymText(g, lslot)).is_some(), "a designation in use is refused here too");
+        app.project.devices.insert(k, was);
+        app.props = None;
+        // the format bar's look on one symbol text only
+        app.project.gates.get_mut(&g).unwrap().text_fmt.insert(hslot, crate::model::SymTextFmt { h: 4.0, align: None, style: crate::model::TextStyle { bold: true, ..Default::default() } });
+        let ts = texts(&app);
+        let hl = ts.iter().find(|t| t.slot == hslot).unwrap();
+        assert_eq!(hl.h, 4.0);
+        assert!(hl.style.map(|s| s.bold).unwrap_or(false));
+        assert!(ts.iter().find(|t| t.slot == nslot).unwrap().style.is_none());
+        // deleting the =HLA text leaves the name and +LOC
+        app.sel = Some(super::Sel::Label(g, hslot));
+        app.delete_selected();
+        let ts = texts(&app);
+        assert!(ts.iter().all(|t| t.slot != hslot) && ts.iter().any(|t| t.slot == lslot) && ts.iter().any(|t| t.slot == nslot));
+        // a signal reference keeps one text
         if let Some(sr) = app.project.gates.values().find(|g| g.sheet.is_some() && app.project.devices.get(&g.device).and_then(|d| app.project.device_comp(d)).map(|c| c.kind == crate::model::CompKind::SignalRef).unwrap_or(false)) {
             for t in crate::render::gate_texts(&app.project, &app.derived, sr) {
-                assert!(!t.text.contains('\n'), "{}", t.text);
+                assert!(!matches!(t.ttype, TextType::Hla | TextType::Location), "{}", t.text);
             }
         }
 
-        // a field's name is a text of its own: stacked, movable, and it goes with its field
+        // a field's +LOC, =HLA and name: three texts of their own, stacked in that order
         let fid = *app.project.fields.keys().next().unwrap();
         let sheet = app.project.fields[&fid].sheet;
         {
@@ -6020,50 +6072,61 @@ mod tests {
             f.text = "Panel door".into();
         }
         app.project.touch();
-        let label = |app: &super::App| app.project.texts.values().find(|t| t.field == Some(fid)).map(|t| t.id);
-        let lid = label(&app).expect("the field has a name text");
-        assert_eq!(app.project.texts.values().filter(|t| t.field == Some(fid)).count(), 1);
-        assert_eq!(crate::render::free_text_string(&app.project, &app.project.texts[&lid]), "+DOOR\n=DOL STARTER\nPanel door");
-        // resized into a wrapping box and moved on its own
-        app.project.texts.get_mut(&lid).unwrap().w = 12.0;
-        let lay = crate::render::free_text_layout(&app.project.texts[&lid], &crate::render::free_text_string(&app.project, &app.project.texts[&lid]));
-        assert!(lay.lines.len() > 3, "the name wraps in a narrow box: {:?}", lay.lines);
-        let at = [app.project.texts[&lid].x, app.project.texts[&lid].y];
-        app.project.move_selection(sheet, &[], &[], &[lid], &[], [10.0, 5.0], 0.0);
-        assert_eq!([app.project.texts[&lid].x, app.project.texts[&lid].y], [at[0] + 10.0, at[1] + 5.0]);
-        // moving the field takes its name text along
-        app.project.move_selection(sheet, &[], &[], &[], &[fid], [4.0, 0.0], 0.0);
-        assert_eq!(app.project.texts[&lid].x, at[0] + 14.0);
-        // F2 on the name text opens its properties
+        let part = |app: &super::App, p: FieldPart| app.project.texts.values().find(|t| t.field == Some(fid) && t.field_part == p).map(|t| t.id);
+        let (tl, th, tn) = (part(&app, FieldPart::Loc).unwrap(), part(&app, FieldPart::Hla).unwrap(), part(&app, FieldPart::Name).unwrap());
+        assert_eq!(app.project.texts.values().filter(|t| t.field == Some(fid)).count(), 3);
+        let s = |app: &super::App, id| crate::render::free_text_string(&app.project, &app.project.texts[&id]);
+        assert_eq!((s(&app, tl), s(&app, th), s(&app, tn)), ("+DOOR".to_string(), "=DOL STARTER".to_string(), "Panel door".to_string()));
+        let y = |app: &super::App, id: Id| app.project.texts[&id].y;
+        assert!(y(&app, tl) < y(&app, th) && y(&app, th) < y(&app, tn));
+        // each is picked alone
         app.cur_sheet = sheet;
-        app.sel = Some(super::Sel::Text(lid));
+        for id in [tl, th, tn] {
+            let t = &app.project.texts[&id];
+            let (lo, hi) = crate::input::text_box(&app.project, t);
+            assert_eq!(app.hit([(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0]), Some(super::Sel::Text(id)));
+        }
+        // the name wraps in a narrow box and moves alone
+        app.project.texts.get_mut(&tn).unwrap().w = 12.0;
+        let lay = crate::render::free_text_layout(&app.project.texts[&tn], &s(&app, tn));
+        assert!(lay.lines.len() > 1, "the name wraps: {:?}", lay.lines);
+        let (x0, yl) = (app.project.texts[&tn].x, y(&app, tl));
+        app.project.move_selection(sheet, &[], &[], &[tn], &[], [10.0, 5.0], 0.0);
+        assert_eq!((app.project.texts[&tn].x, y(&app, tl)), (x0 + 10.0, yl));
+        // moving the field takes all three along
+        app.project.move_selection(sheet, &[], &[], &[], &[fid], [4.0, 0.0], 0.0);
+        assert_eq!(app.project.texts[&tn].x, x0 + 14.0);
+        // F2 on the =HLA text edits the field's =
+        app.sel = Some(super::Sel::Text(th));
         app.open_props_for_sel();
-        assert_eq!(app.props, Some(super::Props::Text(lid)));
+        assert_eq!(app.props, Some(super::Props::Text(th)));
         app.props = None;
-        // deleting the name text alone hides it; deleting the field removes it
+        // deleting the =HLA text alone hides it only; Field Properties shows it again
         app.delete_selected();
         app.project.touch();
-        assert!(label(&app).is_none() && app.project.fields[&fid].hide_label);
-        app.project.fields.get_mut(&fid).unwrap().hide_label = false;
+        assert!(part(&app, FieldPart::Hla).is_none() && part(&app, FieldPart::Loc).is_some() && part(&app, FieldPart::Name).is_some());
+        app.project.fields.get_mut(&fid).unwrap().hide_texts = 0;
         app.project.touch();
-        assert!(label(&app).is_some(), "shown again from Field Properties");
+        assert!(part(&app, FieldPart::Hla).is_some());
+        // the field goes with all its texts; undo brings them back
         app.sel = Some(super::Sel::Field(fid));
         app.delete_selected();
         app.project.touch();
-        assert!(label(&app).is_none() && !app.project.fields.contains_key(&fid));
+        assert!(app.project.texts.values().all(|t| t.field != Some(fid)));
         app.do_undo();
-        assert!(label(&app).is_some(), "undo brings the field back with its name text");
-        // a copied sheet's field keeps its name text where it was put
+        assert_eq!(app.project.texts.values().filter(|t| t.field == Some(fid)).count(), 3);
+        // a copied sheet's field keeps its texts where they were put
         let off = {
-            let (f, t) = (&app.project.fields[&fid], &app.project.texts[&label(&app).unwrap()]);
+            let (f, t) = (&app.project.fields[&fid], &app.project.texts[&part(&app, FieldPart::Name).unwrap()]);
             [t.x - f.lo[0], t.y - f.lo[1]]
         };
         let new = app.copy_sheets(&[sheet]).unwrap()[0];
         app.project.touch();
         let nf = app.project.fields.values().find(|f| f.sheet == new && f.text == "Panel door").unwrap();
         let nl: Vec<_> = app.project.texts.values().filter(|t| t.field == Some(nf.id)).collect();
-        assert_eq!(nl.len(), 1);
-        assert_eq!([nl[0].x - nf.lo[0], nl[0].y - nf.lo[1]], off);
+        assert_eq!(nl.len(), 3);
+        let nn = nl.iter().find(|t| t.field_part == FieldPart::Name).unwrap();
+        assert_eq!([nn.x - nf.lo[0], nn.y - nf.lo[1]], off);
     }
 
     #[test]
@@ -6545,7 +6608,7 @@ mod tests {
         let sheet = app.project.add_sheet("T", "t", crate::model::DocType::Schematic);
         app.cur_sheet = sheet;
         let t = app.project.alloc();
-        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
+        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         let id = app.project.alloc();
         let style = ShapeStyle { fill: Some([255, 255, 0]), ..Default::default() };
         app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
@@ -6938,7 +7001,7 @@ mod tests {
 
         // A mixed selection is included in zoom but never silently ignored by gate-only commands.
         let text = app.project.alloc();
-        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
+        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         app.extra_texts = vec![text];
         let pin = app.derived.pins.iter().position(|pin| pin.gate == g1).unwrap();
         let potential = app.derived.pot_of_pin[pin];
