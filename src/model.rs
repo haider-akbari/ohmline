@@ -3733,30 +3733,42 @@ impl Project {
     pub fn attr_problems(&self) -> Vec<(Option<Id>, String)> {
         let defs: HashMap<String, AttrDef> = self.all_attr_defs().into_iter().map(|d| (d.name.clone(), d)).collect();
         let mut out = vec![];
-        let mut look = |owner: AttrOwner, what: &str, sheet: Option<Id>, attrs: &BTreeMap<String, String>| {
+        // the owner's name is only worked out when it has a problem
+        let mut look = |owner: AttrOwner, what: &dyn Fn() -> String, sheet: Option<Id>, attrs: &mut dyn Iterator<Item = (&String, &String)>| {
             for (k, v) in attrs {
                 let Some(d) = defs.get(k) else { continue };
                 if !d.owned_by(owner) {
-                    out.push((sheet, format!("{what}: attribute {k} is not for a {owner:?}")));
+                    out.push((sheet, format!("{}: attribute {k} is not for a {owner:?}", what())));
                 } else if let Err(e) = d.check(v) {
-                    out.push((sheet, format!("{what}: {k} {e}")));
+                    out.push((sheet, format!("{}: {k} {e}", what())));
                 }
             }
         };
-        look(AttrOwner::Project, "Project", None, &self.attributes);
+        look(AttrOwner::Project, &|| "Project".to_string(), None, &mut self.attributes.iter());
         for c in &self.library.components {
-            look(AttrOwner::Component, &format!("Component {}", c.name), None, &c.attributes);
+            look(AttrOwner::Component, &|| format!("Component {}", c.name), None, &mut c.attributes.iter());
         }
         // L2: the sheets' own attributes too
         for (sid, attrs) in &self.sheet_attrs {
-            let map: BTreeMap<String, String> = attrs.iter().map(|a| (a.name.clone(), a.value.clone())).collect();
-            let name = self.sheet(*sid).map(|s| s.name.clone()).unwrap_or_default();
-            look(AttrOwner::Sheet, &format!("Sheet {name}"), Some(*sid), &map);
+            let name = || format!("Sheet {}", self.sheet(*sid).map(|s| s.name.clone()).unwrap_or_default());
+            look(AttrOwner::Sheet, &name, Some(*sid), &mut attrs.iter().map(|a| (&a.name, &a.value)));
         }
-        for d in self.devices.values() {
-            // L2: the first placed symbol, not the first symbol (it may be unplaced)
-            let sheet = self.gates.values().find(|g| g.device == d.id && g.sheet.is_some()).and_then(|g| g.sheet);
-            look(AttrOwner::Device, &self.designation(d), sheet, &d.attributes);
+        if self.devices.values().all(|d| d.attributes.is_empty()) {
+            return out;
+        }
+        // L2: the first placed symbol, not the first symbol (it may be unplaced)
+        let mut first_sheet: HashMap<Id, (Id, Id)> = HashMap::new();
+        for g in self.gates.values() {
+            if let Some(sh) = g.sheet {
+                let e = first_sheet.entry(g.device).or_insert((g.id, sh));
+                if g.id < e.0 {
+                    *e = (g.id, sh);
+                }
+            }
+        }
+        for d in self.devices.values().filter(|d| !d.attributes.is_empty()) {
+            let sheet = first_sheet.get(&d.id).map(|e| e.1);
+            look(AttrOwner::Device, &|| self.designation(d), sheet, &mut d.attributes.iter());
         }
         out
     }

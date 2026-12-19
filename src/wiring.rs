@@ -5,7 +5,7 @@
 use crate::engine::{Check, Derived, Severity};
 use crate::model::*;
 use crate::reports::{natural_key, pin_label, Table};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // ───────────────────────────── cables ─────────────────────────────
 
@@ -504,24 +504,34 @@ fn fit_limit(p: &Project, dev: &Device, names: &[&str]) -> Option<f32> {
 /// Wires that don't fit the connection point they land on: thinner or thicker than it takes,
 /// more of them than it clamps, or more copper in all than it holds.
 fn fit_checks(p: &Project, d: &Derived, out: &mut Vec<Check>) {
+    // the limits of each device, read once; most devices have none, and a conductor that only
+    // reaches such devices needs no section worked out
+    type Limits = [Option<f32>; 4];
+    let mut limits: HashMap<Id, Limits> = HashMap::new();
+    let mut lim_of = |dev: Id| -> Limits {
+        *limits.entry(dev).or_insert_with(|| match p.devices.get(&dev) {
+            Some(x) => [fit_limit(p, x, &FIT_MIN), fit_limit(p, x, &FIT_MAX), fit_limit(p, x, &FIT_WIRES), fit_limit(p, x, &FIT_TOTAL)],
+            None => [None; 4],
+        })
+    };
+    let limited = |l: &Limits| l.iter().any(|x| x.is_some());
     // per connection point: the section of each wire (None = not recorded) — an unknown
     // section is never assumed; it still counts as a wire
     let mut at_pin: BTreeMap<usize, Vec<Option<f32>>> = BTreeMap::new();
     for c in &d.conductors {
+        let ends: Vec<usize> = c.ends.into_iter().flatten().filter(|&e| limited(&lim_of(d.pins[e].device))).collect();
+        if ends.is_empty() {
+            continue;
+        }
         let sec = crate::engine::conductor_material(p, c).1;
         let s = if sec.is_empty() || sec.starts_with("mixed") { None } else { first_number(&sec).filter(|x| *x > 0.0) };
-        for e in c.ends.into_iter().flatten() {
+        for e in ends {
             at_pin.entry(e).or_default().push(s);
         }
     }
     for (pin, secs) in at_pin {
         let pp = &d.pins[pin];
-        let Some(dev) = p.devices.get(&pp.device) else { continue };
-        let lim = |n: &[&str]| fit_limit(p, dev, n);
-        let (min, max, wires, total) = (lim(&FIT_MIN), lim(&FIT_MAX), lim(&FIT_WIRES), lim(&FIT_TOTAL));
-        if min.is_none() && max.is_none() && wires.is_none() && total.is_none() {
-            continue;
-        }
+        let [min, max, wires, total] = lim_of(pp.device);
         let known: Vec<f32> = secs.iter().flatten().copied().collect();
         let label = pin_label(p, d, pin);
         let mut warn = |text: String| out.push(Check { severity: Severity::Warning, text, sheet: Some(pp.sheet), at: Some(pp.pos) });

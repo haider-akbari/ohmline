@@ -226,7 +226,14 @@ fn build_conductors(
     pot_of_pin: &[usize],
     pot_of_node: &HashMap<Id, usize>,
 ) -> (Vec<Conductor>, Vec<Chain>) {
-    let rank: HashMap<usize, usize> = pin_order.iter().enumerate().map(|(r, &i)| (i, r)).collect();
+    // the place of each pin in `pin_order` (usize::MAX for none)
+    let mut rank_of = vec![usize::MAX; pins.len()];
+    for (r, &i) in pin_order.iter().enumerate() {
+        if let Some(x) = rank_of.get_mut(i) {
+            *x = r;
+        }
+    }
+    let rank = |i: usize| rank_of.get(i).copied().unwrap_or(usize::MAX);
     // confirmed orders, found by their set of pins
     let orders: HashMap<Vec<WireEnd>, &Vec<WireEnd>> = p
         .wire_orders
@@ -281,10 +288,21 @@ fn build_conductors(
     }
     let mut out: Vec<((usize, i64, i64), Vec<usize>, bool, Vec<Conductor>)> = vec![];
     for nets in groups.values() {
-        let mut adj: HashMap<V, Vec<(V, Option<Id>)>> = HashMap::new();
+        // vertices are numbered as they are first linked; edges carry the wire segment
+        let mut vid: HashMap<V, usize> = HashMap::new();
+        let mut verts: Vec<V> = vec![];
+        let mut dadj: Vec<Vec<(usize, Option<Id>)>> = vec![];
         let mut link = |a: V, b: V, w: Option<Id>| {
-            adj.entry(a).or_default().push((b, w));
-            adj.entry(b).or_default().push((a, w));
+            let mut id = |v: V| {
+                *vid.entry(v).or_insert_with(|| {
+                    verts.push(v);
+                    dadj.push(vec![]);
+                    verts.len() - 1
+                })
+            };
+            let (ia, ib) = (id(a), id(b));
+            dadj[ia].push((ib, w));
+            dadj[ib].push((ia, w));
         };
         let mut all_wires: Vec<Id> = vec![];
         let mut gpins: Vec<usize> = vec![];
@@ -316,10 +334,11 @@ fn build_conductors(
             }
             gpins.extend(wn.pins.iter().copied());
         }
-        for l in adj.values_mut() {
-            l.sort();
+        // neighbours in sorted order, so the paths do not depend on hashing or numbering
+        for l in dadj.iter_mut() {
+            l.sort_by_key(|&(n, w)| (verts[n], w));
         }
-        gpins.sort_by_key(|i| rank.get(i).copied().unwrap_or(usize::MAX));
+        gpins.sort_by_key(|&i| rank(i));
         // one end per device pin (a pin shown in several places is one terminal)
         let mut seen = std::collections::HashSet::new();
         gpins.retain(|&i| seen.insert((pins[i].device, pins[i].pin_no)));
@@ -336,13 +355,13 @@ fn build_conductors(
                 locs.push(l);
             }
         }
-        ends.sort_by_key(|&i| {
+        ends.sort_by_cached_key(|&i| {
             let lr = locs.iter().position(|l| *l == loc_of(i)).unwrap_or(0);
             let term = kind_of(i) == Some(CompKind::Terminal);
             // first location: its terminals last (where the chain leaves, one wire per terminal
             // side); later ones: first (where it arrives)
             let tk = if lr == 0 { term as u8 } else { (!term) as u8 };
-            (lr, tk, rank.get(&i).copied().unwrap_or(usize::MAX))
+            (lr, tk, rank(i))
         });
         // the designer's order where confirmed for exactly these pins
         let mut confirmed = ends.len() <= 2;
@@ -355,24 +374,34 @@ fn build_conductors(
                 confirmed = true;
             }
         }
-        // path between two vertices (BFS, in sorted order so it does not depend on hashing)
+        // path between two vertices (BFS over the sorted neighbour lists). The search reuses
+        // its arrays with a generation stamp: a signal joined over hundreds of pages makes one large group,
+        // searched once per pair of its ends.
+        let scratch = std::cell::RefCell::new((vec![0u32; verts.len()], vec![(usize::MAX, None::<Id>); verts.len()], 0u32));
         let path = |from: V, to: &dyn Fn(V) -> bool| -> Option<Vec<Id>> {
-            let mut prev: HashMap<V, (V, Option<Id>)> = HashMap::new();
-            let mut q = std::collections::VecDeque::from([from]);
-            let mut seen = std::collections::HashSet::from([from]);
+            let &f = vid.get(&from)?;
+            let mut sc = scratch.borrow_mut();
+            let (seen, prev, gen) = &mut *sc;
+            *gen += 1;
+            let g = *gen;
+            let mut q = std::collections::VecDeque::from([f]);
+            seen[f] = g;
+            prev[f] = (usize::MAX, None);
             while let Some(v) = q.pop_front() {
-                if v != from && to(v) {
+                if v != f && to(verts[v]) {
                     let mut ws = vec![];
                     let mut c = v;
-                    while let Some(&(pv, w)) = prev.get(&c) {
+                    while c != f {
+                        let (pv, w) = prev[c];
                         ws.extend(w);
                         c = pv;
                     }
                     return Some(ws);
                 }
-                for &(n, w) in adj.get(&v).map(|l| l.as_slice()).unwrap_or(&[]) {
-                    if seen.insert(n) {
-                        prev.insert(n, (v, w));
+                for &(n, w) in &dadj[v] {
+                    if seen[n] != g {
+                        seen[n] = g;
+                        prev[n] = (v, w);
                         q.push_back(n);
                     }
                 }
@@ -382,7 +411,7 @@ fn build_conductors(
         let is_ref = |v: V| matches!(v, V::Pin(i) if is_sig(i));
         let wkey = |i: usize| -> WireEnd { (pins[i].device, pins[i].pin_no) };
         let pot = |i: usize| pot_of_pin[i];
-        let first_key: (usize, i64, i64) = gpins.first().map(|&i| (rank.get(&i).copied().unwrap_or(usize::MAX), 0, 0)).unwrap_or_else(|| {
+        let first_key: (usize, i64, i64) = gpins.first().map(|&i| (rank(i), 0, 0)).unwrap_or_else(|| {
             let n = all_wires.first().and_then(|w| p.wires.get(w)).and_then(|w| p.nodes.get(&w.a));
             n.map(|n| (usize::MAX, (n.x * 100.0) as i64, (n.y * 100.0) as i64)).unwrap_or((usize::MAX, 0, 0))
         });
@@ -4198,6 +4227,21 @@ mod tests {
         assert_eq!(uses.len(), 2);
         assert_eq!(uses["a"].1.len(), 2);
         assert!(uses.values().all(|u| u.0 < lib.macros[0].revision));
+    }
+
+    #[test]
+    fn attribute_problems_name_the_device_and_its_first_placed_sheet() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        p.attr_defs.push(AttrDef::new("Max wires", AttrKind::Number, "", &[], ""));
+        let k1 = p.devices.values().find(|d| d.name == "K1").unwrap().id;
+        p.devices.get_mut(&k1).unwrap().attributes.insert("Max wires".into(), "lots".into());
+        let first = p.gates.values().filter(|g| g.device == k1 && g.sheet.is_some()).map(|g| (g.id, g.sheet.unwrap())).min().unwrap().1;
+        let probs = p.attr_problems();
+        let des = p.designation(&p.devices[&k1]);
+        let mine: Vec<_> = probs.iter().filter(|(_, t)| t.starts_with(&format!("{des}: Max wires"))).collect();
+        assert_eq!(mine.len(), 1, "{probs:?}");
+        assert_eq!(mine[0].0, Some(first));
     }
 
     #[test]
