@@ -36,11 +36,11 @@ window (file lock / Web Locks); browser download-saves are confirmed; a panic wr
 ## Resources
 
 Library and revisions are shared (`Arc`) between undo steps; pictures are saved as PNG instead
-of hex. At 500 sheets (`scale_bench`): connectivity 102 ms, wire list 28 ms, device list 12 ms.
+of hex. At 500 sheets (`scale_bench`): connectivity 63 ms, wire list 28 ms, device list 12 ms.
 
 ## Open
 
 - The customer `.e3s` and PDF removed in #72 are still in git history; purging needs a history
   rewrite of `main` by the owner.
-- Connectivity takes ~100 ms per edit at 500 sheets (checks and attribute validation dominate).
+- Connectivity takes ~63 ms per edit at 500 sheets (conductor paths and checks).
 - E³'s numbered manual point-to-point and Star unique reference types.
