@@ -306,44 +306,153 @@ pub struct AsmPart {
 }
 
 /// Embedded raster image (product preview picture in G10, or placed sheet image in G47).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// The pixels are shared between copies (undo steps, revision snapshots) instead of being
+/// copied with them, and the file keeps them as base64 PNG (`png`). Files written before keep
+/// them as hex RGBA (`rgba_hex`, eight characters a pixel); both are read.
+#[derive(Clone)]
 pub struct EmbeddedImage {
     pub width: u32,
     pub height: u32,
-    /// Hex-encoded RGBA8 bytes (`width * height * 4` bytes -> `width * height * 8` hex chars),
-    /// avoiding any external base64 dependency while surviving JSON round-trips cleanly.
-    pub rgba_hex: String,
+    rgba: std::sync::Arc<[u8]>,
+    /// a hash of the pixels, for texture caches
+    hash: u64,
+    /// the base64 PNG of the file, made once and shared by every copy
+    png: std::sync::Arc<std::sync::OnceLock<String>>,
+}
+
+impl std::fmt::Debug for EmbeddedImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EmbeddedImage({}×{}, {:016x})", self.width, self.height, self.hash)
+    }
+}
+
+impl PartialEq for EmbeddedImage {
+    fn eq(&self, o: &Self) -> bool {
+        self.width == o.width && self.height == o.height && self.hash == o.hash && (std::sync::Arc::ptr_eq(&self.rgba, &o.rgba) || self.rgba == o.rgba)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct EmbeddedImageFile {
+    width: u32,
+    height: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    png: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    rgba_hex: String,
+}
+
+impl Serialize for EmbeddedImage {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let png = self.png.get_or_init(|| encode_png(self.width, self.height, &self.rgba).map(|b| base64_encode(&b)).unwrap_or_default()).clone();
+        // a picture PNG cannot hold (none so far) is kept as before
+        let rgba_hex = if png.is_empty() && !self.rgba.is_empty() { self.rgba.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() };
+        EmbeddedImageFile { width: self.width, height: self.height, png, rgba_hex }.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for EmbeddedImage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let f = EmbeddedImageFile::deserialize(d)?;
+        let bytes: Vec<u8> = if !f.png.is_empty() {
+            base64_decode(&f.png).and_then(|png| image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()).map(|im| im.to_rgba8().into_raw()).unwrap_or_default()
+        } else {
+            let h = f.rgba_hex.as_bytes();
+            h.chunks_exact(2).map_while(|c| Some((((c[0] as char).to_digit(16)? << 4) | (c[1] as char).to_digit(16)?) as u8)).collect()
+        };
+        let im = EmbeddedImage::with_bytes(f.width, f.height, bytes);
+        if !f.png.is_empty() {
+            let _ = im.png.set(f.png);
+        }
+        Ok(im)
+    }
+}
+
+fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    use image::ImageEncoder;
+    if w == 0 || h == 0 || rgba.len() as u64 != w as u64 * h as u64 * 4 {
+        return None;
+    }
+    let mut out = vec![];
+    image::codecs::png::PngEncoder::new(&mut out).write_image(rgba, w, h, image::ExtendedColorType::Rgba8).ok()?;
+    Some(out)
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub(crate) fn base64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            out.push(if k <= c.len() { B64[(n >> (18 - 6 * k) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| B64.iter().position(|&x| x == c).map(|v| v as u32);
+    let s: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    if s.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    for c in s.chunks(4) {
+        let pad = c.iter().rev().take_while(|&&x| x == b'=').count();
+        let mut n = 0u32;
+        for (k, &x) in c.iter().enumerate() {
+            n |= if x == b'=' { 0 } else { val(x)? } << (18 - 6 * k);
+        }
+        out.push((n >> 16) as u8);
+        if pad < 2 {
+            out.push((n >> 8) as u8);
+        }
+        if pad < 1 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
 }
 
 impl EmbeddedImage {
+    fn with_bytes(width: u32, height: u32, bytes: Vec<u8>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (width, height, bytes.len()).hash(&mut h);
+        bytes.hash(&mut h);
+        EmbeddedImage { width, height, rgba: bytes.into(), hash: h.finish(), png: Default::default() }
+    }
+    /// An image with no pixels (a placeholder).
+    pub fn empty() -> Self {
+        Self::with_bytes(0, 0, vec![])
+    }
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
         let expected = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?.checked_mul(4)?;
         if expected != rgba.len() {
             return None;
         }
-        let hex_len = expected.checked_mul(2)?;
-        let mut s = String::new();
-        s.try_reserve_exact(hex_len).ok()?;
-        for &b in rgba {
-            use std::fmt::Write;
-            let _ = write!(&mut s, "{b:02x}");
-        }
-        Some(Self { width, height, rgba_hex: s })
+        let mut v = Vec::new();
+        v.try_reserve_exact(expected).ok()?;
+        v.extend_from_slice(rgba);
+        Some(Self::with_bytes(width, height, v))
     }
+    /// The pixels, or None when they do not match the size.
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
+        self.rgba_bytes().map(|b| b.to_vec())
+    }
+    pub fn rgba_bytes(&self) -> Option<&[u8]> {
         let expected = usize::try_from(self.width).ok()?.checked_mul(usize::try_from(self.height).ok()?)?.checked_mul(4)?;
-        if self.rgba_hex.len() != expected.checked_mul(2)? {
-            return None;
-        }
-        let mut out = Vec::new();
-        out.try_reserve_exact(expected).ok()?;
-        let bytes = self.rgba_hex.as_bytes();
-        for chunk in bytes.chunks_exact(2) {
-            let hi = (chunk[0] as char).to_digit(16)?;
-            let lo = (chunk[1] as char).to_digit(16)?;
-            out.push(((hi << 4) | lo) as u8);
-        }
-        Some(out)
+        (self.rgba.len() == expected).then_some(&self.rgba[..])
+    }
+    /// A hash of size and pixels (stable while the image lives).
+    pub fn content_hash(&self) -> u64 {
+        self.hash
+    }
+    #[cfg(test)]
+    pub fn malformed(width: u32, height: u32) -> Self {
+        Self::with_bytes(width, height, vec![])
     }
 }
 
@@ -752,7 +861,7 @@ impl Project {
                 let cname = format!("ASM:{}", if part_number.trim().is_empty() { name.clone() } else { part_number.clone() });
                 let version = self.library.components.iter().filter(|c| c.name == cname).map(|c| c.version).max().unwrap_or(0) + 1;
                 let letter: String = name.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-                self.library.components.push(ComponentDef {
+                std::sync::Arc::make_mut(&mut self.library).components.push(ComponentDef {
                     name: cname.clone(),
                     version,
                     status: VersionStatus::Current,
@@ -854,7 +963,7 @@ impl Project {
             .filter_map(|id| self.devices.get(&id))
             .map(|d| AsmPart { component: d.component.clone(), version: d.comp_version, name: self.part_short_name(d), in_bom: !d.no_bom })
             .collect();
-        let Some(c) = self.library.components.iter_mut().find(|c| c.name == h.component && c.version == h.comp_version) else { return false };
+        let Some(c) = std::sync::Arc::make_mut(&mut self.library).components.iter_mut().find(|c| c.name == h.component && c.version == h.comp_version) else { return false };
         c.parts = parts;
         self.touch();
         true
@@ -3170,8 +3279,9 @@ pub struct Project {
     pub name: String,
     pub order_no: String,
     pub settings: Settings,
-    /// Embedded copies of every library item used (name + version).
-    pub library: Library,
+    /// Embedded copies of every library item used (name + version). Shared by the undo
+    /// steps (copied only when changed: `Arc::make_mut`), so an edit does not copy it.
+    pub library: std::sync::Arc<Library>,
     pub sheets: Vec<Sheet>,
     pub devices: BTreeMap<Id, Device>,
     pub gates: BTreeMap<Id, GateInst>,
@@ -3196,9 +3306,10 @@ pub struct Project {
     /// U14: logos for the frame ({logo:Company}, {logo:Client}), set in Project Settings.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub logos: BTreeMap<String, EmbeddedImage>,
-    /// Released states (revision management), oldest first.
+    /// Released states (revision management), oldest first. Shared by the undo steps like
+    /// the library: each release holds a full snapshot of the drawing.
     #[serde(default)]
-    pub revisions: Vec<crate::revision::Revision>,
+    pub revisions: std::sync::Arc<Vec<crate::revision::Revision>>,
     /// Change marks of the last modification release.
     #[serde(default)]
     pub change_marks: Vec<crate::revision::ChangeMark>,
@@ -3281,7 +3392,7 @@ impl Project {
             name: name.into(),
             order_no: String::new(),
             settings: Settings::default(),
-            library: Library::default(),
+            library: Default::default(),
             sheets: vec![],
             devices: BTreeMap::new(),
             gates: BTreeMap::new(),
@@ -3294,7 +3405,7 @@ impl Project {
             attr_defs: vec![],
             sheet_attrs: BTreeMap::new(),
             logos: BTreeMap::new(),
-            revisions: vec![],
+            revisions: Default::default(),
             change_marks: vec![],
             images: BTreeMap::new(),
             shapes: BTreeMap::new(),
@@ -4570,12 +4681,12 @@ impl Project {
         if self.library.component(name, version).is_none() {
             let mut c2 = c.clone();
             c2.status = VersionStatus::Current;
-            self.library.components.push(c2);
+            std::sync::Arc::make_mut(&mut self.library).components.push(c2);
         }
         for g in &c.gates {
             if self.library.symbol(&g.symbol).is_none() {
                 if let Some(s) = lib.symbol(&g.symbol) {
-                    self.library.symbols.push(s.clone());
+                    std::sync::Arc::make_mut(&mut self.library).symbols.push(s.clone());
                 }
             }
         }
@@ -4794,12 +4905,12 @@ impl Project {
                 }
             }
         }
-        p.revisions.clear();
+        std::sync::Arc::make_mut(&mut p.revisions).clear();
         p.change_marks.clear();
         p.report_data.clear();
-        p.library.templates.clear();
+        std::sync::Arc::make_mut(&mut p.library).templates.clear();
         let used: BTreeSet<String> = p.sheets.iter().filter_map(|s| s.frame_name.clone()).chain([p.frame.name.clone()]).collect();
-        p.library.frames.retain(|f| used.contains(&f.name));
+        std::sync::Arc::make_mut(&mut p.library).frames.retain(|f| used.contains(&f.name));
         p
     }
 
@@ -6589,7 +6700,7 @@ impl Project {
                 o.parked.wires.iter().for_each(|x| see(x.id));
                 o.parked.nodes.iter().for_each(|x| see(x.id));
             }
-            for r in &self.revisions {
+            for r in self.revisions.iter() {
                 let sn = &r.snapshot;
                 sn.sheets.iter().for_each(|x| see(x.id));
                 sn.devices.keys().chain(sn.gates.keys()).chain(sn.nodes.keys()).chain(sn.wires.keys()).chain(sn.texts.keys()).chain(sn.fields.keys()).for_each(|&id| see(id));

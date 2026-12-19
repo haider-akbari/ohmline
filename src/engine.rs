@@ -1270,15 +1270,15 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     let mut p_sim = p.clone();
     // Ensure new component & symbols exist in p_sim.library
     if let Some(pos) = p_sim.library.components.iter().position(|c| c.name == new_comp.name && c.version == new_comp.version) {
-        p_sim.library.components[pos] = new_comp.clone();
+        std::sync::Arc::make_mut(&mut p_sim.library).components[pos] = new_comp.clone();
     } else {
-        p_sim.library.components.push(new_comp.clone());
+        std::sync::Arc::make_mut(&mut p_sim.library).components.push(new_comp.clone());
     }
     for g in &new_comp.gates {
         if let Some(s) = lib.symbol(&g.symbol) {
             // M20: every version goes, so the one looked up (the newest) is the library's
-            p_sim.library.symbols.retain(|x| x.name != g.symbol);
-            p_sim.library.symbols.push(s.clone());
+            std::sync::Arc::make_mut(&mut p_sim.library).symbols.retain(|x| x.name != g.symbol);
+            std::sync::Arc::make_mut(&mut p_sim.library).symbols.push(s.clone());
         }
     }
     let have: BTreeSet<u32> = p_sim.device_gates(dev_id).iter().map(|g| g.gate_no).collect();
@@ -3049,7 +3049,7 @@ mod tests {
         let name = sym.name.clone();
         let (lo, hi) = sym.bbox();
         let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        let sym = p.library.symbols.iter_mut().find(|s| s.name == name).unwrap();
+        let sym = std::sync::Arc::make_mut(&mut p.library).symbols.iter_mut().find(|s| s.name == name).unwrap();
         let node = sym.nodes.iter_mut().find(|n| n.no == node_no).unwrap();
         (node.x, node.y) = (centre[0], centre[1]);
         sym.bounds = Some((lo, hi));
@@ -3080,7 +3080,7 @@ mod tests {
     #[test]
     fn embedded_image_dimensions_are_checked_before_allocation() {
         assert!(EmbeddedImage::from_rgba(u32::MAX, u32::MAX, &[]).is_none());
-        let malformed = EmbeddedImage { width: u32::MAX, height: u32::MAX, rgba_hex: String::new() };
+        let malformed = EmbeddedImage::malformed(u32::MAX, u32::MAX);
         assert!(malformed.to_rgba().is_none());
         let pixel = EmbeddedImage::from_rgba(1, 1, &[1, 2, 3, 4]).unwrap();
         assert_eq!(pixel.to_rgba().unwrap(), [1, 2, 3, 4]);
@@ -3097,7 +3097,7 @@ mod tests {
         // connectors brought in from other programs
         let g = p.gates.values().find(|g| g.sheet == Some(s2) && p.gate_box(g).is_some_and(|(lo, hi)| lo[0] < 60.0 && hi[0] > 60.0 && lo[1] < 66.0 && hi[1] > 66.0)).unwrap().clone();
         let name = p.gate_def(&g).unwrap().2.name.clone();
-        let sym = p.library.symbols.iter_mut().find(|s| s.name == name).unwrap();
+        let sym = std::sync::Arc::make_mut(&mut p.library).symbols.iter_mut().find(|s| s.name == name).unwrap();
         let (lo, hi) = sym.bbox();
         sym.nodes[0].x = (lo[0] + hi[0]) / 2.0;
         sym.nodes[0].y = (lo[1] + hi[1]) / 2.0;
@@ -3351,7 +3351,7 @@ mod tests {
         let t = p.strip_terminals_by_designation("-X1")[0];
         // a two-pin terminal (e.g. a double-level one)
         let (cn, cv) = (p.devices[&t].component.clone(), p.devices[&t].comp_version);
-        let c = p.library.components.iter_mut().find(|c| c.name == cn && c.version == cv).unwrap();
+        let c = std::sync::Arc::make_mut(&mut p.library).components.iter_mut().find(|c| c.name == cn && c.version == cv).unwrap();
         let mut second = c.pins[0].clone();
         second.no = c.pins.iter().map(|q| q.no).max().unwrap() + 1;
         c.pins.push(second);
@@ -4040,7 +4040,7 @@ mod tests {
         let mut p = crate::seed::new_project(ProjectTemplate::StartersSample);
         let rows = crate::listpages::bom_sheet_rows(&p);
         let art = rows.iter().find(|r| !r[2].is_empty()).unwrap()[2].clone();
-        let c = p.library.components.iter_mut().find(|c| c.part_number == art).unwrap();
+        let c = std::sync::Arc::make_mut(&mut p.library).components.iter_mut().find(|c| c.part_number == art).unwrap();
         c.descriptions.insert("de".into(), "Schütz".into());
         assert!(p.languages().contains("de"));
         assert!(!crate::listpages::bom_sheet_rows(&p).iter().any(|r| r.iter().any(|x| x == "Schütz")));
@@ -4173,8 +4173,8 @@ mod tests {
         sym.name = "E3:TESTSYM".into();
         c.gates.truncate(1);
         c.gates[0].symbol = sym.name.clone();
-        p.library.symbols.push(sym);
-        p.library.components.push(c.clone());
+        std::sync::Arc::make_mut(&mut p.library).symbols.push(sym);
+        std::sync::Arc::make_mut(&mut p.library).components.push(c.clone());
         let d = p.devices.values().next().unwrap().id;
         p.devices.get_mut(&d).unwrap().component = c.name.clone();
         p.devices.get_mut(&d).unwrap().comp_version = 1;
@@ -4189,7 +4189,7 @@ mod tests {
         // saved again: nothing to do; changed: replaced
         assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Same);
         assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], true), LibExportDone::default());
-        p.library.components.iter_mut().find(|x| x.name == "E3:TEST").unwrap().description = "changed".into();
+        std::sync::Arc::make_mut(&mut p.library).components.iter_mut().find(|x| x.name == "E3:TEST").unwrap().description = "changed".into();
         assert_eq!(p.library_export_rows(&lib, None).iter().find(|r| r.name == "E3:TEST").unwrap().state, LibState::Differs);
         assert_eq!(p.save_to_library(&mut lib, &[("E3:TEST".into(), 1)], false).replaced, 1);
         assert_eq!(lib.component("E3:TEST", 1).unwrap().description, "changed");
@@ -4324,9 +4324,9 @@ mod tests {
         let sym = lib.symbol("SOLENOID_VALVE").unwrap().clone();
         let c = symbolic_component(&sym);
         assert!(c.is_symbolic());
-        p.library.symbols.retain(|s| s.name != sym.name);
-        p.library.symbols.push(sym);
-        p.library.components.push(c.clone());
+        std::sync::Arc::make_mut(&mut p.library).symbols.retain(|s| s.name != sym.name);
+        std::sync::Arc::make_mut(&mut p.library).symbols.push(sym);
+        std::sync::Arc::make_mut(&mut p.library).components.push(c.clone());
         let before = crate::reports::bom(&p).rows.len();
         let dev = p.create_device(&c.name, 1).unwrap();
         let gid = p.device_gates(dev)[0].id;
@@ -4487,8 +4487,8 @@ mod shown_attr_tests {
             ],
             bounds: None,
         };
-        p.library.save_symbol(master_sym);
-        p.library.save_symbol(slave_sym);
+        std::sync::Arc::make_mut(&mut p.library).save_symbol(master_sym);
+        std::sync::Arc::make_mut(&mut p.library).save_symbol(slave_sym);
 
         // Non-positional explicit ref_slots: slot 1 -> gate 3, slot 2 -> gate 2
         let mut ref_slots = BTreeMap::new();
@@ -4555,7 +4555,7 @@ mod shown_attr_tests {
             parts: vec![],
             descriptions: Default::default(),
         };
-        p.library.save_component_version(comp.clone());
+        std::sync::Arc::make_mut(&mut p.library).save_component_version(comp.clone());
 
         let dev_id = p.create_device("REL_BI", 1).unwrap();
         for g in p.gates.values_mut().filter(|g| g.device == dev_id) {
@@ -4591,7 +4591,7 @@ mod shown_attr_tests {
 
         // Clearing ref_slots must fall back cleanly to positional order (slot 1 -> gate 2, slot 2 -> gate 3)
         let ci = p.library.components.iter().position(|c| c.name == "REL_BI" && c.version == 1).unwrap();
-        p.library.components[ci].gates[0].ref_slots.clear();
+        std::sync::Arc::make_mut(&mut p.library).components[ci].gates[0].ref_slots.clear();
         let d_fb = compute(&p);
         let texts_fb = crate::render::gate_texts(&p, &d_fb, p.gates.values().find(|g| g.device == dev_id && g.gate_no == 1).unwrap());
         let fb_at = |slot: u32| texts_fb.iter().find(|t| t.slot == slot).map(|t| t.text.clone()).unwrap_or_default();

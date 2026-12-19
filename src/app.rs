@@ -1881,12 +1881,12 @@ impl App {
             }
             self.project.import_component(&self.lib, &name, cur.version);
             if let Some(pos) = self.project.library.components.iter().position(|c| c.name == name && c.version == cur.version) {
-                self.project.library.components[pos] = cur.clone();
+                std::sync::Arc::make_mut(&mut self.project.library).components[pos] = cur.clone();
             }
             for g in &cur.gates {
                 if let Some(s) = self.lib.symbol(&g.symbol) {
                     if let Some(pos) = self.project.library.symbols.iter().position(|x| x.name == g.symbol) {
-                        self.project.library.symbols[pos] = s.clone();
+                        std::sync::Arc::make_mut(&mut self.project.library).symbols[pos] = s.clone();
                     }
                 }
                 if !old_gates.contains(&g.no) {
@@ -2365,10 +2365,10 @@ impl App {
         let comp = symbolic_component(&sym);
         let name = comp.name.clone();
         if self.project.library.symbol(&sym.name).is_none() {
-            self.project.library.symbols.push(sym);
+            std::sync::Arc::make_mut(&mut self.project.library).symbols.push(sym);
         }
         if self.project.library.component(&name, 1).is_none() {
-            self.project.library.components.push(comp);
+            std::sync::Arc::make_mut(&mut self.project.library).components.push(comp);
         }
         self.start_place_comp(&name, 1);
     }
@@ -3202,8 +3202,8 @@ pub(crate) fn draw_cached_image(painter: &egui::Painter, rect: Rect, img: &Embed
     }
     let high_res = high_res_images();
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&(img.width, img.height, high_res, img.rgba_hex.len()), &mut h);
-    std::hash::Hash::hash(&img.rgba_hex, &mut h);
+    // the image's own content hash: no pass over its pixels every frame
+    std::hash::Hash::hash(&(img.width, img.height, high_res, img.content_hash()), &mut h);
     let key = std::hash::Hasher::finish(&h);
     let id = egui::Id::NULL.with(("ohm_img_tex", key));
     let ctx = painter.ctx();
@@ -4900,7 +4900,7 @@ mod tests {
         // 6. Save custom copy into library + project and assign specifically to Sheet 1 while keeping original Utility untouched!
         let saved_custom = app.frame_ed.draft.clone();
         app.lib.save_frame(saved_custom.clone());
-        app.project.library.save_frame(saved_custom.clone());
+        std::sync::Arc::make_mut(&mut app.project.library).save_frame(saved_custom.clone());
         assert_eq!(app.resolve_frame_by_name("Utility").unwrap(), orig_utility);
 
         let cover_id = app.project.sheets.iter().find(|s| s.doc_type == DocType::Cover).unwrap().id;
@@ -5168,7 +5168,7 @@ mod tests {
         assert_eq!(crate::framedit::frames_from_text(&serde_json::to_string(&f).unwrap()).unwrap().len(), 1);
         assert!(crate::framedit::frames_from_text("{}").is_err());
         // a project on it still exports
-        app.project.library.frames.push(f.clone());
+        std::sync::Arc::make_mut(&mut app.project.library).frames.push(f.clone());
         app.project.frame = f;
         app.project.touch();
         app.refresh();
@@ -5887,7 +5887,7 @@ mod tests {
         let mut app = super::App::new(&ctx, None, None);
         let a3 = app.lib.frames.iter().find(|f| f.name == "DACI A3").cloned().expect("DACI A3 built in");
         let a1 = app.lib.frames.iter().find(|f| f.name == "DACI A1").cloned().expect("DACI A1 built in");
-        app.project.library.frames.push(a1);
+        std::sync::Arc::make_mut(&mut app.project.library).frames.push(a1);
         // a library linked before the frames existed gets them on load
         let mut old = crate::seed::library();
         old.frames.retain(|f| !f.name.starts_with("DACI"));
@@ -6036,8 +6036,8 @@ mod tests {
             parts: vec![],
             descriptions: Default::default(),
         };
-        p.library.save_symbol(symbol);
-        p.library.save_component_version(component);
+        std::sync::Arc::make_mut(&mut p.library).save_symbol(symbol);
+        std::sync::Arc::make_mut(&mut p.library).save_component_version(component);
         let devices = [p.create_device("ROUTE_DEVICE", 1).unwrap(), p.create_device("ROUTE_DEVICE", 1).unwrap()];
         let gates: Vec<_> = devices.iter().map(|d| p.device_gates(*d)[0].id).collect();
         for (gid, x) in [(gates[0], 0.0), (gates[1], 10.0)] {

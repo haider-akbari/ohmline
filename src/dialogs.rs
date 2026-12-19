@@ -571,7 +571,7 @@ impl App {
                             }
                         }
                         self.project.add_frame_attributes(&fdef);
-                        self.project.library.save_frame(fdef);
+                        std::sync::Arc::make_mut(&mut self.project.library).save_frame(fdef);
                     }
                     self.need_fit = true;
                 }

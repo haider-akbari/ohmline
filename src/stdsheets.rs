@@ -102,7 +102,7 @@ impl<'a> B<'a> {
         let c = self.at(cx, cy);
         let id = self.p.alloc();
         (dg.x, dg.y, dg.w, dg.h) = (c[0] - gw / 2.0, c[1] - gh / 2.0, gw, gh);
-        let im = SheetImage { id, sheet: self.sheet, x: dg.x, y: dg.y, w: gw, h: gh, name: sym.description.clone(), image: EmbeddedImage { width: 0, height: 0, rgba_hex: String::new() }, dxf: Some(dg), layer: Default::default() };
+        let im = SheetImage { id, sheet: self.sheet, x: dg.x, y: dg.y, w: gw, h: gh, name: sym.description.clone(), image: EmbeddedImage::empty(), dxf: Some(dg), layer: Default::default() };
         self.p.images.insert(id, im);
     }
 }
@@ -409,7 +409,7 @@ fn general_notes(p: &mut Project, sheet: Id) {
 /// diagrams, list of equipment and terminal diagrams.
 pub fn daci_panel_project(frame: FrameDef, lib: &Library) -> Project {
     let mut p = Project::new("Untitled");
-    p.library.save_frame(frame.clone());
+    std::sync::Arc::make_mut(&mut p.library).save_frame(frame.clone());
     p.frame = frame;
     // G58/G59: sheets counted per document, lists named as in the reference sets, references
     // to sheet and column

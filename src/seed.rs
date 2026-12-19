@@ -2261,7 +2261,7 @@ pub fn starters_project(lib: &Library) -> Project {
         for (k, v) in utility_attributes() {
             p.attributes.entry(k.to_string()).or_insert_with(|| v.to_string());
         }
-        p.library.save_frame(f.clone());
+        std::sync::Arc::make_mut(&mut p.library).save_frame(f.clone());
         p.frame = f;
     }
     for (k, v) in [
@@ -2618,7 +2618,7 @@ pub fn use_frame(p: &mut Project, f: FrameDef) {
     for s in p.sheets.iter_mut().filter(|s| s.frame_name.as_deref() == Some(old.as_str())) {
         s.frame_name = None;
     }
-    p.library.save_frame(f.clone());
+    std::sync::Arc::make_mut(&mut p.library).save_frame(f.clone());
     p.frame = f;
 }
 
@@ -2626,9 +2626,9 @@ pub fn use_frame(p: &mut Project, f: FrameDef) {
 pub fn project_from_template(t: &TemplateDef, frame: Option<FrameDef>) -> Project {
     let mut p = (*t.project).clone();
     p.name = "Untitled".into();
-    p.revisions.clear();
+    std::sync::Arc::make_mut(&mut p.revisions).clear();
     p.change_marks.clear();
-    p.library.templates.clear();
+    std::sync::Arc::make_mut(&mut p.library).templates.clear();
     if let Some(f) = frame {
         use_frame(&mut p, f);
     }

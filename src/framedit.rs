@@ -815,7 +815,7 @@ impl App {
             }
         }
         self.project.add_frame_attributes(&f);
-        self.project.library.save_frame(f.clone());
+        std::sync::Arc::make_mut(&mut self.project.library).save_frame(f.clone());
         self.project.frame = f.clone();
         self.project.touch();
         if f.paper != prev_paper || f.title_h != prev_th || f.template != prev_tpl {
@@ -1317,7 +1317,7 @@ impl App {
             self.checkpoint();
             // Save copy into library & project library immediately so it's selectable right away without touching original!
             self.lib.save_frame(base.clone());
-            self.project.library.save_frame(base);
+            std::sync::Arc::make_mut(&mut self.project.library).save_frame(base);
             self.save_library();
             self.project.touch();
             self.frame_ed.status = format!("Opened '{src_name}' as new copy '{copy_name}' (original preserved)");
@@ -1331,7 +1331,7 @@ impl App {
             let name = f.name.clone();
             self.checkpoint();
             self.lib.save_frame(f.clone());
-            self.project.library.save_frame(f);
+            std::sync::Arc::make_mut(&mut self.project.library).save_frame(f);
             self.save_library();
             self.project.touch();
             self.frame_ed.status = format!("Saved plot frame '{name}' to library");
@@ -1351,7 +1351,7 @@ impl App {
             let fname = f.name.clone();
             self.checkpoint();
             self.lib.save_frame(f.clone());
-            self.project.library.save_frame(f.clone());
+            std::sync::Arc::make_mut(&mut self.project.library).save_frame(f.clone());
             self.save_library();
             self.project.add_frame_attributes(&f);
             if let Some(sh) = self.project.sheets.iter_mut().find(|s| s.id == cur_sheet_id) {

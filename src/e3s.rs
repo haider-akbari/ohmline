@@ -450,7 +450,7 @@ struct SymInfo {
 fn stub_symbol(p: &mut Project, raw: &str) -> String {
     let name = format!("E3:{}", raw.replace('\u{b6}', " "));
     if p.library.symbol(&name).is_none() {
-        p.library.symbols.push(SymbolDef { name: name.clone(), version: 1, class: "E3 import".into(), description: "Not placed in the drawing".into(), kind: SymKind::Normal, graphics: vec![], nodes: vec![], texts: vec![], bounds: None });
+        std::sync::Arc::make_mut(&mut p.library).symbols.push(SymbolDef { name: name.clone(), version: 1, class: "E3 import".into(), description: "Not placed in the drawing".into(), kind: SymKind::Normal, graphics: vec![], nodes: vec![], texts: vec![], bounds: None });
     }
     name
 }
@@ -559,7 +559,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
     let stem = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let stem = stem.strip_suffix(".e3s").or_else(|| stem.strip_suffix(".E3S")).unwrap_or(stem);
     let mut p = Project::new(stem);
-    p.library = lib;
+    p.library = lib.into();
     // E³ draws every line 0.1 mm wide
     p.settings.line_weight = 0.4;
     p.settings.text_width = TEXT_W;
@@ -972,7 +972,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                     comp_name = format!("{base} ({n})");
                 }
                 None => {
-                    p.library.components.push(ComponentDef { name: comp_name.clone(), ..comp.clone() });
+                    std::sync::Arc::make_mut(&mut p.library).components.push(ComponentDef { name: comp_name.clone(), ..comp.clone() });
                     break;
                 }
             }
@@ -1117,7 +1117,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let cname = format!("E3:{sname}");
         if p.library.component(&cname, 1).is_none() {
             let n = syms[&db.u(y, 60)].nodes.len() as u32;
-            p.library.components.push(ComponentDef {
+            std::sync::Arc::make_mut(&mut p.library).components.push(ComponentDef {
                 name: cname.clone(),
                 version: 1,
                 status: VersionStatus::Current,
@@ -1190,8 +1190,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 let all: Vec<u32> = frame_placed.iter().copied().filter(|&z| db.u(z, 60) == st).collect();
                 let f = build_frame(&db, &all, pg, &texts_of, &mut frame_texts);
                 let n = f.name.clone();
-                p.library.frames.retain(|x| x.name != n);
-                p.library.frames.push(f);
+                std::sync::Arc::make_mut(&mut p.library).frames.retain(|x| x.name != n);
+                std::sync::Arc::make_mut(&mut p.library).frames.push(f);
                 frames.insert(st, n.clone());
                 n
             }
@@ -1569,8 +1569,8 @@ let ttype = |t: u32| db.u(t, 40) & 0xffff;
         texts.push(TextSlot { ttype: TextType::SheetRef, x: at[0], y: at[1], h: 2.5, align, node: None, text: String::new(), vertical: false });
     }
     let desc = c.attrs.get(&st).and_then(|v| v.iter().find(|(n, _)| n == "Description")).map(|x| x.1.clone()).unwrap_or_default();
-    p.library.symbols.retain(|s| s.name != name);
-    p.library.symbols.push(SymbolDef {
+    std::sync::Arc::make_mut(&mut p.library).symbols.retain(|s| s.name != name);
+    std::sync::Arc::make_mut(&mut p.library).symbols.push(SymbolDef {
         name: name.clone(),
         version: 1,
         class: "E3 import".into(),
