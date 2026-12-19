@@ -71,16 +71,33 @@ session did; this file says what is left.
 | 12 | Production readiness | 3 |
 | 13 | Bugs | S1, S2 to check; S3 open |
 
-**Next features, in order** (consensus of the reference audit, §6, and the delivery order of §4/§5):
+**Work order by risk and importance** (agreed 19 Dec 2026; work top to bottom, tick the status here).
+Risk first: anything that can put wrong data on an issued drawing, lose work or leak a customer's files;
+then what users hit every day; then documents a customer set needs; then the rest.
 
-1. NC pins and pin equivalence — spare PLC channels stop flooding Verify (C.23, E.14; take G153).
-2. Recent Files (G85), then Print Setup with fit and tiling (G131).
-3. Shared bulk-table widget: column chooser, Boolean filter, fill-down; editable Sheet and Connection tables (G87, G100, G123).
-4. Library cable types and Insert ▸ Cable; library New from / Delete / Where used (G41, G89, G121).
-5. Swap Symbol and attribute text nodes inside symbols (G136, G93); signal Place / Format / classes (G92).
-6. Terminals: Cable / Jumper sort, internal / external override, jumper levels, Generate Jumpers (G152).
-7. Drawing clipboard for texts, shapes, images and fields alone; Cut External (G84, G117).
-8. ELCAD report layouts: List of Device, connection table, column layouts (G60–G62), then G63–G74.
+| # | Tier | Item | IDs | Why here | Status |
+|---|---|---|---|---|---|
+| 1 | Risk | Duplicate designation at the same =/+ through the Device tab; case-only duplicates (`-k1` / `-K1`) | S1, S2 | Two devices with one name give a wrong BOM, wiring and terminal plan | To check, then fix |
+| 2 | Risk | Customer `.e3s` and PDF still in git history (removed in #72) | §12 | Confidentiality; needs a history rewrite of `main` that only the owner can approve | Owner decision |
+| 3 | Risk | NC pins and pin equivalence: deliberately unused pins stop raising "not connected" | C.23, E.14 (G153) | Hundreds of spare-pin warnings hide the real open connections in Verify | Open |
+| 4 | Risk | Wire-number acceptance test set (unique per conductor in every mode, branches, options, cross-sheet, crowded labels, panel CSV once each) | §8 | Ferrules and panel wiring are built from these numbers; N1–N6 fixed without a full regression set | Open |
+| 5 | Risk | Desktop build tried by hand for the recent features (file dialogs, DXF / SVG export, Replace, Paste Extended, Attribute Text) and an exported DXF opened in AutoCAD / BricsCAD | G110, G81 | Every change must work in both builds; only the web app was tried | Open |
+| 6 | Risk | Command scope: sheet context menu Terminal Table; desktop / web interaction check of export and print scope | G81 | A wrong scope can issue the wrong sheets | Partial |
+| 7 | Risk | Placeholder designations (many `-X..` of other panels) are renamed by the clash rule | G67 | Silent renames of names the designer typed on purpose | To check |
+| 8 | Risk | Revision compare: split / merged segments show as changes | R5 | False change clouds on an issued revision | Partial |
+| 9 | Daily | Recent Files (desktop MRU; web with re-permission) | G85 | Opened every day | Open |
+| 10 | Daily | Small "connect" fixes to existing handlers: Assign Options, Insert Cable / Cables report, Save Components scope, View ▸ Refresh label and disk reload | G88, G89, G86, G105 | Cheap; menus currently promise more or less than they do | Open |
+| 11 | Daily | Reconnect connection, Connect open end; right-click mode menus (finish, cancel, corner, back) | G96, G98 | Editing wires is the most frequent drafting task | Open |
+| 12 | Daily | Verify: jump and zoom to each finding with a repair hint; check levels per check (after #3) | §10, HA9 | Makes the check list usable before issue | Partial |
+| 13 | Daily | Shared bulk-table widget: editable Sheet and Connection tables, column chooser, filter, fill-down | G87, G100, G123 | Bulk edits instead of one dialog per object | Open |
+| 14 | Daily | Print Setup with fit and tiling; print / export as one review flow | G131, §10 | Every issue ends in print or PDF | Open |
+| 15 | Daily | Library cable types, Insert ▸ Cable; library New from / Delete / Where used | G41, G89, G121 | Cables are on most panels | Open |
+| 16 | Documents | ELCAD set reports: List of Device, connection-table layout, report column layouts (incl. BOM layout) | G60, G61, G62, G18 | P1 to issue a set of that kind (U20) | Open |
+| 17 | Documents | Swap Symbol, attribute text nodes in symbols, signal Place / Format / classes | G136, G93, G92 | Finishes the partly done E³ features | Partial |
+| 18 | Documents | Terminals: Cable / Jumper sort, internal / external override, jumper levels, Generate Jumpers | G152 | Terminal plans for the panel shop | Partial |
+| 19 | Documents | ELCAD drawing details G63–G74 (title fields, legend, junction style, wire marks, test blocks, cam tables, column headings, side strip, device-sheet reference) | G63–G74 | House-style parity | Open |
+| 20 | Rest | Drawing clipboard for texts / shapes / images / fields, Cut External; remaining §4 P2 rows; §6 P2–P3 rows; connectivity speed at 500 sheets | G84, G117, §4, §6, §12 | Convenience and scale | Open |
+| 21 | Decide | Module rows (panel 3D, fluid, formboard, multi-user, DBE, variants) and §7 panel slot model | §4 "Module", HA26–HA37 | Need a product decision before any code | Owner decision |
 
 **Delivery order of the menu and tree registers (§4, §5):**
 
