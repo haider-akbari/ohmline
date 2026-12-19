@@ -341,6 +341,7 @@ impl App {
             Cmd::Properties if self.tree_focus && self.start_tree_rename(ctx) => {}
             Cmd::Properties if has_sheet => self.open_props_for_sel(),
             Cmd::Search => self.show_search = true,
+            Cmd::Replace => self.show_replace = true,
             Cmd::ResetHighlight => self.clear_highlight(),
             Cmd::Refresh => {
                 self.project.touch();
@@ -2643,6 +2644,60 @@ impl App {
                 self.hi_nets.insert(k);
             }
             self.show_search = open;
+        }
+        if self.show_replace {
+            let mut open = true;
+            let mut replace = false;
+            let mut goto: Option<Id> = None;
+            crate::dialog::Dialog::new("Replace").open(&mut open).default_width(520.0).resizable(true).show(ctx, |ui| {
+                egui::Grid::new("replace_fields").num_columns(2).show(ui, |ui| {
+                    ui.label("Find what");
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.replace_find).desired_width(360.0));
+                    // Focus Find what on opening, but never take focus away from Replace with.
+                    if self.replace_find.is_empty() && ui.ctx().memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                    ui.end_row();
+                    ui.label("Replace with");
+                    ui.add(egui::TextEdit::singleline(&mut self.replace_with).desired_width(360.0));
+                    ui.end_row();
+                });
+                let o = &mut self.replace_opts;
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut o.match_case, "Match case");
+                    ui.checkbox(&mut o.whole_word, "Whole word");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Look in:");
+                    ui.checkbox(&mut o.texts, "Free texts");
+                    ui.checkbox(&mut o.sheets, "Sheet titles and attributes");
+                    ui.checkbox(&mut o.devices, "Device functions, symbol texts and attributes");
+                    ui.checkbox(&mut o.project, "Project attributes");
+                });
+                ui.label(egui::RichText::new("Designations, wire numbers and cross-references are derived: rename or renumber them instead.").small().weak());
+                ui.separator();
+                let hits = if self.replace_find.is_empty() { vec![] } else { self.project.replace_preview(&self.replace_find, &self.replace_with, &self.replace_opts) };
+                ui.label(format!("{} texts would change", hits.len()));
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    for h in hits.iter().take(300) {
+                        let r = ui.selectable_label(false, format!("{}:  {}  →  {}", h.what, h.before, h.after));
+                        if r.clicked() {
+                            goto = h.sheet;
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.add_enabled(!hits.is_empty(), egui::Button::new("Replace All")).clicked() {
+                    replace = true;
+                }
+            });
+            if let Some(s) = goto {
+                self.goto_sheet(s);
+            }
+            if replace {
+                self.replace_texts();
+            }
+            self.show_replace = open;
         }
         if self.show_coords {
             let mut open = true;

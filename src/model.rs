@@ -439,6 +439,10 @@ impl EmbeddedImage {
         Some(Self::with_bytes(width, height, v))
     }
     /// The pixels, or None when they do not match the size.
+    /// The picture as base64 PNG (made once and shared), empty if it cannot be encoded (G134).
+    pub fn png_base64(&self) -> String {
+        self.png.get_or_init(|| encode_png(self.width, self.height, &self.rgba).map(|b| base64_encode(&b)).unwrap_or_default()).clone()
+    }
     pub fn to_rgba(&self) -> Option<Vec<u8>> {
         self.rgba_bytes().map(|b| b.to_vec())
     }
@@ -1874,10 +1878,12 @@ pub enum ReportKind {
     Cables,
     /// G42: panel wire list with duct route and cut length
     WireList,
+    /// Pin Table (E3 View ▸ Pin Table): every placed pin with its signal and where it goes
+    Pins,
 }
 
 impl ReportKind {
-    pub const ALL: [ReportKind; 8] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes, ReportKind::Cables, ReportKind::WireList];
+    pub const ALL: [ReportKind; 9] = [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Changes, ReportKind::Cables, ReportKind::WireList, ReportKind::Pins];
     pub fn title(self) -> &'static str {
         match self {
             ReportKind::Contents => "Table Of Contents",
@@ -1888,6 +1894,7 @@ impl ReportKind {
             ReportKind::Changes => "Modification List",
             ReportKind::Cables => "Cable List",
             ReportKind::WireList => "Panel Wire List",
+            ReportKind::Pins => "Pin List",
         }
     }
     /// Sheet-name prefix used for generated pages.
@@ -1901,6 +1908,7 @@ impl ReportKind {
             ReportKind::Changes => "ML",
             ReportKind::Cables => "CBL",
             ReportKind::WireList => "WL",
+            ReportKind::Pins => "PL",
         }
     }
 }
@@ -1947,7 +1955,7 @@ impl ReportKind {
             ReportKind::Contents | ReportKind::Changes => "A",
             ReportKind::Bom | ReportKind::Devices => "T",
             ReportKind::Terminals => "V",
-            ReportKind::Connections | ReportKind::Cables | ReportKind::WireList => "X",
+            ReportKind::Connections | ReportKind::Cables | ReportKind::WireList | ReportKind::Pins => "X",
         }
     }
 }
@@ -7213,6 +7221,125 @@ pub fn today() -> String {
 /// Search filter (G21): with `*` (any text) or `?` (one character) the pattern must match the
 /// whole text, as in the original's database search ("*contactor*"); without them it is a
 /// plain "contains". Case is ignored.
+/// What Edit ▸ Replace… looks through and how it matches (E3 Edit ▸ Replace).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplaceOpts {
+    pub match_case: bool,
+    pub whole_word: bool,
+    /// free texts on the sheets
+    pub texts: bool,
+    /// sheet titles and sheet attribute entries
+    pub sheets: bool,
+    /// device function texts, per-symbol texts and device attribute values
+    pub devices: bool,
+    /// project attribute values (title block)
+    pub project: bool,
+}
+
+impl Default for ReplaceOpts {
+    fn default() -> Self {
+        ReplaceOpts { match_case: false, whole_word: false, texts: true, sheets: true, devices: true, project: true }
+    }
+}
+
+/// One text Replace would change: what it belongs to, the sheet to jump to, before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplaceHit {
+    pub what: String,
+    pub sheet: Option<Id>,
+    pub before: String,
+    pub after: String,
+}
+
+/// `s` with every occurrence of `find` replaced, or None when there is none. Case-insensitive
+/// unless `match_case`; with `whole_word` only where letters and digits do not continue the word.
+pub fn replace_text(s: &str, find: &str, with: &str, match_case: bool, whole_word: bool) -> Option<String> {
+    if find.is_empty() {
+        return None;
+    }
+    let hay: Vec<char> = s.chars().collect();
+    let pat: Vec<char> = find.chars().collect();
+    let same = |a: char, b: char| if match_case { a == b } else { a == b || a.to_lowercase().eq(b.to_lowercase()) };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut n) = (0, 0);
+    while i < hay.len() {
+        let fits = i + pat.len() <= hay.len()
+            && pat.iter().enumerate().all(|(k, &c)| same(hay[i + k], c))
+            && (!whole_word || ((i == 0 || !word(hay[i - 1])) && (i + pat.len() == hay.len() || !word(hay[i + pat.len()]))));
+        if fits {
+            out.push_str(with);
+            i += pat.len();
+            n += 1;
+        } else {
+            out.push(hay[i]);
+            i += 1;
+        }
+    }
+    (n > 0).then_some(out)
+}
+
+impl Project {
+    /// Every text Edit ▸ Replace… would change, in drawing order (sheets, then devices, then the
+    /// project). Derived texts (designations, wire numbers, cross-references) are not texts of
+    /// their own and are left alone; rename devices or renumber for those.
+    pub fn replace_preview(&self, find: &str, with: &str, o: &ReplaceOpts) -> Vec<ReplaceHit> {
+        let mut c = self.clone();
+        c.replace_all(find, with, o)
+    }
+
+    /// Replace in every text the options cover; returns what changed. The caller checkpoints
+    /// first and touches the project after.
+    pub fn replace_all(&mut self, find: &str, with: &str, o: &ReplaceOpts) -> Vec<ReplaceHit> {
+        let mut hits = vec![];
+        let mut go = |what: String, sheet: Option<Id>, v: &mut String| {
+            if let Some(after) = replace_text(v, find, with, o.match_case, o.whole_word) {
+                hits.push(ReplaceHit { what, sheet, before: v.clone(), after: after.clone() });
+                *v = after;
+            }
+        };
+        let sheet_name: BTreeMap<Id, String> = self.sheets.iter().map(|s| (s.id, s.name.clone())).collect();
+        if o.sheets {
+            for sh in &mut self.sheets {
+                go(format!("Sheet {} title", sh.name), Some(sh.id), &mut sh.title);
+                for a in self.sheet_attrs.get_mut(&sh.id).into_iter().flatten() {
+                    go(format!("Sheet {} attribute {}", sh.name, a.name), Some(sh.id), &mut a.value);
+                }
+            }
+        }
+        if o.texts {
+            for t in self.texts.values_mut() {
+                let name = sheet_name.get(&t.sheet).cloned().unwrap_or_default();
+                go(format!("Text on sheet {name}"), Some(t.sheet), &mut t.text);
+            }
+        }
+        if o.devices {
+            let first_sheet: BTreeMap<Id, Id> = self.gates.values().filter_map(|g| Some((g.device, g.sheet?))).collect();
+            for d in self.devices.values_mut() {
+                let at = first_sheet.get(&d.id).copied();
+                let name = d.name.clone();
+                go(format!("{name} function"), at, &mut d.function);
+                for (k, v) in d.attributes.iter_mut() {
+                    go(format!("{name} attribute {k}"), at, v);
+                }
+            }
+            let names: BTreeMap<Id, String> = self.devices.values().map(|d| (d.id, d.name.clone())).collect();
+            for g in self.gates.values_mut() {
+                let name = names.get(&g.device).cloned().unwrap_or_default();
+                for v in g.texts.values_mut() {
+                    go(format!("{name} symbol text"), g.sheet, v);
+                }
+            }
+        }
+        if o.project {
+            for (k, v) in self.attributes.iter_mut() {
+                go(format!("Project attribute {k}"), None, v);
+            }
+        }
+        hits
+    }
+}
+
 pub fn text_matches(text: &str, pattern: &str) -> bool {
     let t: Vec<char> = text.to_lowercase().chars().collect();
     let p: Vec<char> = pattern.trim().to_lowercase().chars().collect();

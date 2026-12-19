@@ -27,19 +27,19 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
-    "src/menus.rs": (69, 65),
-    "src/trees.rs": (67, 23),
+    "src/menus.rs": (66, 62),
+    "src/trees.rs": (61, 21),
     "src/panels.rs": (4, 4),
 }
-EXPECTED_TOTAL = (140, 85)
+EXPECTED_TOTAL = (131, 80)
 EXPECTED_EMPTY = (0, 0)
 EXPECTED_ACTIVE = 55
 EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 1}
 EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
-    ("src/menus.rs", "menu_bar"): (61, 60),
+    ("src/menus.rs", "menu_bar"): (58, 57),
     ("src/menus.rs", "e3_context_menu"): (8, 8),
-    ("src/trees.rs", "flatten"): (43, 19),
+    ("src/trees.rs", "flatten"): (37, 17),
     ("src/trees.rs", "device_menu"): (10, 10),
     ("src/trees.rs", "strip_node"): (14, 9),
     ("src/panels.rs", "signal_row"): (4, 4),
@@ -99,7 +99,6 @@ LABEL_ISSUES = {
     "3D Preview Window": "G107",
     "<Recent Files>": "G85",
     "Adjust Segment Length": "G106",
-    "As Image...": "G134",
     "Assembly Properties...": "G93",
     "Assign Options...": "G88",
     "Attribute Text...": "G93",
@@ -119,14 +118,11 @@ LABEL_ISSUES = {
     "Dimension": "G95",
     "Dimension Properties...": "G95",
     "Drawing Export... (writer not implemented)": "G103",
-    "DXF/DWG Export... (not implemented; DXF import only)": "G103",
     "Dynamic Symbol": "G135",
     "E3 Project (.e3s) Export... (writer not implemented)": "G103",
-    "Export DXF/DWG... (not implemented; DXF import only)": "G103",
     "Export Drawing... (writer not implemented)": "G103",
     "Export Report to Access...": "G116",
     "Export Report to Word...": "G116",
-    "Export as Image...": "G134",
     "File...": "G115",
     "Fluid Settings...": "G106",
     "Group Objects": "G94",  # trees.rs is overridden to G114
@@ -149,7 +145,6 @@ LABEL_ISSUES = {
     "Open Referenced Sheets Read-Only": "G85",
     "Open read only": "G85",
     "Paste Extended": "G84",
-    "Pin Table": "G87",
     "Place": "G92",
     "Place New Device View...": "G91",
     "Previous Sheet": "G117",

@@ -4,6 +4,29 @@ Updated 19 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
+### E³ Reference Manual audit and first features (first on `claude/ecstatic-newton-dwioqc`, finished on `claude/sharp-darwin-t678ax`, 19 Dec 2026)
+
+All 933 pages of the E³ Reference Manual were read and compared with Ohmline; findings are in
+[20_E3_REFERENCE_AUDIT/](20_E3_REFERENCE_AUDIT/README.md) (README has the consensus priority list).
+Built on this branch, each with tests (`cargo test --bins --examples` passes: 248 + 150 + 142 + 142):
+
+| What | Where | Tests |
+|---|---|---|
+| DXF export (R12/AC1009, mm, Arial style, layer per colour, one file per sheet) : File ▸ Export ▸ DXF, sheet/folder/project tree ▸ Export DXF (G103) | `src/drawexport.rs` `DxfPen`, `sheets_dxf`; `app.rs` `export_drawing`, `DrawFormat`; `trees.rs` `SheetCmd::Draw` | `g103_*` (re-imports through `dxf.rs`) |
+| SVG export (sheet in mm, embedded images) : File ▸ Export ▸ As Image (SVG), tree ▸ Export as Image (SVG) (G134) | `drawexport.rs` `SvgPen`, `sheet_svg`; `model.rs` `EmbeddedImage::png_base64`; `web.rs` `write_folder_as` | `g134_*` |
+| Pin Table / Pin List report (`ReportKind::Pins`): View ▸ Pin Table, Tools ▸ Reports Open/Sheet/ASCII, CSV (G127) | `reports.rs` `pins`; `model.rs` ReportKind | `g127_*` |
+| Edit ▸ Replace… (Ctrl+H): free texts, sheet titles/attributes, device functions/symbol texts/attributes, project attributes; match case, whole word; preview; one undo step (E³ Edit ▸ Replace, G136 text part) | `model.rs` `replace_text`, `ReplaceOpts`, `Project::replace_all/preview`; `input.rs` Replace window; `keymap.rs` `Cmd::Replace`; `app.rs` `replace_texts` | `g136_*` (in `drawexport.rs` test module; move to `engine.rs` if preferred) |
+
+**Follow-up done on `claude/sharp-darwin-t678ax`:**
+1. Menu audit script counts and crosswalk updated, doc 18 appendix regenerated; `--check` passes.
+2. Web build run. In the web app (headless Chromium): File ▸ Export shows DXF and As Image (SVG); both download, the DXF has R12 entities with an Arial style, and the SVG renders at paper size. Edit ▸ Replace and Ctrl+H open it; a replace of CONVEYOR → PUMP previewed and changed 4 texts. Fixed there: while *Find what* was empty the window pulled focus back to it every frame, so *Replace with* could not be filled first.
+3. Rows G103, G127, G134, G136 updated in docs 11 and 18 (still open: DWG, PNG, component/symbol Replace).
+
+**Still not done:** open an exported DXF in AutoCAD or BricsCAD; try the desktop build interactively; undo of Replace was checked only by its test.
+
+**Next features** (from the audit's consensus list, in order): signal naming / Change Signals on Selected Pins (G92), terminal sort without renumbering, Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
+
+
 - Step 4 (PR open, not merged): tree clipboard. Ctrl+X / C / V (and the menus) in the Sheets tree copy or move sheets; a copy brings its whole drawing with new devices. In the Devices tree, Copy pastes unplaced copies into a folder, Cut moves devices. Open: Paste Extended, Cut External, the drawing clipboard for texts / shapes / images / fields.
 - Known gaps from PR #68: kept pin signal names are not shown in the UI; G82 only relabelled; desktop app not tried.
 
