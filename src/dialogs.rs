@@ -847,7 +847,7 @@ impl App {
                         ui.end_row();
                         ui.label("List sheet names");
                         ui.horizontal_wrapped(|ui| {
-                            for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Cables] {
+                            for k in [ReportKind::Contents, ReportKind::Bom, ReportKind::Devices, ReportKind::Terminals, ReportKind::Connections, ReportKind::Cables, ReportKind::Pins] {
                                 let mut v = p.settings.report_prefixes.get(&k).cloned().unwrap_or_default();
                                 let hint = if k == ReportKind::Terminals { format!("{}.", p.settings.terminal_plan_prefix) } else { format!("{}.", k.prefix()) };
                                 ui.label(k.title());

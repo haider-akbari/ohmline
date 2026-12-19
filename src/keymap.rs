@@ -47,6 +47,7 @@ pub enum Cmd {
     Settings,
     Properties,
     Search,
+    Replace,
     ResetHighlight,
     Refresh,
     HighlightSignal,
@@ -60,7 +61,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 46] = [
+    pub const ALL: [Cmd; 47] = [
         Cmd::Connect,
         Cmd::BatchConnect,
         Cmd::WireCorner,
@@ -84,6 +85,7 @@ impl Cmd {
         Cmd::Settings,
         Cmd::Properties,
         Cmd::Search,
+        Cmd::Replace,
         Cmd::ResetHighlight,
         Cmd::Refresh,
         Cmd::HighlightSignal,
@@ -147,6 +149,7 @@ impl Cmd {
             Cmd::Settings => "Project settings",
             Cmd::Properties => "Properties of the selection",
             Cmd::Search => "Search…",
+            Cmd::Replace => "Replace…",
             Cmd::ResetHighlight => "Reset highlight",
             Cmd::Refresh => "Refresh",
             Cmd::HighlightSignal => "Highlight signal",
@@ -202,6 +205,7 @@ impl Cmd {
             Cmd::Settings => vec![k(Key::S)],
             Cmd::Properties => vec![k(Key::F2)],
             Cmd::Search => vec![k(Key::F3), c(Key::F)],
+            Cmd::Replace => vec![c(Key::H)],
             Cmd::ResetHighlight => vec![s(Key::F3), s(Key::F6)],
             Cmd::Refresh => vec![k(Key::F5)],
             Cmd::HighlightSignal => vec![k(Key::F6)],

@@ -145,10 +145,13 @@ impl App {
                 });
                 ui.menu_button("Export", |ui| {
                     planned(ui, "Drawing Export... (writer not implemented)", "");
-                    planned(ui, "DXF/DWG Export... (not implemented; DXF import only)", "");
+
                     planned(ui, "E3 Project (.e3s) Export... (writer not implemented)", "");
                     if item(ui, "PDF...", "", true) {
                         self.export_pdf();
+                    }
+                    if item(ui, "DXF (AutoCAD R12)...", "", !self.project.sheets.is_empty()) {
+                        self.export_drawing(crate::app::DrawFormat::Dxf, None);
                     }
                     if item(ui, "Lists as CSV...", "", true) {
                         self.export_csv();
@@ -156,7 +159,9 @@ impl App {
                     if item(ui, "Wire List for Panel Builder (CSV)...", "", true) {
                         self.export_panel_wiring();
                     }
-                    planned(ui, "As Image...", "");
+                    if item(ui, "As Image (SVG)...", "", !self.project.sheets.is_empty()) {
+                        self.export_drawing(crate::app::DrawFormat::Svg, None);
+                    }
                 });
                 ui.separator();
                 if item(ui, "Print...", &crate::keymap::label(crate::keymap::Cmd::Print), true) {
@@ -249,6 +254,9 @@ impl App {
                 if item(ui, "Search...", "F3", true) {
                     self.show_search = true;
                 }
+                if item(ui, "Replace...", &crate::keymap::label(crate::keymap::Cmd::Replace), true) {
+                    self.show_replace = true;
+                }
                 if item(ui, "Reset Highlight", "Shift+F3", !self.hi_nets.is_empty() || !self.hi_gates.is_empty()) {
                     self.clear_highlight();
                 }
@@ -338,7 +346,9 @@ impl App {
                 if item(ui, "Sheet Table", "", true) {
                     self.open_report(ReportKind::Contents);
                 }
-                planned(ui, "Pin Table", "");
+                if item(ui, "Pin Table", "", true) {
+                    self.open_report(ReportKind::Pins);
+                }
                 if item(ui, "Connection Table", "", true) {
                     self.open_report(ReportKind::Connections);
                 }

@@ -277,6 +277,42 @@ pub fn wires(p: &Project, d: &Derived) -> Table {
     Table { title: "Connection list", header: vec!["Wire no.", "Signal", "From", "To", "Colour", "Cross-section", "Sheet"], rows }
 }
 
+/// Pin Table (E3 View ▸ Pin Table): every placed pin of every device, with its signal, the pins
+/// its wires go to, the wire numbers and where it is drawn. Signal references are left out (they
+/// are not parts). Sorted by device designation, then pin.
+pub fn pins(p: &Project, d: &Derived) -> Table {
+    let mut rows: Vec<((String, u64, String), u32, Vec<String>)> = vec![];
+    for (i, pp) in d.pins.iter().enumerate() {
+        let Some(dev) = p.devices.get(&pp.device) else { continue };
+        if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+            continue;
+        }
+        let mut to: Vec<String> = vec![];
+        let mut numbers: Vec<String> = vec![];
+        for &ci in d.conductors_of_pin.get(&i).map(|v| v.as_slice()).unwrap_or(&[]) {
+            let c = &d.conductors[ci];
+            let other = if c.ends[0] == Some(i) { c.ends[1] } else { c.ends[0] };
+            to.push(other.map(|o| pin_label(p, d, o)).unwrap_or_else(|| "open".into()));
+            if !c.number.is_empty() && !numbers.contains(&c.number) {
+                numbers.push(c.number.clone());
+            }
+        }
+        let signal = d.pot_of_pin.get(i).and_then(|&k| d.potentials.get(k)).map(|x| x.signal.clone()).unwrap_or_default();
+        let name = p.designation(dev);
+        rows.push((
+            natural_key(&name),
+            pp.pin_no,
+            vec![name, p.pin_name(dev, pp.pin_no), signal, to.join(", "), numbers.join(", "), dev.component.clone(), pin_place(p, d, i)],
+        ));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    Table {
+        title: "Pin list",
+        header: vec!["Device", "Pin", "Signal", "Connected to", "Wire no.", "Component", "Place"],
+        rows: rows.into_iter().map(|r| r.2).collect(),
+    }
+}
+
 /// Wire list for the panel builder: the wires inside each panel (=HLA +location), both ends at
 /// a device pin there, sorted device by device so they can be wired in turn. Wires that leave
 /// the location go by cable and are in the cable and terminal lists instead.
@@ -526,6 +562,7 @@ pub fn table(p: &Project, d: &Derived, kind: ReportKind) -> Table {
         ReportKind::Changes => changes(p),
         ReportKind::Cables => crate::wiring::cable_table(p),
         ReportKind::WireList => panel_wiring(p, d),
+        ReportKind::Pins => pins(p, d),
     }
 }
 
@@ -811,5 +848,50 @@ impl ReachIndex {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod pin_table_tests {
+    use super::*;
+
+    #[test]
+    fn g127_pin_table_lists_every_placed_part_pin_with_its_signal_and_far_end() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let d = crate::engine::compute(&p);
+        let t = pins(&p, &d);
+        let part_pins = d
+            .pins
+            .iter()
+            .filter(|pp| p.devices.get(&pp.device).is_some_and(|dv| p.device_comp(dv).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true)))
+            .count();
+        assert!(part_pins > 0);
+        assert_eq!(t.rows.len(), part_pins, "one row per placed part pin");
+        assert_eq!(t.header.len(), t.rows[0].len());
+        // every wired pin names the pin at the other end of each of its wires, and that pin's
+        // row names this one back
+        let mut checked = 0;
+        for (ci, c) in d.conductors.iter().enumerate() {
+            let [Some(a), Some(b)] = c.ends else { continue };
+            let (la, lb) = (pin_label(&p, &d, a), pin_label(&p, &d, b));
+            if la.starts_with('→') || lb.starts_with('→') {
+                continue;
+            }
+            // a terminal has two connection points with one pin name: any of its rows
+            let rows_of = |i: usize| {
+                let dev = &p.devices[&d.pins[i].device];
+                t.rows.iter().filter(|r| r[0] == p.designation(dev) && r[1] == p.pin_name(dev, d.pins[i].pin_no)).cloned().collect::<Vec<_>>()
+            };
+            assert!(rows_of(a).iter().any(|r| r[3].contains(&lb)), "conductor {ci}: {la} goes to {lb}");
+            assert!(rows_of(b).iter().any(|r| r[3].contains(&la)), "conductor {ci}: {lb} goes to {la}");
+            let sig = &d.potentials[c.potential].signal;
+            assert!(rows_of(a).iter().all(|r| &r[2] == sig));
+            checked += 1;
+        }
+        assert!(checked > 5, "{checked} conductors checked");
+        // sorted by device then pin
+        let keys: Vec<_> = t.rows.iter().map(|r| natural_key(&r[0])).collect();
+        assert!(keys.windows(2).all(|w| w[0] <= w[1]));
     }
 }
