@@ -2653,7 +2653,8 @@ impl App {
                 egui::Grid::new("replace_fields").num_columns(2).show(ui, |ui| {
                     ui.label("Find what");
                     let r = ui.add(egui::TextEdit::singleline(&mut self.replace_find).desired_width(360.0));
-                    if !r.has_focus() && self.replace_find.is_empty() {
+                    // Focus Find what on opening, but never take focus away from Replace with.
+                    if self.replace_find.is_empty() && ui.ctx().memory(|m| m.focused().is_none()) {
                         r.request_focus();
                     }
                     ui.end_row();

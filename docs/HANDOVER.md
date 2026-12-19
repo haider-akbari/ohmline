@@ -4,7 +4,7 @@ Updated 19 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
-### E³ Reference Manual audit and first features (branch `claude/ecstatic-newton-dwioqc`, 19 Dec 2026, not merged, no PR yet)
+### E³ Reference Manual audit and first features (first on `claude/ecstatic-newton-dwioqc`, finished on `claude/sharp-darwin-t678ax`, 19 Dec 2026)
 
 All 933 pages of the E³ Reference Manual were read and compared with Ohmline; findings are in
 [20_E3_REFERENCE_AUDIT/](20_E3_REFERENCE_AUDIT/README.md) (README has the consensus priority list).
@@ -17,11 +17,12 @@ Built on this branch, each with tests (`cargo test --bins --examples` passes: 24
 | Pin Table / Pin List report (`ReportKind::Pins`): View ▸ Pin Table, Tools ▸ Reports Open/Sheet/ASCII, CSV (G127) | `reports.rs` `pins`; `model.rs` ReportKind | `g127_*` |
 | Edit ▸ Replace… (Ctrl+H): free texts, sheet titles/attributes, device functions/symbol texts/attributes, project attributes; match case, whole word; preview; one undo step (E³ Edit ▸ Replace, G136 text part) | `model.rs` `replace_text`, `ReplaceOpts`, `Project::replace_all/preview`; `input.rs` Replace window; `keymap.rs` `Cmd::Replace`; `app.rs` `replace_texts` | `g136_*` (in `drawexport.rs` test module; move to `engine.rs` if preferred) |
 
-**Not done yet on this branch (do these first):**
-1. `python3 -B tools/generate_menu_audit.py --check` fails: 3 menu placeholders (DXF/DWG Export, As Image, Pin Table) and 6 tree placeholders became commands. Update `EXPECTED*` counts and label crosswalk, regenerate doc 18's appendix.
-2. Not run: `cargo check --target wasm32-unknown-unknown`, the web build, and the app itself (no screenshot / interactive check of the new menus or Replace window). Open a DXF in AutoCAD/BricsCAD and an SVG in a browser once.
-3. Update rows G103, G134, G127, G136 in docs 11 and 18 (partial: DWG and PNG not written; G136's component Replace still open). Remove the "(writer not implemented)" Drawing Export placeholder only when that is built.
-4. Open a PR when the user asks.
+**Follow-up done on `claude/sharp-darwin-t678ax`:**
+1. Menu audit script counts and crosswalk updated, doc 18 appendix regenerated; `--check` passes.
+2. Web build run. In the web app (headless Chromium): File ▸ Export shows DXF and As Image (SVG); both download, the DXF has R12 entities with an Arial style, and the SVG renders at paper size. Edit ▸ Replace and Ctrl+H open it; a replace of CONVEYOR → PUMP previewed and changed 4 texts. Fixed there: while *Find what* was empty the window pulled focus back to it every frame, so *Replace with* could not be filled first.
+3. Rows G103, G127, G134, G136 updated in docs 11 and 18 (still open: DWG, PNG, component/symbol Replace).
+
+**Still not done:** open an exported DXF in AutoCAD or BricsCAD; try the desktop build interactively; undo of Replace was checked only by its test.
 
 **Next features** (from the audit's consensus list, in order): signal naming / Change Signals on Selected Pins (G92), terminal sort without renumbering, Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
 
