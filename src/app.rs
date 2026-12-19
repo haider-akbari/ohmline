@@ -472,14 +472,13 @@ pub struct App {
     pub(crate) tree_pick: Option<TreePick>,
     /// The Devices tree's pick is a terminal strip's row (its first terminal in `tree_pick`).
     pub(crate) tree_pick_strip: bool,
-    /// the project as it was when the open properties dialog came up (Cancel / Esc restores it)
+    /// the project as it was when the open properties dialog came up or was last applied
     pub(crate) props_base: Option<(Props, Project)>,
     /// The sheet the user last picked (tree selection or active sheet) while Sheet Properties
     /// is open; picking another one shows that sheet's properties.
     pub(crate) props_sheet_seen: Option<Id>,
-    /// Length of the undo stack when the Properties dialog took `props_base`: Cancel drops
-    /// the steps its fields took since.
-    pub(crate) props_undo_len: usize,
+    /// The Properties dialog's edits until OK / Apply (the project itself stays as it is).
+    pub(crate) props_draft: Option<Project>,
     pub(crate) place_queue: std::collections::VecDeque<Id>,
     pub(crate) devprop_tab: u8,
     pub(crate) devtable_cp: bool,
@@ -809,7 +808,7 @@ impl App {
             tree_pick_strip: false,
             props_base: None,
             props_sheet_seen: None,
-            props_undo_len: 0,
+            props_draft: None,
             place_queue: Default::default(),
             devprop_tab: 0,
             devtable_cp: false,
@@ -2738,8 +2737,13 @@ impl App {
         let pick = self.picked_sheet();
         if let Some(prev) = self.props_sheet_seen {
             if prev != pick && pick != sid && self.project.sheet(pick).is_some() {
-                self.sheet_area_follow(Props::Sheet(sid));
-                self.props = Some(Props::Sheet(pick));
+                // edits not yet applied stay with their sheet: OK / Apply (or Cancel) first
+                let dirty = self.props_draft.as_ref().map(|d| Some(d.rev) != self.props_base.as_ref().map(|b| b.1.rev)).unwrap_or(false);
+                if dirty {
+                    self.log("I - Sheet Properties: press OK, Apply or Cancel before picking another sheet");
+                } else {
+                    self.props = Some(Props::Sheet(pick));
+                }
             }
         }
         self.props_sheet_seen = Some(pick);
@@ -5965,6 +5969,99 @@ mod tests {
     }
 
     #[test]
+    fn properties_edits_reach_the_project_only_on_ok_or_apply() {
+        use super::Props;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let id = *app.project.devices.keys().next().unwrap();
+        let before = app.project.devices[&id].function.clone();
+        let undo = app.undo.len();
+        // the dialog opens on a draft
+        app.props = Some(Props::Device(id));
+        app.props_base = Some((Props::Device(id), app.project.clone()));
+        app.props_draft = Some(app.project.clone());
+        // a field edit (with the undo step a field takes) goes into the draft only
+        app.with_props_draft(|a| {
+            a.checkpoint();
+            a.project.devices.get_mut(&id).unwrap().function = "edited".into();
+            a.project.touch();
+        });
+        assert_eq!(app.project.devices[&id].function, before, "the drawing's project is untouched");
+        assert_eq!(app.undo.len(), undo, "no undo step yet");
+        // Apply: one undo step, the project has the edit, the dialog stays on the new state
+        app.commit_props_draft(Props::Device(id));
+        assert_eq!(app.project.devices[&id].function, "edited");
+        assert_eq!(app.undo.len(), undo + 1);
+        // a second Apply with nothing changed adds no step
+        app.commit_props_draft(Props::Device(id));
+        assert_eq!(app.undo.len(), undo + 1);
+        // an edit then Cancel: dropping the draft leaves the project as applied
+        app.with_props_draft(|a| {
+            a.project.devices.get_mut(&id).unwrap().function = "cancelled".into();
+            a.project.touch();
+        });
+        app.props = None;
+        app.props_draft = None;
+        app.props_base = None;
+        assert_eq!(app.project.devices[&id].function, "edited");
+        // undo of the Apply restores the old text
+        app.do_undo();
+        assert_eq!(app.project.devices[&id].function, before);
+    }
+
+    #[test]
+    fn s1_s2_a_designation_used_at_the_same_area_is_refused_whatever_its_case() {
+        use crate::model::CompKind;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        fn kind(p: &crate::model::Project, d: &crate::model::Device) -> Option<CompKind> {
+            p.device_comp(d).map(|c| c.kind)
+        }
+        let p = &app.project;
+        // two plain devices at one =/+
+        let (a, b) = {
+            let devs: Vec<&crate::model::Device> = p.devices.values().filter(|d| kind(p, d) == Some(CompKind::Device)).collect();
+            let a = devs[0];
+            let b = devs.iter().find(|o| o.id != a.id && o.hla == a.hla && o.loc == a.loc).expect("two devices in one area");
+            (a.clone(), (*b).clone())
+        };
+        // S1: the Device tab writes the name as typed; OK and Apply wait while it repeats another
+        app.props = Some(super::Props::Device(b.id));
+        app.project.devices.get_mut(&b.id).unwrap().name = a.name.clone();
+        assert!(app.props_blocker(super::Props::Device(b.id)).is_some(), "exact duplicate");
+        // S2: the same name in another case is the same designation
+        app.project.devices.get_mut(&b.id).unwrap().name = a.name.to_lowercase();
+        assert!(app.props_blocker(super::Props::Device(b.id)).is_some(), "case-only duplicate");
+        app.project.touch();
+        app.refresh();
+        assert!(app.derived.checks.iter().any(|c| c.severity == crate::engine::Severity::Error && c.text.starts_with("Device designation") && c.text.ends_with("is used 2 times")), "Verify reports it");
+        app.project.devices.get_mut(&b.id).unwrap().name = "Z99".into();
+        assert!(app.props_blocker(super::Props::Device(b.id)).is_none());
+        // F2 / tree rename and the area rule ignore case too
+        let lower = a.name.to_lowercase();
+        assert!(app.project.rename_device(b.id, &lower).is_err());
+        assert!(app.project.rename_device(b.id, "Z98").is_ok());
+        // a device moved to a =/+ where its name exists in another case gets the next free name
+        let mut c = app.project.devices[&b.id].clone();
+        c.name = lower.clone();
+        app.project.devices.insert(c.id, c.clone());
+        app.project.assign_area(c.id, "QQ", &a.loc);
+        app.project.assign_area(c.id, &a.hla, &a.loc);
+        let now = &app.project.devices[&c.id];
+        assert!(!now.name.eq_ignore_ascii_case(&a.name), "renamed on the way in: {}", now.name);
+        // signal references share names on purpose
+        let p = &app.project;
+        let refs: Vec<&crate::model::Device> = p.devices.values().filter(|d| kind(p, d) == Some(CompKind::SignalRef)).collect();
+        if let Some(r) = refs.iter().find(|r| refs.iter().any(|o| o.id != r.id && o.name == r.name)) {
+            assert!(app.props_blocker(super::Props::Device(r.id)).is_none());
+        }
+    }
+
+    #[test]
     fn paste_extended_gives_typed_names_and_area_and_is_one_undo_step() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
@@ -6069,7 +6166,7 @@ mod tests {
         assert!(x1.iter().all(|i| app.project.devices[i].name == "X7"), "every terminal follows");
         assert!(app.project.strips.values().any(|s| s.name == "X7") && !app.project.strips.values().any(|s| s.name == "X1" && s.hla.is_empty() && s.loc == app.project.devices[&x1[0]].loc));
         // a name already used there is refused
-        let other = app.project.devices.values().find(|d| !app.project.is_terminal(d) && d.hla == app.project.devices[&x1[0]].hla && d.loc == app.project.devices[&x1[0]].loc).map(|d| d.name.clone());
+        let other = app.project.devices.values().find(|d| !app.project.is_terminal(d) && app.project.device_comp(d).map(|c| c.kind) != Some(crate::model::CompKind::SignalRef) && d.hla == app.project.devices[&x1[0]].hla && d.loc == app.project.devices[&x1[0]].loc).map(|d| d.name.clone());
         if let Some(n) = other {
             app.rename_whole_strip(x1[0], &n);
             assert!(x1.iter().all(|i| app.project.devices[i].name == "X7"));

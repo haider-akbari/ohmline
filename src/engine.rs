@@ -1709,15 +1709,26 @@ pub fn find_signal_occurrences(p: &Project, d: &Derived, query: &str) -> Vec<Sig
 
 fn run_checks(p: &Project, d: &mut Derived) {
     let mut out = std::mem::take(&mut d.checks);
-    // duplicate designations (terminals share a strip name, signal refs share names)
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    // duplicate designations (terminals share a strip name, signal refs share names); S1/S2:
+    // case is ignored, and a strip named like a device at the same =/+ is a duplicate too
+    let mut seen: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut strips: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for dev in p.devices.values() {
         let kind = p.device_comp(dev).map(|c| c.kind);
+        let key = format!("{}\u{0}{}\u{0}{}", dev.hla.to_lowercase(), dev.loc.to_lowercase(), dev.name.to_lowercase());
         if kind == Some(CompKind::Device) {
-            *seen.entry(p.designation(dev)).or_default() += 1;
+            let e = seen.entry(key).or_insert_with(|| (p.designation(dev), 0));
+            e.1 += 1;
+        } else if kind == Some(CompKind::Terminal) {
+            strips.entry(key).or_default().insert(p.designation(dev));
         }
     }
-    for (name, n) in &seen {
+    for (key, names) in &strips {
+        // each distinct spelling is its own strip
+        let e = seen.entry(key.clone()).or_insert_with(|| (names.iter().next().cloned().unwrap_or_default(), 0));
+        e.1 += names.len();
+    }
+    for (name, n) in seen.values() {
         if *n > 1 {
             out.push(Check { severity: Severity::Error, text: format!("Device designation {name} is used {n} times"), sheet: None, at: None });
         }

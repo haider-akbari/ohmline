@@ -31,14 +31,34 @@ impl App {
         self.sheet_props_follow_pick();
         let mut open = self.props.is_some();
         let mut changed = false;
-        // remember the project as the dialog found it, so Cancel / Esc can put it back
+        // The dialog edits a draft of the project: the drawing, the trees and every other
+        // window keep the project as it is until OK or Apply (Cancel, Esc and × drop the draft).
+        // `props_base` is the project the dialog was opened on (or last applied).
         match self.props {
             Some(pr) if self.props_base.as_ref().map(|b| b.0) != Some(pr) => {
                 self.props_base = Some((pr, self.project.clone()));
-                self.props_undo_len = self.undo.len();
+                self.props_draft = Some(self.project.clone());
             }
-            None => self.props_base = None,
+            None => {
+                self.props_base = None;
+                self.props_draft = None;
+            }
             _ => {}
+        }
+        // the project changed outside the dialog (a rename or pin-warning dialog it opened)
+        // while the draft held no edits of its own: carry on from the project as it is now
+        let stale = match (&self.props_base, &self.props_draft) {
+            (Some((pr, base)), Some(draft)) if base.rev != self.project.rev => Some((*pr, draft.rev != base.rev)),
+            _ => None,
+        };
+        if let Some((pr, had_edits)) = stale {
+            // edited elsewhere too (on the drawing, in a tree): the draft no longer fits;
+            // it is dropped rather than written over those edits
+            if had_edits {
+                self.log("W - The project changed while Properties had edits not yet applied; those edits were dropped");
+            }
+            self.props_base = Some((pr, self.project.clone()));
+            self.props_draft = Some(self.project.clone());
         }
         let mut cancel = false;
         if let Some(pr) = self.props {
@@ -55,28 +75,45 @@ impl App {
                 Props::FrameAttr(_, _) => "Edit Attribute",
             };
             let mut clicked = None;
+            // S1/S2: a designation another device has at this =/+ cannot be kept
+            let blocker = self.with_props_draft(|app| app.props_blocker(pr));
+            let mut commit_now = false;
+            // Apply only does something once the draft holds an edit
+            let dirty = pr == Props::Sheets || self.props_draft.as_ref().map(|d| Some(d.rev) != self.props_base.as_ref().map(|b| b.1.rev)).unwrap_or(false);
             crate::dialog::Dialog::new(title).open(&mut open).resizable(true).scroll(true).default_width(420.0).show_with_footer(
                 ctx,
-                |ui| changed = self.props_ui(ui, pr),
+                |ui| {
+                    let (sig, warn) = (self.sig_name.is_some(), self.pending_pin_warn.is_some());
+                    changed = self.with_props_draft(|app| {
+                        let c = app.props_ui(ui, pr);
+                        if c {
+                            app.project.touch();
+                        }
+                        c
+                    });
+                    // a dialog opened from here (signal rename, pin warning) works on the
+                    // project: the edits made so far go in first
+                    commit_now = (!sig && self.sig_name.is_some()) || (!warn && self.pending_pin_warn.is_some());
+                },
                 // W6: OK / Cancel stay below the scrolling fields
-                |ui| clicked = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true), ("Help", false)]),
+                |ui| {
+                    if let Some(b) = &blocker {
+                        ui.colored_label(ui.visuals().error_fg_color, b);
+                    }
+                    let ok = blocker.is_none();
+                    clicked = crate::dialog::buttons(ui, &[("OK", ok), ("Cancel", true), ("Apply", ok && dirty), ("Help", false)]);
+                },
             );
-            {
-                // OK keeps the changes, Cancel (or Esc) undoes them – as in the original dialogs
-                match clicked {
-                    Some(0) => {
-                        self.sheet_area_follow(pr);
-                        self.props = None;
-                    }
-                    Some(1) => cancel = true,
-                    // Apply: keep what is there now as the state Cancel returns to
-                    Some(2) => {
-                        self.sheet_area_follow(pr);
-                        self.props_base = Some((pr, self.project.clone()));
-                        self.props_undo_len = self.undo.len();
-                    }
-                    _ => {}
+            match clicked {
+                // OK and Apply put the draft into the project as one undo step
+                Some(0) => {
+                    self.commit_props_draft(pr);
+                    self.props = None;
                 }
+                Some(1) => cancel = true,
+                Some(2) => self.commit_props_draft(pr),
+                _ if commit_now && blocker.is_none() => self.commit_props_draft(pr),
+                _ => {}
             }
             // Esc: the dialog closes itself (only when it is the top-most window, so Esc in a
             // child dialog leaves it open), and a closed dialog is a Cancel (below)
@@ -85,24 +122,11 @@ impl App {
         if !open && self.props.is_some() {
             cancel = true;
         }
-        if changed {
-            self.project.touch();
-        }
-        if cancel {
-            if let Some((_, base)) = self.props_base.take() {
-                if base.rev != self.project.rev {
-                    // the snapshot keeps its own revision: an unchanged project stays "saved",
-                    // and the derived data (computed for a later revision) is rebuilt
-                    self.project = base;
-                    self.ensure_sheet();
-                    // nothing changed after all: drop the undo steps the dialog's fields took
-                    self.undo.truncate(self.props_undo_len);
-                }
-            }
+        let _ = changed;
+        if cancel || !open {
             self.props = None;
-        }
-        if !open {
-            self.props = None;
+            self.props_base = None;
+            self.props_draft = None;
         }
         if self.show_reports {
             self.refresh();
@@ -310,6 +334,49 @@ impl App {
                 self.update_from_library();
             }
         }
+    }
+
+    /// Run `f` with the Properties dialog's draft as the project (the drawing keeps the real
+    /// one). Undo steps the dialog's fields take on the draft are dropped: OK / Apply make one.
+    pub(crate) fn with_props_draft<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(mut draft) = self.props_draft.take() else { return f(self) };
+        std::mem::swap(&mut self.project, &mut draft);
+        let (undo, redo, kept, step) = (std::mem::take(&mut self.undo), std::mem::take(&mut self.redo), std::mem::take(&mut self.redo_kept), self.edit_step.take());
+        let r = f(self);
+        self.undo = undo;
+        self.redo = redo;
+        self.redo_kept = kept;
+        self.edit_step = step;
+        std::mem::swap(&mut self.project, &mut draft);
+        self.props_draft = Some(draft);
+        r
+    }
+
+    /// OK / Apply of the Properties dialog: the draft becomes the project in one undo step,
+    /// then the follow-ups that compare with the project as the dialog found it (sheet = / +,
+    /// sheet groups). The dialog goes on from the new state.
+    pub(crate) fn commit_props_draft(&mut self, pr: Props) {
+        let Some(draft) = self.props_draft.take() else { return };
+        // the multi-sheet dialog keeps its fields in `sheet_draft` and always applies them
+        let unchanged = pr != Props::Sheets && self.props_base.as_ref().map(|b| b.1.rev == draft.rev).unwrap_or(false);
+        if !unchanged {
+            self.checkpoint();
+            self.project = draft;
+            self.project.touch();
+            self.sheet_area_follow(pr);
+            self.ensure_sheet();
+        }
+        self.props_base = Some((pr, self.project.clone()));
+        self.props_draft = Some(self.project.clone());
+    }
+
+    /// S1/S2: why OK / Apply must wait: the device's designation is already used at its
+    /// =HLA / +LOC (case ignored). None when the dialog may be closed with its edits.
+    pub(crate) fn props_blocker(&self, pr: Props) -> Option<String> {
+        let Props::Device(id) = pr else { return None };
+        let d = self.project.devices.get(&id)?;
+        let o = self.project.designation_clash(id)?;
+        Some(format!("-{} is already used at this =/+ ({}). Choose another designation.", d.name.trim(), self.project.designation(o)))
     }
 
     fn props_ui(&mut self, ui: &mut egui::Ui, pr: Props) -> bool {

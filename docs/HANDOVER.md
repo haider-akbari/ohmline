@@ -41,6 +41,10 @@ Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14
 
 **Gap and audit reports merged (19 Dec 2026):** the seventeen gap, audit and E³-session reports in `docs/` are now one file, [GAP_AND_AUDIT_LOG.md](GAP_AND_AUDIT_LOG.md), section by section with a status on every row and an "open work at a glance" table at the top. The old files are in git history at `0513636`. `tools/generate_menu_audit.py` now writes its appendix into §15 of that file.
 
+**Dialogs apply only on OK / Apply (B9):** the Properties dialog edits a draft copy (`props_draft`, `with_props_draft`, `commit_props_draft` in `dialogs.rs`); OK and Apply commit it as one undo step, Apply is enabled only when the draft differs, Cancel drops it. Any new property page written inside `props_ui` gets this for free; a new dialog elsewhere must edit a draft too (§13 lists the audit). `props_blocker` shows why OK / Apply are disabled (S1: a designation already used at the =/+).
+
+**Designations (S1, S2):** `Project::designations_clash` is the one rule (case-insensitive name, =, +; signal references exempt; terminals of one strip share a name). Rename, F2, Device Table, strip rename, `assign_area` and Verify all use it.
+
 **Next features** (GAP_AND_AUDIT_LOG.md §1, in order): NC pins (C.23 / E.14, take G153), Recent Files (G85), Print Setup (G131), bulk-table widget (G87, G100, G123).
 
 - Tree clipboard (step 4) is merged: Ctrl+X / C / V and the menus in the Sheets and Devices trees; Paste Extended too. Open: Cut External, the drawing clipboard for texts / shapes / images / fields.

@@ -3366,6 +3366,8 @@ impl App {
         let dev_attrs: Vec<String> = attr_keys(&self.project, TreeKind::Devices).into_iter().filter_map(|k| if let TreeKey::DevAttr(n) = k { Some(n) } else { None }).collect();
         let mut open = true;
         let mut answer = None;
+        // B9: Apply only when there is something to apply
+        let dirty = d.layout != self.project.settings.tree_layout || d.cfg != self.project.settings.trees;
         crate::dialog::Dialog::new("Tree Control Properties").open(&mut open).resizable(false).default_size((480.0, 640.0)).show_with_footer(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (k, t) in [(TreeKind::Sheets, "Sheets"), (TreeKind::Devices, "Devices"), (TreeKind::Signals, "Signals")] {
@@ -3467,7 +3469,7 @@ impl App {
                 });
             });
         }, |ui| {
-            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true)]);
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", dirty)]);
         });
         if matches!(answer, Some(0) | Some(2)) && (d.layout != self.project.settings.tree_layout || d.cfg != self.project.settings.trees) {
             self.checkpoint();

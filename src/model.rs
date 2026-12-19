@@ -3927,7 +3927,9 @@ impl Project {
                 }
             }
             CompKind::Device => {
-                let taken = self.devices.values().any(|o| o.id != dev && o.name == name && o.hla == hla && o.loc == loc);
+                // S1/S2: any device or strip of that name at the new =/+, case ignored
+                let moved = Device { hla: hla.to_string(), loc: loc.to_string(), ..d.clone() };
+                let taken = self.devices.values().any(|o| self.designations_clash(&moved, &name, o));
                 if taken {
                     let n = self.next_device_name(&c.letter_code, hla, loc);
                     if let Some(d) = self.devices.get_mut(&dev) {
@@ -4648,6 +4650,27 @@ impl Project {
 
     /// Rename a device (F2 in the Devices tree); a terminal renames its whole strip. Refused
     /// when the name is empty or another device has it at the same = / +.
+    /// S1/S2: would `a` named `name` repeat the designation of `b`? Same =HLA / +LOC and the same
+    /// name ignoring case (`-k1` and `-K1` are one designation on a drawing and a ferrule).
+    /// Signal references share names on purpose; terminals of one strip share its exact name.
+    pub fn designations_clash(&self, a: &Device, name: &str, b: &Device) -> bool {
+        if a.id == b.id || !a.hla.eq_ignore_ascii_case(&b.hla) || !a.loc.eq_ignore_ascii_case(&b.loc) || !name.eq_ignore_ascii_case(&b.name) {
+            return false;
+        }
+        let kind = |d: &Device| self.device_comp(d).map(|c| c.kind);
+        if kind(a) == Some(CompKind::SignalRef) || kind(b) == Some(CompKind::SignalRef) {
+            return false;
+        }
+        // two terminals of one strip (or a terminal joining a strip by its exact name)
+        !(kind(a) == Some(CompKind::Terminal) && kind(b) == Some(CompKind::Terminal) && name == b.name && a.hla == b.hla && a.loc == b.loc)
+    }
+
+    /// S1/S2: the first other device whose designation `id`'s current name repeats, if any.
+    pub fn designation_clash(&self, id: Id) -> Option<&Device> {
+        let d = self.devices.get(&id)?;
+        self.devices.values().find(|o| self.designations_clash(d, &d.name, o))
+    }
+
     pub fn rename_device(&mut self, id: Id, name: &str) -> Result<(), String> {
         let name = name.trim();
         let d = self.devices.get(&id).cloned().ok_or("no such device")?;
@@ -4659,7 +4682,7 @@ impl Project {
         }
         let strip = self.is_terminal(&d);
         let ids: Vec<Id> = if strip { self.devices.values().filter(|o| o.name == d.name && o.hla == d.hla && o.loc == d.loc && self.is_terminal(o)).map(|o| o.id).collect() } else { vec![id] };
-        if let Some(o) = self.devices.values().find(|o| !ids.contains(&o.id) && o.name == name && o.hla == d.hla && o.loc == d.loc) {
+        if let Some(o) = self.devices.values().find(|o| !ids.contains(&o.id) && self.designations_clash(&d, name, o)) {
             return Err(format!("{} is already used there", self.designation(o)));
         }
         for i in &ids {
@@ -5148,8 +5171,8 @@ impl Project {
     pub fn next_device_name(&self, letter: &str, hla: &str, loc: &str) -> String {
         let mut used = std::collections::BTreeSet::new();
         for d in self.devices.values() {
-            if d.hla == hla && d.loc == loc {
-                if let Some(rest) = d.name.strip_prefix(letter) {
+            if d.hla.eq_ignore_ascii_case(hla) && d.loc.eq_ignore_ascii_case(loc) && d.name.len() > letter.len() && d.name.is_char_boundary(letter.len()) && d.name[..letter.len()].eq_ignore_ascii_case(letter) {
+                if let Some(rest) = d.name.get(letter.len()..) {
                     if let Ok(n) = rest.parse::<u32>() {
                         used.insert(n);
                     }
