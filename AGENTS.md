@@ -6,7 +6,8 @@ Pages). Every change must work in both.
 
 This file is read by Antigravity, Claude Code and other agents. Keep it current; the details
 live in `docs/` (start with [`docs/HANDOVER.md`](docs/HANDOVER.md) for the current state and
-next steps, then [`docs/11_GAP_AND_BUG_REPORT.md`](docs/11_GAP_AND_BUG_REPORT.md)).
+next steps, then [`docs/GAP_AND_AUDIT_LOG.md`](docs/GAP_AND_AUDIT_LOG.md), the one register of every gap,
+bug and audit finding with its status).
 
 ## Hard rules
 
@@ -75,6 +76,6 @@ next steps, then [`docs/11_GAP_AND_BUG_REPORT.md`](docs/11_GAP_AND_BUG_REPORT.md
   `#[cfg(not(target_arch = "wasm32"))]`; keep both sides compiling.
 - New behaviour gets a test (`src/engine.rs` or the `tests` module of `src/app.rs`) named after
   what it checks; run the whole suite before you push.
-- Gap/bug IDs (G-, B-, N-, U-numbers) from `docs/ohmline-gap-log.md` go in commit messages;
+- Gap/bug IDs (G-, B-, N-, R-, U-, W-numbers) from `docs/GAP_AND_AUDIT_LOG.md` go in commit messages;
   update the row when you fix one.
 - Commit messages: a short summary line, then what changed and why.

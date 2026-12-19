@@ -7,7 +7,7 @@ Updated 19 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 ### E³ Reference Manual audit and first features (first on `claude/ecstatic-newton-dwioqc`, finished on `claude/sharp-darwin-t678ax`, 19 Dec 2026)
 
 All 933 pages of the E³ Reference Manual were read and compared with Ohmline; findings are in
-[20_E3_REFERENCE_AUDIT/](20_E3_REFERENCE_AUDIT/README.md) (README has the consensus priority list).
+[GAP_AND_AUDIT_LOG.md §6](GAP_AND_AUDIT_LOG.md#6-e-reference-manual-audit-slices-ah2) (with the consensus priority list).
 Built on this branch, each with tests (`cargo test --bins --examples` passes: 248 + 150 + 142 + 142):
 
 | What | Where | Tests |
@@ -18,9 +18,9 @@ Built on this branch, each with tests (`cargo test --bins --examples` passes: 24
 | Edit ▸ Replace… (Ctrl+H): free texts, sheet titles/attributes, device functions/symbol texts/attributes, project attributes; match case, whole word; preview; one undo step (E³ Edit ▸ Replace, G136 text part) | `model.rs` `replace_text`, `ReplaceOpts`, `Project::replace_all/preview`; `input.rs` Replace window; `keymap.rs` `Cmd::Replace`; `app.rs` `replace_texts` | `g136_*` (in `drawexport.rs` test module; move to `engine.rs` if preferred) |
 
 **Follow-up done on `claude/sharp-darwin-t678ax`:**
-1. Menu audit script counts and crosswalk updated, doc 18 appendix regenerated; `--check` passes.
+1. Menu audit script counts and crosswalk updated, menu appendix regenerated; `--check` passes.
 2. Web build run. In the web app (headless Chromium): File ▸ Export shows DXF and As Image (SVG); both download, the DXF has R12 entities with an Arial style, and the SVG renders at paper size. Edit ▸ Replace and Ctrl+H open it; a replace of CONVEYOR → PUMP previewed and changed 4 texts. Fixed there: while *Find what* was empty the window pulled focus back to it every frame, so *Replace with* could not be filled first.
-3. Rows G103, G127, G134, G136 updated in docs 11 and 18 (still open: DWG, PNG, component/symbol Replace).
+3. Rows G103, G127, G134, G136 updated in the gap register (still open: DWG, PNG, component/symbol Replace).
 
 **Still not done:** open an exported DXF in AutoCAD or BricsCAD; try the desktop build interactively; undo of Replace was checked only by its test.
 
@@ -39,15 +39,16 @@ Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14
 
 **Paste Extended (G84, G132 part):** Edit ▸ Paste Extended… (Ctrl+Shift+V, also on the drawing's context menu) opens a dialog listing the copied devices (terminals: one row per strip) with a new-name field each, =HLA / +LOC and "Keep the copied names where they are free". Paste then works as usual; empty fields mean the next free name and the area where it lands; a taken name logs a W - message and the next free name is used. The options are cleared after that paste (`paste_at`) and by a normal Paste. `app.rs` `PasteExt`, `open_paste_extended`; `input.rs` `start_paste_extended`, `paste_items_map`; test `paste_extended_gives_typed_names_and_area_and_is_one_undo_step`. Open: renumbering connection/attribute options of E³'s dialog.
 
-**Next features** (from the audit's consensus list, in order): NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
+**Gap and audit reports merged (19 Dec 2026):** the seventeen gap, audit and E³-session reports in `docs/` are now one file, [GAP_AND_AUDIT_LOG.md](GAP_AND_AUDIT_LOG.md), section by section with a status on every row and an "open work at a glance" table at the top. The old files are in git history at `0513636`. `tools/generate_menu_audit.py` now writes its appendix into §15 of that file.
 
+**Next features** (GAP_AND_AUDIT_LOG.md §1, in order): NC pins (C.23 / E.14, take G153), Recent Files (G85), Print Setup (G131), bulk-table widget (G87, G100, G123).
 
-- Step 4 (PR open, not merged): tree clipboard. Ctrl+X / C / V (and the menus) in the Sheets tree copy or move sheets; a copy brings its whole drawing with new devices. In the Devices tree, Copy pastes unplaced copies into a folder, Cut moves devices. Open: Paste Extended, Cut External, the drawing clipboard for texts / shapes / images / fields.
+- Tree clipboard (step 4) is merged: Ctrl+X / C / V and the menus in the Sheets and Devices trees; Paste Extended too. Open: Cut External, the drawing clipboard for texts / shapes / images / fields.
 - Known gaps from PR #68: kept pin signal names are not shown in the UI; G82 only relabelled; desktop app not tried.
 
 ## State of `main`
 
-- Head: `90f665a`, the merge of PR #69 (step 3). CI passed.
+- Head: `0513636`, the merge of PR #78 (Sort Terminals, Attribute Text, Paste Extended). CI passed.
 
 ## Delivered recently
 
@@ -70,18 +71,11 @@ Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14
 
 | Document | Holds |
 |---|---|
-| [11_GAP_AND_BUG_REPORT.md](11_GAP_AND_BUG_REPORT.md) | One row per gap group with its status. Start here for "what is open" |
-| [18_E3_MENU_CONTEXT_GAP_LOG.md](18_E3_MENU_CONTEXT_GAP_LOG.md) §7 | **The one ordered work list** for G75–G149 and B8 |
-| [19_PROJECT_TREE_AUDIT.md](19_PROJECT_TREE_AUDIT.md) | Trees, Tree Control Properties, sheet and =HLA / +LOC management; table mapping its first IDs to the current ones |
-| [17_ELCAD_REFERENCE_GAP_LOG.md](17_ELCAD_REFERENCE_GAP_LOG.md) | G57–G74 against the two reference ELCAD sets; G60–G74 open |
-| [13_USER_ISSUE_LOG.md](13_USER_ISSUE_LOG.md) | U1–U27 as the user reported them; only U20 is open (it is G60–G74) |
-| [ohmline-gap-log.md](ohmline-gap-log.md) | G1–G56 and the audit round summaries |
-
-Other open items in doc 11: G18 (BOM sheet layout of the E³ template), G19 (partial: PDF security and compression not done) and G47 (partial: image import done; see its row for the rest).
+| [GAP_AND_AUDIT_LOG.md](GAP_AND_AUDIT_LOG.md) | **Every gap, bug and audit finding with its status**, by section; §1 is the open-work summary, the next features and the delivery order of the menu and tree registers |
 
 ## Next
 
-Merge step 4, then step 5: the P1 reuse slice of doc 18 §7 (G82, G85–G89, G92, G96, G98, G100, G105, G123, G134, G136, G143).
+The features in GAP_AND_AUDIT_LOG.md §1, starting with NC pins; then the rest of step 5 of the delivery order (G82, G85–G89, G96, G98, G100, G105, G123, G143).
 
 ## Decisions already made
 
@@ -90,14 +84,13 @@ Merge step 4, then step 5: the P1 reuse slice of doc 18 §7 (G82, G85–G89, G92
 - **Sorted trees are a view.** Dropping a sheet on a sorted folder sets = / + only where its levels name them. F2 and folder Rename work on the given structure's =HLA (and, in the Devices tree, +LOC) folders only.
 - **Sheet names are unique in the whole project** (`rename_sheet`). E³ allows the same name under different nodes; Ohmline does not, so G139 skips numbers used elsewhere.
 - **One highlight style.** Folder Highlight uses the existing magenta frame; E³'s colour and width dialog is not copied.
-- **Tree copy and paste** keys in a tree only log a message until G117 / G132 are done.
 - Never copy the user's or third parties' drawings into the repository, and do not rebuild a reference drawing as a template ("old wine in a new bottle").
 
 ## Working notes
 
-- After any menu change run `python3 -B tools/generate_menu_audit.py --check`. When a planned item becomes a command, update its expected counts (`EXPECTED`, `EXPECTED_TOTAL`, `EXPECTED_FUNCTIONS`, `EXPECTED_ACTIVE*`) and crosswalk (`LABEL_ISSUES`, `ACTIVE_LABEL_ISSUES`, `active_issue`), then run it without `--check` to regenerate doc 18's appendix.
+- After any menu change run `python3 -B tools/generate_menu_audit.py --check`. When a planned item becomes a command, update its expected counts (`EXPECTED`, `EXPECTED_TOTAL`, `EXPECTED_FUNCTIONS`, `EXPECTED_ACTIVE*`) and crosswalk (`LABEL_ISSUES`, `ACTIVE_LABEL_ISSUES`, `active_issue`), then run it without `--check` to regenerate §15 of GAP_AND_AUDIT_LOG.md.
 - Wasm check: `cargo check --target wasm32-unknown-unknown`.
 - Web check: `bash tools/build-web.sh`, serve `dist/` on port 8080 and drive it with Playwright. egui repaints only on input, so move the mouse before a screenshot and leave about 1 s between clicks.
-- The E³ help is online at the link in AGENTS.md; doc 19 cites the pages used.
+- The E³ help is online at the link in AGENTS.md; GAP_AND_AUDIT_LOG.md §4 lists the pages used.
 - `docs/README.md` is empty; it should become an index of `docs/`.
-- Update the G / U rows in docs 11, 18 or 19, 13 and the gap log with each fix, and put the IDs in the commit message.
+- Update the row in GAP_AND_AUDIT_LOG.md (and its §1 counts) with each fix, and put the IDs in the commit message.

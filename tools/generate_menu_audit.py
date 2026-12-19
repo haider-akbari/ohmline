@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the source-call appendix for docs/18_E3_MENU_CONTEXT_GAP_LOG.md.
+"""Generate the source-call appendix (§15) of docs/GAP_AND_AUDIT_LOG.md.
 
 The labels and locations come from the Rust call sites, not from a hand-written
 list of unique labels.  The small crosswalk below attaches the curated G75+
@@ -24,7 +24,7 @@ from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
+DOC = ROOT / "docs/GAP_AND_AUDIT_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
     "src/menus.rs": (62, 59),
@@ -746,16 +746,18 @@ def markdown_cells(line: str) -> list[str]:
 
 
 def reference_metadata(document: str) -> dict[str, tuple[str, str, str, str]]:
-    """Read priority/scope/disposition/evidence from the curated G111+ table."""
-    section = document.split("## 5. Reference-only", 1)[1].split("## 6. Recommended", 1)[0]
+    """Read priority/scope/disposition/evidence of the G111+ rows of the menu register (§4)."""
+    section = document.split("## 4. Menus and context menus", 1)[1].split("### Menu coverage index", 1)[0]
     result = {}
     for line in section.splitlines():
         if not line.startswith("| **G"):
             continue
         cells = markdown_cells(line)
-        if len(cells) != 5:
+        if len(cells) != 6:
             raise ValueError(f"Cannot parse reference register row: {line[:120]}")
         match = re.match(r'\*\*(G\d+)\*\*', cells[0])
+        if not match or int(match.group(1)[1:]) < 111:
+            continue
         disposition = re.search(r'\*\*(Hide/remove|Implement|Connect)', cells[4])
         if not match or not disposition:
             raise ValueError(f"Missing reference ID/disposition: {line[:120]}")
