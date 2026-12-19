@@ -869,6 +869,27 @@ impl App {
                             changed |= ui.radio_value(&mut p.settings.xref_column_only, true, "Sheet and column (/1.7)").changed();
                         });
                         ui.end_row();
+                        // signal references (E³ Sheet References: reference type, Reference Format)
+                        ui.label("Signal references");
+                        ui.horizontal(|ui| {
+                            for t in crate::model::SigRefType::ALL {
+                                changed |= ui.radio_value(&mut p.settings.sig_ref_type, t, t.label()).changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text("Auto star: an outgoing reference lists every incoming one of its signal. Auto point to point: one partner each, in page order (a pair linked with Connect to stays together).");
+                        ui.end_row();
+                        ui.label("Reference format");
+                        ui.horizontal(|ui| {
+                            changed |= ui.add(egui::TextEdit::singleline(&mut p.settings.sig_ref_prefix).desired_width(40.0).hint_text("prefix")).changed();
+                            changed |= ui
+                                .add(egui::TextEdit::singleline(&mut p.settings.sig_ref_format).desired_width(160.0).hint_text("/{page}.{cell}"))
+                                .on_hover_text("Empty: the standard /page.cell. Placeholders: {hla} {loc} {page} {row} {col} {cell}")
+                                .changed();
+                            changed |= ui.add(egui::TextEdit::singleline(&mut p.settings.sig_ref_suffix).desired_width(40.0).hint_text("suffix")).changed();
+                            changed |= ui.checkbox(&mut p.settings.sig_ref_shorten, "Shorten on the same sheet").on_hover_text("A target on the same sheet leaves out structure and page (\".F4\")").changed();
+                        });
+                        ui.end_row();
                         ui.label("Tree layout");
                         ui.horizontal(|ui| {
                             changed |= ui.radio_value(&mut p.settings.tree_layout, TreeLayout::Structure, "Structure folders (= / +)").changed();

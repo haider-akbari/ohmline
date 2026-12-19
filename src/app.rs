@@ -507,6 +507,8 @@ pub struct App {
     /// Web, browsers without file access: the revision last "saved" as a download. The browser
     /// cannot tell whether the file was kept, so its recovery copy stays (M16).
     pub(crate) unconfirmed_rev: Option<u64>,
+    /// Signal reference dialog: Connect to also lists references that already have a partner.
+    pub(crate) sig_show_referred: bool,
     pub(crate) autosave_at: f64,
     /// a recovery copy waiting for Restore / Discard
     pub(crate) recover: Option<crate::autosave::Snapshot>,
@@ -810,6 +812,7 @@ impl App {
             stale_since: None,
             autosave_rev: None,
             unconfirmed_rev: None,
+            sig_show_referred: false,
             autosave_at: 0.0,
             recover: None,
             canvas_rect: Rect::NOTHING,
@@ -5642,7 +5645,7 @@ mod tests {
         assert_eq!(app.project.devices[&to].name, "W7");
         // a FROM reference on the next page lists it under Connect to, with its page
         let (from, from_pin) = place(&mut app, "SIG-IN", s2, [60.0, 60.0]);
-        let cands = engine::sig_connect_candidates(&app.project, from);
+        let cands = engine::sig_connect_candidates(&app.project, from, true);
         assert_eq!(cands.len(), 1, "{cands:?}");
         assert_eq!(cands[0].0, to);
         assert!(cands[0].1.starts_with("W7"), "{}", cands[0].1);
@@ -5656,7 +5659,7 @@ mod tests {
         assert_eq!(pot(&app, from), pot(&app, to));
         let _ = from_pin;
         // paired now: neither is offered any more; a renumbered wire renames both
-        assert!(engine::sig_connect_candidates(&app.project, from).is_empty());
+        assert!(engine::sig_connect_candidates(&app.project, from, true).is_empty());
         for w in &ids {
             let d = engine::compute(&app.project);
             for k in d.conductors_of_wire.get(w).cloned().unwrap_or_default() {

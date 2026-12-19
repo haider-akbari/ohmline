@@ -1501,6 +1501,21 @@ pub struct Settings {
     /// Draft). Release shows errors only, Development errors and warnings, Draft everything.
     #[serde(default)]
     pub verify_level: VerifyLevel,
+    /// Which references of a signal a signal reference lists (E³'s Auto star / Auto point to point).
+    #[serde(default, skip_serializing_if = "SigRefType::is_default")]
+    pub sig_ref_type: SigRefType,
+    /// Text of one signal reference target; empty = the standard `/page.cell`. Placeholders:
+    /// `{hla}` `{loc}` `{page}` `{row}` `{col}` `{cell}` (E³'s Reference Format).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sig_ref_format: String,
+    /// Put before / after every target text of a signal reference.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sig_ref_prefix: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sig_ref_suffix: String,
+    /// A target on the same sheet leaves out the structure and page (E³'s Shorten).
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub sig_ref_shorten: bool,
 }
 
 /// Verification level for Tools ▸ Verify (G151, E³'s Release / Development / Draft).
@@ -1520,6 +1535,31 @@ impl VerifyLevel {
             VerifyLevel::Development => "Development",
             VerifyLevel::Draft => "Draft",
         }
+    }
+}
+
+/// Which references of the same signal a signal reference points to (E³'s Sheet References
+/// reference types; the automatic ones).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SigRefType {
+    /// Outgoing references list every incoming one of the signal, incoming ones every outgoing one.
+    #[default]
+    AutoStar,
+    /// One partner each, in page order: an outgoing reference names the next incoming one,
+    /// an incoming reference the outgoing one before it.
+    AutoPointToPoint,
+}
+
+impl SigRefType {
+    pub const ALL: [SigRefType; 2] = [SigRefType::AutoStar, SigRefType::AutoPointToPoint];
+    pub fn label(self) -> &'static str {
+        match self {
+            SigRefType::AutoStar => "Auto star",
+            SigRefType::AutoPointToPoint => "Auto point to point",
+        }
+    }
+    pub fn is_default(&self) -> bool {
+        *self == SigRefType::AutoStar
     }
 }
 
@@ -1798,6 +1838,11 @@ impl Default for Settings {
             report_prefixes: BTreeMap::new(),
             xref_column_only: false,
             verify_level: VerifyLevel::default(),
+            sig_ref_type: SigRefType::default(),
+            sig_ref_format: String::new(),
+            sig_ref_prefix: String::new(),
+            sig_ref_suffix: String::new(),
+            sig_ref_shorten: true,
         }
     }
 }
@@ -3216,6 +3261,9 @@ impl Parked {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -951,7 +951,7 @@ impl App {
                 _ => None,
             };
             if let Some(sd) = sig_dev {
-                let cands = crate::engine::sig_connect_candidates(&self.project, sd);
+                let cands = crate::engine::sig_connect_candidates(&self.project, sd, true);
                 ui.add_enabled_ui(!cands.is_empty(), |ui| {
                     ui.menu_button("Connect to", |ui| {
                         for (o, label) in &cands {
