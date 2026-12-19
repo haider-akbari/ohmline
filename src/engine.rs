@@ -1512,6 +1512,70 @@ fn run_checks(p: &Project, d: &mut Derived) {
             out.push(Check { severity: Severity::Error, text: format!("Terminal {strip}:{t} exists {n} times"), sheet: None, at: None });
         }
     }
+    // a device whose component is not in the library cannot be listed: say so, never drop it
+    // from the parts list, device list or terminal plan without a word
+    for dev in p.devices.values() {
+        if p.device_comp(dev).is_none() {
+            let at = p.gates.values().find(|g| g.device == dev.id && g.sheet.is_some());
+            out.push(Check {
+                severity: Severity::Error,
+                text: format!(
+                    "{}: component {} (version {}) is not in the project's library; the device is missing from the parts list, device list and terminal plan",
+                    p.designation(dev),
+                    if dev.component.is_empty() { "(none)" } else { dev.component.as_str() },
+                    dev.comp_version
+                ),
+                sheet: at.and_then(|g| g.sheet),
+                at: at.map(|g| [g.x, g.y]),
+            });
+        }
+    }
+    // the parts list shows one description, supplier and price per article
+    for (part, names) in crate::listpages::bom_conflicts(p) {
+        out.push(Check {
+            severity: Severity::Warning,
+            text: format!("Article {part}: its components differ in description, supplier or price ({}); the parts list shows the first", names.join(", ")),
+            sheet: None,
+            at: None,
+        });
+    }
+    // parts-list entries that cannot be ordered
+    {
+        let mut no_part: Vec<String> = crate::listpages::bom_items(p).into_iter().filter(|i| i.part.is_empty()).map(|i| i.designation).collect();
+        if !no_part.is_empty() {
+            no_part.sort_by_key(|n| crate::reports::natural_key(n));
+            no_part.dedup();
+            out.push(Check {
+                severity: Severity::Warning,
+                text: format!(
+                    "{} device(s) in the parts list have no article number ({}{}); give the component one, or set the device not BOM relevant",
+                    no_part.len(),
+                    no_part.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                    if no_part.len() > 5 { ", …" } else { "" }
+                ),
+                sheet: None,
+                at: None,
+            });
+        }
+    }
+    // wires without a number have no ferrule: the wire list and terminal plan show them blank
+    {
+        let unnumbered: Vec<usize> = (0..d.conductors.len()).filter(|&k| d.conductors[k].number.is_empty() && d.conductors[k].ends.iter().all(|e| e.is_some())).collect();
+        if let Some(&k) = unnumbered.first() {
+            let numbered = d.conductors.iter().any(|c| !c.number.is_empty());
+            let pp = d.conductors[k].ends[0].map(|i| &d.pins[i]);
+            out.push(Check {
+                severity: if numbered { Severity::Warning } else { Severity::Info },
+                text: format!(
+                    "{} wire(s) have no wire number (first: {}); run Number Wires before issuing the wire list, terminal plan or ferrules",
+                    unnumbered.len(),
+                    conductor_name(p, d, k)
+                ),
+                sheet: pp.map(|pp| pp.sheet),
+                at: pp.map(|pp| pp.pos),
+            });
+        }
+    }
     // unconnected pins
     for (i, pp) in d.pins.iter().enumerate() {
         if !d.pin_connected[i] {

@@ -38,19 +38,20 @@ pub fn add_cable(p: &mut Project, kind: &str, hla: &str, loc: &str) -> Id {
     let used: BTreeSet<String> = p.cables.values().filter(|c| c.hla == hla && c.loc == loc).map(|c| c.name.clone()).collect();
     let name = (1..).map(|i| format!("W{i}")).find(|n| !used.contains(n)).unwrap();
     let id = p.alloc();
-    p.cables.insert(id, Cable { id, name, hla: hla.into(), loc: loc.into(), kind: kind.into(), length_m: 0.0, cores: cable_cores(kind) });
+    p.cables.insert(id, Cable { id, name, hla: hla.into(), loc: loc.into(), kind: kind.into(), length_m: 0.0, cores: cable_cores(kind), part_number: String::new(), supplier: String::new(), description: String::new() });
     p.touch();
     id
 }
 
+/// `=HLA+LOC-W1`, written like a device designation.
 pub fn cable_designation(p: &Project, c: &Cable) -> String {
     let s = &p.settings;
     let mut t = String::new();
     if !c.hla.is_empty() {
-        t += &format!("{}{} ", s.sep_hla, c.hla);
+        t += &format!("{}{}", s.sep_hla, c.hla);
     }
     if !c.loc.is_empty() {
-        t += &format!("{}{} ", s.sep_loc, c.loc);
+        t += &format!("{}{}", s.sep_loc, c.loc);
     }
     t + &format!("{}{}", s.sep_dev, c.name)
 }

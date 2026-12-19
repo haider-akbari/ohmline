@@ -162,6 +162,16 @@ impl App {
                         }
                         ui.label(egui::RichText::new("new cores from the type; ends kept by position").small());
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Article number");
+                        focus |= ui.add(egui::TextEdit::singleline(&mut c.part_number).desired_width(110.0)).gained_focus();
+                        ui.label("Supplier");
+                        focus |= ui.add(egui::TextEdit::singleline(&mut c.supplier).desired_width(90.0)).gained_focus();
+                        ui.label("Description");
+                        focus |= ui.add(egui::TextEdit::singleline(&mut c.description).desired_width(160.0)).gained_focus();
+                    })
+                    .response
+                    .on_hover_text("A cable with an article number is listed in the parts list, with its total length");
                     ui.add_space(4.0);
                     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                         egui::Grid::new("cbl_cores").striped(true).num_columns(5).spacing([8.0, 2.0]).show(ui, |ui| {

@@ -1377,6 +1377,19 @@ impl App {
         }
     }
 
+    /// Warn when sheets about to be exported or printed hold lists that are out of date.
+    fn warn_stale_in(&mut self, which: &[Id]) {
+        let stale: Vec<&'static str> = self
+            .stale_reports
+            .iter()
+            .filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k) && which.contains(&s.id)))
+            .map(|k| k.title())
+            .collect();
+        if !stale.is_empty() {
+            self.log(format!("W - Out-of-date lists in the output: {} (Tools ▸ Regenerate Reports)", stale.join(", ")));
+        }
+    }
+
     /// Print the chosen sheets: in the browser through its print dialog, on the desktop with the
     /// system's print command for PDF files (G47).
     pub(crate) fn print_now_scoped(&mut self, scope: ProjectScope, opts: render::PdfOptions) {
@@ -1386,6 +1399,7 @@ impl App {
             self.log("W - Print scope contains no sheets; nothing was sent to the printer");
             return;
         }
+        self.warn_stale_in(&which);
         let opts = render::PdfOptions { user_password: String::new(), owner_password: String::new(), pdf_a: false, ..opts };
         let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
         #[cfg(target_arch = "wasm32")]
@@ -1542,6 +1556,7 @@ impl App {
             self.log("W - PDF export scope contains no sheets; no file was written");
             return;
         }
+        self.warn_stale_in(&which);
         #[cfg(target_arch = "wasm32")]
         {
             let bytes = render::export_pdf_sheets_with_options(&self.project, &self.derived, &which, opts);
@@ -1590,7 +1605,16 @@ impl App {
             let invoked_count = invoked_scope.as_ref().map(|scope| scope.sheet_ids(&self.project).len()).unwrap_or(0);
             let has_invoked_scope = invoked_scope.as_ref().is_some_and(|scope| scope != &ProjectScope::Project);
             let printing = self.print_mode;
+            let stale: Vec<&'static str> = self.stale_reports.iter().map(|k| k.title()).collect();
+            let mut regen = false;
             crate::dialog::Dialog::new(if printing { "Print" } else { "Export PDF" }).open(&mut open).show(ctx, |ui| {
+                if !stale.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(egui::Color32::from_rgb(200, 110, 0), format!("⚠ Out of date: {} – these sheets do not show the drawing as it is now.", stale.join(", ")));
+                        regen = ui.button("Regenerate Reports").clicked();
+                    });
+                    ui.add_space(6.0);
+                }
                 ui.strong("Range");
                 ui.radio_value(&mut range, 0, format!("All sheets ({total})"));
                 ui.add_enabled_ui(has_cur, |ui| {
@@ -1654,6 +1678,9 @@ impl App {
                 ui.add_space(8.0);
                 answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true)]);
             });
+            if regen {
+                self.regenerate_reports(false);
+            }
             match (answer, open) {
                 (Some(0), _) => {
                     let scope = self.pdf_scope_for_range(range, &invoked_scope);

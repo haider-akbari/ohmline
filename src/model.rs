@@ -2766,6 +2766,13 @@ pub struct Cable {
     #[serde(default)]
     pub length_m: f32,
     pub cores: Vec<Core>,
+    /// The cable's article (it goes into the parts list when it has one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part_number: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub supplier: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 /// A DIN rail on a mounting plate (coordinates in mm from the plate's top-left corner).
