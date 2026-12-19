@@ -279,6 +279,7 @@ impl App {
                 self.cut_selection();
             }
             Cmd::Paste if has_sheet => self.start_paste(),
+            Cmd::PasteExtended if has_sheet => self.open_paste_extended(),
             Cmd::Duplicate if has_sheet => {
                 if self.copy_selection() {
                     self.start_paste();
@@ -860,7 +861,7 @@ impl App {
         }
         for tid in &objects.texts {
             if let Some(t) = self.project.texts.get(tid) {
-                let (a, b) = text_box(t);
+                let (a, b) = text_box(&self.project, t);
                 add_bounds(a, b);
             }
         }
@@ -1066,11 +1067,20 @@ impl App {
         self.tool = Tool::Paste { items: self.clipboard.clone() };
         self.paste_wires = self.clip_wires.clone();
         self.paste_macro = None;
+        self.paste_ext = None;
+    }
+
+    /// Paste Extended ▸ OK: the paste tool with the dialog's names and =/+.
+    pub(crate) fn start_paste_extended(&mut self, ext: PasteExt) {
+        self.start_paste();
+        self.paste_ext = Some(ext);
     }
 
     pub(crate) fn paste_at(&mut self, at: [f32; 2], items: &[ClipItem]) {
         self.checkpoint();
         self.paste_items(at, items);
+        // Paste Extended applies to the one paste it was opened for
+        self.paste_ext = None;
     }
 
     /// Paste on the current sheet without an undo step of its own (paste_at, sheet copies).
@@ -1120,7 +1130,16 @@ impl App {
                     }
                     // a pasted device is a new device: it takes the assignment/location of the
                     // field or sheet where it lands and a designation unused in that =HLA
-                    let (hla, loc) = self.project.area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
+                    let (mut hla, mut loc) = self.project.area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
+                    // Paste Extended: =HLA / +LOC given in the dialog
+                    if let Some(ext) = &self.paste_ext {
+                        if !ext.hla.trim().is_empty() {
+                            hla = ext.hla.trim().trim_start_matches('=').to_string();
+                        }
+                        if !ext.loc.trim().is_empty() {
+                            loc = ext.loc.trim().trim_start_matches('+').to_string();
+                        }
+                    }
                     let is_term = self.project.devices.get(&d).and_then(|dv| self.project.device_comp(dv)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
                     if is_term {
                         // terminals copied from one strip go onto one new strip, numbered on
@@ -1135,11 +1154,29 @@ impl App {
                             }
                             None => {
                                 self.project.init_new_device(d, &hla, &loc);
+                                // Paste Extended: a typed name for the new strip
+                                if let Some(name) = self.paste_ext.as_ref().and_then(|e| e.name_for(&self.project, it.dev_key)) {
+                                    if let Err(e) = self.project.rename_device(d, &name) {
+                                        self.log(format!("W - Paste Extended: {name} not used: {e}"));
+                                    }
+                                }
                                 new_strips.insert(key, self.project.devices[&d].name.clone());
                             }
                         }
                     } else {
                         self.project.init_new_device(d, &hla, &loc);
+                        // Paste Extended: the typed name, else the device's own when free there
+                        if let Some(ext) = self.paste_ext.clone() {
+                            let typed = ext.name_for(&self.project, it.dev_key);
+                            let own = self.project.devices.get(&it.dev_key).map(|o| o.name.clone()).filter(|_| ext.keep_names);
+                            if let Some(name) = typed.clone().or(own) {
+                                if let Err(e) = self.project.rename_device(d, &name) {
+                                    if typed.is_some() {
+                                        self.log(format!("W - Paste Extended: {name} not used: {e}"));
+                                    }
+                                }
+                            }
+                        }
                     }
                     map.insert(it.dev_key, d);
                     names.push(self.project.designation(&self.project.devices[&d]));
@@ -1924,7 +1961,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false });
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner: None });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));
@@ -2753,6 +2790,138 @@ impl App {
                 self.sig_pins = Some(dlg);
             }
         }
+        if let Some(mut dlg) = self.paste_ext_dlg.take() {
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            crate::dialog::Dialog::new("Paste Extended").open(&mut open).default_width(420.0).resizable(true).show(ctx, |ui| {
+                egui::Grid::new("paste_ext_area").num_columns(2).show(ui, |ui| {
+                    ui.label("=HLA");
+                    ui.add(egui::TextEdit::singleline(&mut dlg.hla).desired_width(160.0).hint_text("where it lands"));
+                    ui.end_row();
+                    ui.label("+LOC");
+                    ui.add(egui::TextEdit::singleline(&mut dlg.loc).desired_width(160.0).hint_text("where it lands"));
+                    ui.end_row();
+                });
+                ui.checkbox(&mut dlg.keep_names, "Keep the copied names where they are free");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    egui::Grid::new("paste_ext_rows").num_columns(2).striped(true).show(ui, |ui| {
+                        ui.strong("Copied");
+                        ui.strong("New name");
+                        ui.end_row();
+                        for r in dlg.rows.iter_mut() {
+                            ui.label(&r.1);
+                            ui.add(egui::TextEdit::singleline(&mut r.2).desired_width(140.0).hint_text("next free"));
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.label("Empty fields: the next free name, and the =HLA / +LOC of the place where the symbols land. A name in use there is not taken.");
+                ui.horizontal(|ui| {
+                    if ui.button("Paste").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.start_paste_extended(dlg);
+            } else if open && !cancel {
+                self.paste_ext_dlg = Some(dlg);
+            }
+        }
+        if let Some(mut dlg) = self.attr_text.take() {
+            use crate::app::AttrTextOf;
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            let sel_dev = match self.sel {
+                Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device),
+                _ => None,
+            };
+            let dev_id = match dlg.owner {
+                AttrTextOf::Device(d) => Some(d),
+                _ => sel_dev,
+            };
+            let choices = crate::app::attr_text_choices(&self.project, self.cur_sheet, dlg.owner);
+            crate::dialog::Dialog::new("Attribute Text").open(&mut open).default_width(380.0).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Of");
+                    let before = dlg.owner;
+                    if let Some(d) = dev_id {
+                        let label = self.project.devices.get(&d).map(|x| format!("Device {}", self.project.designation(x))).unwrap_or_default();
+                        ui.radio_value(&mut dlg.owner, AttrTextOf::Device(d), label);
+                    }
+                    ui.radio_value(&mut dlg.owner, AttrTextOf::Sheet, "Sheet");
+                    ui.radio_value(&mut dlg.owner, AttrTextOf::Project, "Project");
+                    if dlg.owner != before {
+                        dlg.pick = 0;
+                    }
+                });
+                if dev_id.is_none() {
+                    ui.label("Select a symbol first to show one of its device's attributes.");
+                }
+                let shown = choices.get(dlg.pick).map(|c| c.0.clone()).unwrap_or_default();
+                egui::ComboBox::from_label("Attribute").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                    for (i, (name, _)) in choices.iter().enumerate() {
+                        ui.selectable_value(&mut dlg.pick, i, name);
+                    }
+                });
+                ui.checkbox(&mut dlg.show_name, "Show the name too (NAME=VALUE)");
+                if let Some((name, token)) = choices.get(dlg.pick) {
+                    let probe = FreeText { id: 0, sheet: self.cur_sheet, x: 0.0, y: 0.0, h: 2.5, text: if dlg.show_name { format!("{name}={token}") } else { token.clone() }, style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: dev_id.filter(|_| matches!(dlg.owner, AttrTextOf::Device(_))) };
+                    let v = crate::render::free_text_string(&self.project, &probe);
+                    ui.label(format!("Shows now: {}", if v.trim().is_empty() { "(empty)".to_string() } else { v }));
+                }
+                ui.label("The text follows the attribute: change the value and the drawing shows the new one.");
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!choices.is_empty(), egui::Button::new("Place")).clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.place_attr_text(&dlg);
+            } else if open && !cancel {
+                self.attr_text = Some(dlg);
+            }
+        }
+        if let Some(mut dlg) = self.sort_strip.take() {
+            use crate::model::StripSort;
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            crate::dialog::Dialog::new("Sort Terminals").open(&mut open).default_width(360.0).show(ctx, |ui| {
+                ui.label(format!("Strip -{}", dlg.strip));
+                ui.add_space(4.0);
+                ui.radio_value(&mut dlg.how, StripSort::PinName, "Terminal number (1, 2, 10, PE)");
+                ui.radio_value(&mut dlg.how, StripSort::Columns, "Placement: sheet, column by column, top to bottom");
+                ui.radio_value(&mut dlg.how, StripSort::Rows, "Placement: sheet, row by row, left to right");
+                ui.label("Terminals that are not placed go to the end in their current order.");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut dlg.renumber, "Renumber afterwards from");
+                    ui.add_enabled(dlg.renumber, egui::DragValue::new(&mut dlg.start).range(0..=99999));
+                });
+                ui.label(if dlg.renumber { "Terminal numbers change: 1, 2, 3 … in the new order." } else { "Terminal numbers stay as they are; only the order on the strip changes." });
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.apply_sort_strip(&dlg);
+            } else if open && !cancel {
+                self.sort_strip = Some(dlg);
+            }
+        }
         if let Some(mut dlg) = self.sig_name.take() {
             let mut open = true;
             let (mut ok, mut cancel) = (false, false);
@@ -2900,8 +3069,8 @@ pub(crate) struct Resize {
 }
 
 /// The box of a free text on the sheet (as drawn and picked).
-pub(crate) fn text_box(t: &FreeText) -> ([f32; 2], [f32; 2]) {
-    let l = render::free_text_layout(t, &t.text);
+pub(crate) fn text_box(p: &Project, t: &FreeText) -> ([f32; 2], [f32; 2]) {
+    let l = render::free_text_layout(t, &render::free_text_string(p, t));
     (l.lo, l.hi)
 }
 
@@ -2930,7 +3099,7 @@ impl App {
             },
             Some(Sel::Text(id)) => match self.project.texts.get(&id) {
                 Some(t) => {
-                    let (lo, hi) = text_box(t);
+                    let (lo, hi) = text_box(&self.project, t);
                     rect_handles(lo, hi).iter().enumerate().map(|(i, p)| (ResizeWhat::Text(id, i as u8), *p)).collect()
                 }
                 None => vec![],
@@ -2981,7 +3150,7 @@ impl App {
             ResizeWhat::Text(id, i) => {
                 // the box changes, the text wraps in it; its size stays (format bar)
                 let Some(t0) = r.before.texts.get(&id) else { return };
-                let (lo0, hi0) = text_box(t0);
+                let (lo0, hi0) = text_box(&self.project, t0);
                 let fine = [snap(cur[0], 0.5), snap(cur[1], 0.5)];
                 let (lo, hi) = drag_rect(lo0, hi0, i, fine, (t0.h * 1.4).max(1.0));
                 if let Some(t) = self.project.texts.get_mut(&id) {

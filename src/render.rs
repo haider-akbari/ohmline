@@ -430,6 +430,52 @@ pub fn frame_attr_hits(p: &Project, sheet: &Sheet) -> Vec<FrameAttrHit> {
 }
 
 /// Fill a title-block placeholder text from the project and sheet.
+/// What a free text shows: translated, and with placeholders filled in (G93 Attribute Text):
+/// `{dev}`, `{function}`, `{article}`, `{description}` and `{dattr:Name}` of the text's owner
+/// device (its own attribute, else its component's), then the sheet and project placeholders
+/// of title blocks (`{attr:Name}`, `{sattr:Name}`, `{sheet}`, `{page}` …). A text without `{`
+/// is only translated.
+pub fn free_text_string(p: &Project, t: &FreeText) -> String {
+    let s = p.tr(&t.text);
+    if !s.contains('{') {
+        return s;
+    }
+    let dev = t.owner.and_then(|id| p.devices.get(&id));
+    let comp = dev.and_then(|d| p.device_comp(d));
+    let mut out = String::new();
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find('{') {
+        out += &rest[..i];
+        let Some(j) = rest[i..].find('}') else {
+            out += &rest[i..];
+            rest = "";
+            break;
+        };
+        let key = &rest[i + 1..i + j];
+        let v: Option<String> = match key {
+            "dev" => Some(dev.map(|d| p.designation(d)).unwrap_or_default()),
+            "function" => Some(dev.map(|d| p.tr(&d.function)).unwrap_or_default()),
+            "article" => Some(comp.map(|c| c.part_number.clone()).unwrap_or_default()),
+            "description" => Some(comp.map(|c| p.tr(&c.description)).unwrap_or_default()),
+            k if k.starts_with("dattr:") => {
+                let name = &k[6..];
+                Some(p.tr(&dev.and_then(|d| d.attributes.get(name)).or_else(|| comp.and_then(|c| c.attributes.get(name))).cloned().unwrap_or_default()))
+            }
+            _ => None,
+        };
+        match v {
+            Some(v) => out += &v,
+            None => out += &rest[i..i + j + 1],
+        }
+        rest = &rest[i + j + 1..];
+    }
+    out += rest;
+    match p.sheet(t.sheet) {
+        Some(sheet) => expand_frame_text(p, sheet, &out),
+        None => out,
+    }
+}
+
 pub fn expand_frame_text(p: &Project, sheet: &Sheet, s: &str) -> String {
     expand_depth(p, sheet, s, 0)
 }
@@ -1852,7 +1898,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
     }
     for t in p.texts.values().filter(|t| t.sheet == sheet_id) {
         let before = if t.style.width_pct > 0 { set_text_width(t.style.width_pct as f32 / 100.0) } else { text_width() };
-        let lay = free_text_layout(t, &p.tr(&t.text));
+        let lay = free_text_layout(t, &free_text_string(p, t));
         for (at, line) in &lay.lines {
             // M24: a vertical free text keeps its font, bold, italic and underline
             let align = if t.vertical { Align::Left } else { t.style.align };

@@ -49,6 +49,7 @@ pub enum Cmd {
     Search,
     Replace,
     ChangeSignals,
+    PasteExtended,
     ResetHighlight,
     Refresh,
     HighlightSignal,
@@ -62,7 +63,7 @@ pub enum Cmd {
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 48] = [
+    pub const ALL: [Cmd; 49] = [
         Cmd::Connect,
         Cmd::BatchConnect,
         Cmd::WireCorner,
@@ -88,6 +89,7 @@ impl Cmd {
         Cmd::Search,
         Cmd::Replace,
         Cmd::ChangeSignals,
+        Cmd::PasteExtended,
         Cmd::ResetHighlight,
         Cmd::Refresh,
         Cmd::HighlightSignal,
@@ -153,6 +155,7 @@ impl Cmd {
             Cmd::Search => "Search…",
             Cmd::Replace => "Replace…",
             Cmd::ChangeSignals => "Change Signals on Selected Pins…",
+            Cmd::PasteExtended => "Paste Extended…",
             Cmd::ResetHighlight => "Reset highlight",
             Cmd::Refresh => "Refresh",
             Cmd::HighlightSignal => "Highlight signal",
@@ -210,6 +213,7 @@ impl Cmd {
             Cmd::Search => vec![k(Key::F3), c(Key::F)],
             Cmd::Replace => vec![c(Key::H)],
             Cmd::ChangeSignals => vec![c(Key::W)],
+            Cmd::PasteExtended => vec![Shortcut::new(Key::V, true, true, false)],
             Cmd::ResetHighlight => vec![s(Key::F3), s(Key::F6)],
             Cmd::Refresh => vec![k(Key::F5)],
             Cmd::HighlightSignal => vec![k(Key::F6)],

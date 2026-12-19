@@ -1290,7 +1290,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let hh = (h / 10.0) as f32;
         let id = p.alloc();
         let boxed = db.byte(t, 89) == 1;
-        let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false };
+        let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false, owner: None };
         // the text's own colour (byte 46); E³'s default black leaves the style plain
         ft.style.color = color(db.byte(t, 46));
         // narrowed or widened letters (byte 44), when they differ from the project's 94 %

@@ -415,6 +415,13 @@ pub struct App {
     /// G92: Edit ▸ Change Signals on Selected Pins (Ctrl+W) and Signal Properties
     pub(crate) sig_pins: Option<SigPinsDlg>,
     pub(crate) sig_name: Option<SigNameDlg>,
+    /// Devices tree ▸ strip ▸ Sort Terminals…
+    pub(crate) sort_strip: Option<SortStripDlg>,
+    /// Insert ▸ Attribute Text… (G93)
+    pub(crate) attr_text: Option<AttrTextDlg>,
+    /// Edit ▸ Paste Extended… (G84/G132): the dialog, then the options the paste tool uses
+    pub(crate) paste_ext_dlg: Option<PasteExt>,
+    pub(crate) paste_ext: Option<PasteExt>,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -763,6 +770,10 @@ impl App {
             replace_opts: Default::default(),
             sig_pins: None,
             sig_name: None,
+            sort_strip: None,
+            attr_text: None,
+            paste_ext_dlg: None,
+            paste_ext: None,
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -1995,6 +2006,84 @@ impl App {
         Ok(n)
     }
 
+    /// Sort Terminals ▸ OK: sort the strip without renaming, then renumber only when asked.
+    pub(crate) fn apply_sort_strip(&mut self, dlg: &SortStripDlg) {
+        self.checkpoint();
+        let moved = self.project.sort_strip(&dlg.strip, &dlg.hla, &dlg.loc, dlg.how);
+        let how = match dlg.how {
+            crate::model::StripSort::PinName => "by terminal number",
+            crate::model::StripSort::Columns => "by placement, column by column",
+            crate::model::StripSort::Rows => "by placement, row by row",
+        };
+        let first = self.project.strip_terminals(&dlg.strip, &dlg.hla, &dlg.loc).first().copied();
+        let des = first.and_then(|d| self.project.devices.get(&d)).map(|d| self.project.designation(d)).unwrap_or_else(|| format!("-{}", dlg.strip));
+        if dlg.renumber {
+            let n = self.project.renumber_terminal_strip(&des, dlg.start);
+            self.log(format!("I - Terminals of {des} sorted {how} and renumbered {}..{}", dlg.start, dlg.start as usize + n.saturating_sub(1)));
+        } else {
+            self.log(format!("I - Terminals of {des} sorted {how}: {moved} moved, numbers kept"));
+        }
+        self.project.touch();
+    }
+
+    /// G93: Insert ▸ Attribute Text…: the selected symbol's device when one is selected.
+    pub(crate) fn open_attr_text(&mut self) {
+        let owner = match self.sel {
+            Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| AttrTextOf::Device(g.device)).unwrap_or(AttrTextOf::Sheet),
+            _ => AttrTextOf::Sheet,
+        };
+        self.attr_text = Some(AttrTextDlg { owner, pick: 0, show_name: false });
+    }
+
+    /// G93: place the chosen Attribute Text beside the selected symbol (else at the pointer)
+    /// and select it, so it can be moved straight away. Returns the new text.
+    pub(crate) fn place_attr_text(&mut self, dlg: &AttrTextDlg) -> Option<Id> {
+        let choices = attr_text_choices(&self.project, self.cur_sheet, dlg.owner);
+        let (name, token) = choices.get(dlg.pick)?.clone();
+        if self.project.sheet(self.cur_sheet).is_none() {
+            return None;
+        }
+        let at = match (dlg.owner, self.sel) {
+            (AttrTextOf::Device(_), Some(Sel::Gate(g))) => self.project.gates.get(&g).map(|g| [g.x + 8.0, g.y - 6.0]),
+            _ => None,
+        }
+        .or(self.mouse_mm)
+        .unwrap_or([40.0, 40.0]);
+        self.checkpoint();
+        let id = self.project.alloc();
+        let text = if dlg.show_name { format!("{name}={token}") } else { token };
+        let owner = match dlg.owner {
+            AttrTextOf::Device(d) => Some(d),
+            _ => None,
+        };
+        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: at[0], y: at[1], h: self.text_h, text, style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner });
+        self.project.touch();
+        self.clear_selection();
+        self.sel = Some(Sel::Text(id));
+        self.log(format!("I - Attribute text {name} placed"));
+        Some(id)
+    }
+
+    /// G84/G132: Edit ▸ Paste Extended… lists the copied devices for renaming first.
+    pub(crate) fn open_paste_extended(&mut self) {
+        if self.clipboard.is_empty() {
+            self.log("I - Nothing to paste");
+            return;
+        }
+        let mut rows: Vec<(Id, String, String)> = vec![];
+        for it in &self.clipboard {
+            if it.cut_gate.is_some() || rows.iter().any(|r| r.0 == it.dev_key || PasteExt::same_strip(&self.project, r.0, it.dev_key)) {
+                continue;
+            }
+            let mut shown = self.project.devices.get(&it.dev_key).map(|d| self.project.designation(d)).unwrap_or_else(|| it.comp.clone());
+            if self.project.devices.get(&it.dev_key).map(|d| self.project.is_terminal(d)).unwrap_or(false) {
+                shown += " (strip)";
+            }
+            rows.push((it.dev_key, shown, String::new()));
+        }
+        self.paste_ext_dlg = Some(PasteExt { rows, keep_names: false, ..Default::default() });
+    }
+
     /// Edit ▸ Replace… ▸ Replace All: one undo step for every text changed.
     pub(crate) fn replace_texts(&mut self) -> usize {
         let find = self.replace_find.clone();
@@ -2300,7 +2389,7 @@ impl App {
             }
         }
         for t in self.project.texts.values().filter(|t| t.sheet == self.cur_sheet) {
-            let (lo, hi) = crate::input::text_box(t);
+            let (lo, hi) = crate::input::text_box(&self.project, t);
             if mm[0] >= lo[0] && mm[0] <= hi[0] && mm[1] >= lo[1] - 0.3 && mm[1] <= hi[1] + 0.3 {
                 return Some(Sel::Text(t.id));
             }
@@ -3105,7 +3194,7 @@ impl App {
             }
             Some(Sel::Text(t)) => {
                 if let Some(tx) = self.project.texts.get(&t) {
-                    let (lo, hi) = crate::input::text_box(tx);
+                    let (lo, hi) = crate::input::text_box(&self.project, tx);
                     pen.rect(lo, hi, 0.2, SEL, None);
                 }
             }
@@ -4418,6 +4507,105 @@ mod tests {
     }
 
     #[test]
+    fn g93_attribute_text_shows_live_device_sheet_and_project_values() {
+        use super::{attr_text_choices, AttrTextDlg, AttrTextOf};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let s = app.project.sheets.iter().find(|s| s.name == "1").unwrap().id;
+        app.goto_sheet(s);
+        let g = app.project.gates.values().find(|g| g.sheet == Some(s) && app.project.devices.contains_key(&g.device)).unwrap().id;
+        let dev = app.project.gates[&g].device;
+        app.project.devices.get_mut(&dev).unwrap().attributes.insert("Rated current".into(), "9 A".into());
+        app.sel = Some(super::Sel::Gate(g));
+        // the dialog starts on the selected symbol's device and offers its attributes
+        app.open_attr_text();
+        let mut dlg: AttrTextDlg = app.attr_text.take().unwrap();
+        assert_eq!(dlg.owner, AttrTextOf::Device(dev));
+        let choices = attr_text_choices(&app.project, s, dlg.owner);
+        dlg.pick = choices.iter().position(|c| c.0 == "Rated current").expect("device attribute offered");
+        dlg.show_name = true;
+        let id = app.place_attr_text(&dlg).unwrap();
+        assert_eq!(app.sel, Some(super::Sel::Text(id)), "selected to move it");
+        let shown = |app: &super::App| crate::render::free_text_string(&app.project, &app.project.texts[&id]);
+        assert_eq!(shown(&app), "Rated current=9 A");
+        // it follows the attribute, also in the exported drawing
+        app.project.devices.get_mut(&dev).unwrap().attributes.insert("Rated current".into(), "12 A".into());
+        assert_eq!(shown(&app), "Rated current=12 A");
+        app.refresh();
+        assert!(crate::drawexport::sheet_svg(&app.project, &app.derived, s).contains("Rated current=12 A"));
+        // designation and a device that is gone
+        let des = app.project.designation(&app.project.devices[&dev]);
+        app.project.texts.get_mut(&id).unwrap().text = "{dev} / {dattr:Missing}".into();
+        assert_eq!(shown(&app), format!("{des} / "));
+        app.project.texts.get_mut(&id).unwrap().owner = Some(999_999);
+        assert_eq!(shown(&app), " / ");
+        // sheet and project owners use the title-block placeholders
+        let sheet_choices = attr_text_choices(&app.project, s, AttrTextOf::Sheet);
+        assert!(sheet_choices.iter().any(|c| c.1 == "{page}"));
+        app.project.attributes.insert("Customer".into(), "ACME".into());
+        let proj = attr_text_choices(&app.project, s, AttrTextOf::Project);
+        let k = proj.iter().position(|c| c.1 == "{attr:Customer}").unwrap();
+        app.sel = None;
+        let pid = app.place_attr_text(&AttrTextDlg { owner: AttrTextOf::Project, pick: k, show_name: false }).unwrap();
+        assert_eq!(crate::render::free_text_string(&app.project, &app.project.texts[&pid]), "ACME");
+        assert!(app.project.texts[&pid].owner.is_none());
+        // a plain text with no placeholder is unchanged; one undo removes the placed text
+        app.do_undo();
+        assert!(!app.project.texts.contains_key(&pid));
+        // saved and loaded with its owner
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.texts[&id].owner, Some(999_999));
+    }
+
+    #[test]
+    fn sort_terminals_orders_a_strip_without_renaming_unless_asked() {
+        use crate::model::StripSort;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let p = &app.project;
+        let x1 = p.devices.values().find(|d| p.is_terminal(d) && d.name == "X1").expect("demo strip -X1");
+        let (s, h, l) = (x1.name.clone(), x1.hla.clone(), x1.loc.clone());
+        let ids = p.strip_terminals(&s, &h, &l);
+        assert!(ids.len() >= 3, "need three terminals");
+        let no = |p: &crate::model::Project, id: Id| p.devices[&id].pin_names.values().next().cloned().unwrap_or_default();
+        // give them numbers out of order and a scrambled strip order
+        let names = ["10", "2", "1", "PE"];
+        for (i, id) in ids.iter().enumerate() {
+            app.project.write_terminal_number(*id, names.get(i).copied().unwrap_or(&format!("{}", 20 + i)));
+            app.project.devices.get_mut(id).unwrap().strip_order = Some((ids.len() - i) as u32);
+        }
+        let numbers_before: Vec<String> = ids.iter().map(|&id| no(&app.project, id)).collect();
+        let dlg = |how, renumber| super::SortStripDlg { strip: s.clone(), hla: h.clone(), loc: l.clone(), how, renumber, start: 1 };
+        // by number: natural order, numbers kept
+        app.apply_sort_strip(&dlg(StripSort::PinName, false));
+        let order: Vec<String> = app.project.strip_terminals(&s, &h, &l).iter().map(|&id| no(&app.project, id)).collect();
+        let mut want = numbers_before.clone();
+        want.sort_by_key(|x| crate::model::terminal_natural_key(x));
+        assert_eq!(order, want);
+        assert_eq!(order.iter().take(3).cloned().collect::<Vec<_>>(), ["1", "2", "10"], "natural, not text order");
+        assert_eq!(ids.iter().map(|&id| no(&app.project, id)).collect::<Vec<_>>(), numbers_before, "numbers untouched");
+        // by placement: placed terminals follow sheet, then rows or columns
+        for how in [StripSort::Rows, StripSort::Columns] {
+            app.apply_sort_strip(&dlg(how, false));
+            let p = &app.project;
+            let key = |id: Id| {
+                let g = p.device_gates(id).into_iter().find(|g| g.sheet.is_some()).map(|g| (p.sheet_index(g.sheet.unwrap()), (g.x * 10.0).round() as i64, (g.y * 10.0).round() as i64));
+                g.map(|(sh, x, y)| if how == StripSort::Rows { (sh, y, x) } else { (sh, x, y) }).unwrap_or((usize::MAX, 0, 0))
+            };
+            let keys: Vec<_> = p.strip_terminals(&s, &h, &l).into_iter().map(key).collect();
+            assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{how:?}: {keys:?}");
+            assert_eq!(ids.iter().map(|&id| no(p, id)).collect::<Vec<_>>(), numbers_before, "{how:?} keeps numbers");
+        }
+        // renumber only when asked, then one undo step back
+        let before = app.project.clone();
+        app.apply_sort_strip(&dlg(StripSort::PinName, true));
+        let after: Vec<String> = app.project.strip_terminals(&s, &h, &l).iter().map(|&id| no(&app.project, id)).collect();
+        assert_eq!(after, (1..=ids.len()).map(|i| i.to_string()).collect::<Vec<_>>());
+        app.do_undo();
+        assert_eq!(ids.iter().map(|&id| no(&app.project, id)).collect::<Vec<_>>(), ids.iter().map(|&id| no(&before, id)).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn g92_change_signals_on_selected_pins_and_signal_properties_are_one_undo_step_each() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
@@ -5578,7 +5766,7 @@ mod tests {
         // a text: eight handles; dragging the right edge sets a box the text wraps in
         let id = app.project.alloc();
         let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]), ..Default::default() };
-        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false });
+        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false, owner: None });
         app.clear_selection();
         app.sel = Some(Sel::Text(id));
         let hs = app.selection_handles();
@@ -5774,6 +5962,64 @@ mod tests {
         let mut again: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id)).map(|d| if term(p, d) { format!("{}:{}", p.designation(d), p.pin_name(d, 1)) } else { p.designation(d) }).collect();
         again.sort();
         assert_eq!(again, vec!["=P9+CAB9-K2".to_string(), "=P9+CAB9-X2:1".to_string(), "=P9+CAB9-X2:2".to_string()]);
+    }
+
+    #[test]
+    fn paste_extended_gives_typed_names_and_area_and_is_one_undo_step() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let p = &app.project;
+        // a -K device and two terminals of one strip on the same sheet
+        let on = |sheet: u64, f: &dyn Fn(&crate::model::Device) -> bool| -> Vec<u64> {
+            p.gates.values().filter(|g| g.sheet == Some(sheet) && p.devices.get(&g.device).map(|d| f(d)).unwrap_or(false)).map(|g| g.id).collect()
+        };
+        let sheet = p.sheets.iter().map(|s| s.id).find(|s| on(*s, &|d| d.name == "X1" && p.is_terminal(d)).len() >= 2 && !on(*s, &|d| d.name.starts_with('K')).is_empty()).expect("sheet");
+        let gk = on(sheet, &|d| d.name.starts_with('K'))[0];
+        let gt: Vec<u64> = on(sheet, &|d| d.name == "X1" && p.is_terminal(d)).into_iter().take(2).collect();
+        app.cur_sheet = sheet;
+        app.sel = Some(super::Sel::Gate(gk));
+        app.extra_sel = gt;
+        assert!(app.copy_selection());
+        app.open_paste_extended();
+        let mut ext = app.paste_ext_dlg.take().expect("dialog");
+        assert_eq!(ext.rows.len(), 2, "one row for -K, one for the strip: {:?}", ext.rows);
+        for r in ext.rows.iter_mut() {
+            r.2 = if r.1.contains("(strip)") { "X77".into() } else { "K77".into() };
+        }
+        ext.hla = "=P5".into();
+        ext.loc = "+CAB5".into();
+        app.start_paste_extended(ext);
+        let super::Tool::Paste { items } = app.tool.clone() else { panic!("paste tool") };
+        let undo = app.undo.len();
+        let before: Vec<u64> = app.project.devices.keys().copied().collect();
+        app.paste_at([250.0, 150.0], &items);
+        assert_eq!(app.undo.len(), undo + 1, "one undo step");
+        assert!(app.paste_ext.is_none(), "only for this paste");
+        let p = &app.project;
+        let mut got: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id)).map(|d| p.designation(d)).collect();
+        got.sort();
+        assert_eq!(got, vec!["=P5+CAB5-K77".to_string(), "=P5+CAB5-X77".into(), "=P5+CAB5-X77".into()]);
+        // a name already in use there is not taken: the next free one is
+        app.open_paste_extended();
+        let mut ext = app.paste_ext_dlg.take().unwrap();
+        for r in ext.rows.iter_mut().filter(|r| !r.1.contains("(strip)")) {
+            r.2 = "K77".into();
+        }
+        ext.hla = "P5".into();
+        ext.loc = "CAB5".into();
+        app.start_paste_extended(ext);
+        let before: Vec<u64> = app.project.devices.keys().copied().collect();
+        app.paste_at([350.0, 150.0], &items);
+        let p = &app.project;
+        let k: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id) && !p.is_terminal(d)).map(|d| p.designation(d)).collect();
+        assert_eq!(k.len(), 1);
+        assert_ne!(k[0], "=P5+CAB5-K77");
+        // undo takes the last paste away in one step
+        let n = app.project.devices.len();
+        app.do_undo();
+        assert_eq!(app.project.devices.len(), n - 3);
     }
 
     #[test]
@@ -6104,7 +6350,7 @@ mod tests {
         let sheet = app.project.add_sheet("T", "t", crate::model::DocType::Schematic);
         app.cur_sheet = sheet;
         let t = app.project.alloc();
-        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
         let id = app.project.alloc();
         let style = ShapeStyle { fill: Some([255, 255, 0]), ..Default::default() };
         app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
@@ -6497,7 +6743,7 @@ mod tests {
 
         // A mixed selection is included in zoom but never silently ignored by gate-only commands.
         let text = app.project.alloc();
-        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
         app.extra_texts = vec![text];
         let pin = app.derived.pins.iter().position(|pin| pin.gate == g1).unwrap();
         let potential = app.derived.pot_of_pin[pin];
@@ -7090,4 +7336,90 @@ pub(crate) struct SigNameDlg {
     pub error: Option<String>,
     /// the name field has had its first focus
     pub focused: bool,
+}
+
+/// Sort Terminals: order mode and optional renumbering of one strip (`-strip` at `=hla +loc`).
+#[derive(Clone, Debug)]
+pub(crate) struct SortStripDlg {
+    pub strip: String,
+    pub hla: String,
+    pub loc: String,
+    pub how: crate::model::StripSort,
+    pub renumber: bool,
+    pub start: u32,
+}
+
+/// G93: whose attribute an Attribute Text shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttrTextOf {
+    Device(Id),
+    Sheet,
+    Project,
+}
+
+/// G93: Insert ▸ Attribute Text…: owner, chosen attribute (label, placeholder) and NAME=VALUE.
+#[derive(Clone, Debug)]
+pub(crate) struct AttrTextDlg {
+    pub owner: AttrTextOf,
+    pub pick: usize,
+    pub show_name: bool,
+}
+
+/// G93: the attributes an owner offers, as (name shown, placeholder written into the text).
+pub(crate) fn attr_text_choices(p: &crate::model::Project, sheet: Id, owner: AttrTextOf) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = vec![];
+    match owner {
+        AttrTextOf::Device(id) => {
+            v.extend([("Designation", "{dev}"), ("Function", "{function}"), ("Article number", "{article}"), ("Description", "{description}")].map(|(a, b)| (a.to_string(), b.to_string())));
+            if let Some(d) = p.devices.get(&id) {
+                let mut names: std::collections::BTreeSet<String> = d.attributes.keys().cloned().collect();
+                if let Some(c) = p.device_comp(d) {
+                    names.extend(c.attributes.keys().cloned());
+                }
+                v.extend(names.into_iter().map(|n| (n.clone(), format!("{{dattr:{n}}}"))));
+            }
+        }
+        AttrTextOf::Sheet => {
+            v.extend(
+                [("Sheet", "{sheet}"), ("Title", "{title}"), ("Page", "{page}"), ("Pages", "{pages}"), ("Date", "{date}"), ("Issue", "{issue}"), ("Drawn by", "{drawn_by}"), ("=HLA", "{hla}"), ("+LOC", "{loc}"), ("Revision", "{revision}")]
+                    .map(|(a, b)| (a.to_string(), b.to_string())),
+            );
+            if let Some(a) = p.sheet_attrs.get(&sheet) {
+                v.extend(a.iter().map(|x| (x.name.clone(), format!("{{sattr:{}}}", x.name))));
+            }
+        }
+        AttrTextOf::Project => {
+            v.extend([("Project name", "{project}"), ("Order number", "{order}")].map(|(a, b)| (a.to_string(), b.to_string())));
+            v.extend(p.attributes.keys().map(|n| (n.clone(), format!("{{attr:{n}}}"))));
+        }
+    }
+    v
+}
+
+/// G84/G132 Paste Extended: names and =HLA/+LOC for the devices of the next paste.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PasteExt {
+    /// one row per copied device: (source device key, shown source designation, new name;
+    /// empty: the next free name)
+    pub rows: Vec<(Id, String, String)>,
+    /// empty: taken from the field or sheet where the symbols land
+    pub hla: String,
+    pub loc: String,
+    /// keep a device's own name when it is still free where it lands
+    pub keep_names: bool,
+}
+
+impl PasteExt {
+    /// Two terminals of one strip: one row of the dialog names the whole strip.
+    pub(crate) fn same_strip(p: &Project, a: Id, b: Id) -> bool {
+        match (p.devices.get(&a), p.devices.get(&b)) {
+            (Some(x), Some(y)) => p.is_terminal(x) && p.is_terminal(y) && x.name == y.name && x.hla == y.hla && x.loc == y.loc,
+            _ => false,
+        }
+    }
+
+    /// The name typed for a copied device (or for its strip), if any.
+    pub(crate) fn name_for(&self, p: &Project, dev_key: Id) -> Option<String> {
+        self.rows.iter().find(|r| r.0 == dev_key || Self::same_strip(p, r.0, dev_key)).map(|r| r.2.trim().to_string()).filter(|n| !n.is_empty())
+    }
 }
