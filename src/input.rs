@@ -2753,6 +2753,38 @@ impl App {
                 self.sig_pins = Some(dlg);
             }
         }
+        if let Some(mut dlg) = self.sort_strip.take() {
+            use crate::model::StripSort;
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            crate::dialog::Dialog::new("Sort Terminals").open(&mut open).default_width(360.0).show(ctx, |ui| {
+                ui.label(format!("Strip -{}", dlg.strip));
+                ui.add_space(4.0);
+                ui.radio_value(&mut dlg.how, StripSort::PinName, "Terminal number (1, 2, 10, PE)");
+                ui.radio_value(&mut dlg.how, StripSort::Columns, "Placement: sheet, column by column, top to bottom");
+                ui.radio_value(&mut dlg.how, StripSort::Rows, "Placement: sheet, row by row, left to right");
+                ui.label("Terminals that are not placed go to the end in their current order.");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut dlg.renumber, "Renumber afterwards from");
+                    ui.add_enabled(dlg.renumber, egui::DragValue::new(&mut dlg.start).range(0..=99999));
+                });
+                ui.label(if dlg.renumber { "Terminal numbers change: 1, 2, 3 … in the new order." } else { "Terminal numbers stay as they are; only the order on the strip changes." });
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.apply_sort_strip(&dlg);
+            } else if open && !cancel {
+                self.sort_strip = Some(dlg);
+            }
+        }
         if let Some(mut dlg) = self.sig_name.take() {
             let mut open = true;
             let (mut ok, mut cancel) = (false, false);

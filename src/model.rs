@@ -6885,6 +6885,49 @@ impl Project {
         order.len()
     }
 
+    /// Sort Terminals (E³ Terminal Plan sort, without renaming): put the strip's terminals in
+    /// the order `how` gives and store it in `strip_order`; terminal numbers stay as they are.
+    /// Terminals that are not placed keep their order after the placed ones. Returns how many
+    /// terminals changed place.
+    pub fn sort_strip(&mut self, strip: &str, hla: &str, loc: &str, how: StripSort) -> usize {
+        let before = self.strip_terminals(strip, hla, loc);
+        let order: HashMap<Id, usize> = self.sheets.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+        let mut keyed: Vec<((usize, i64, i64), (String, u64, String), usize, Id)> = before
+            .iter()
+            .enumerate()
+            .map(|(i, &id)| {
+                let tno = self.devices.get(&id).and_then(|d| d.pin_names.values().next().cloned()).unwrap_or_default();
+                let place = self
+                    .device_gates(id)
+                    .into_iter()
+                    .filter_map(|g| g.sheet.map(|s| (order.get(&s).copied().unwrap_or(usize::MAX - 1), (g.x * 10.0).round() as i64, (g.y * 10.0).round() as i64)))
+                    .min()
+                    .map(|(s, x, y)| match how {
+                        StripSort::Columns => (s, x, y),
+                        StripSort::Rows => (s, y, x),
+                        StripSort::PinName => (0, 0, 0),
+                    })
+                    .unwrap_or((usize::MAX, 0, 0));
+                (place, terminal_natural_key(&tno), i, id)
+            })
+            .collect();
+        match how {
+            StripSort::PinName => keyed.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2))),
+            StripSort::Columns | StripSort::Rows => keyed.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2))),
+        }
+        let mut moved = 0;
+        for (idx, (_, _, was, id)) in keyed.into_iter().enumerate() {
+            if was != idx {
+                moved += 1;
+            }
+            if let Some(t) = self.devices.get_mut(&id) {
+                t.strip_order = Some(idx as u32);
+            }
+        }
+        self.touch();
+        moved
+    }
+
     pub fn delete_wire(&mut self, wid: Id) {
         if let Some(w) = self.wires.remove(&wid) {
             for n in [w.a, w.b] {
@@ -6895,6 +6938,17 @@ impl Project {
         }
         self.touch();
     }
+}
+
+/// Sort Terminals: the order a strip is put in (numbers are not changed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripSort {
+    /// by terminal number, naturally: 1, 2, 10, PE
+    PinName,
+    /// by placement: sheet, then column by column, top to bottom
+    Columns,
+    /// by placement: sheet, then row by row, left to right
+    Rows,
 }
 
 pub fn terminal_natural_key(s: &str) -> (String, u64, String) {

@@ -415,6 +415,8 @@ pub struct App {
     /// G92: Edit ▸ Change Signals on Selected Pins (Ctrl+W) and Signal Properties
     pub(crate) sig_pins: Option<SigPinsDlg>,
     pub(crate) sig_name: Option<SigNameDlg>,
+    /// Devices tree ▸ strip ▸ Sort Terminals…
+    pub(crate) sort_strip: Option<SortStripDlg>,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -763,6 +765,7 @@ impl App {
             replace_opts: Default::default(),
             sig_pins: None,
             sig_name: None,
+            sort_strip: None,
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -1993,6 +1996,26 @@ impl App {
             self.log(format!("I - Signal {} {verb} {} ({places})", dlg.old, dlg.edit.trim()));
         }
         Ok(n)
+    }
+
+    /// Sort Terminals ▸ OK: sort the strip without renaming, then renumber only when asked.
+    pub(crate) fn apply_sort_strip(&mut self, dlg: &SortStripDlg) {
+        self.checkpoint();
+        let moved = self.project.sort_strip(&dlg.strip, &dlg.hla, &dlg.loc, dlg.how);
+        let how = match dlg.how {
+            crate::model::StripSort::PinName => "by terminal number",
+            crate::model::StripSort::Columns => "by placement, column by column",
+            crate::model::StripSort::Rows => "by placement, row by row",
+        };
+        let first = self.project.strip_terminals(&dlg.strip, &dlg.hla, &dlg.loc).first().copied();
+        let des = first.and_then(|d| self.project.devices.get(&d)).map(|d| self.project.designation(d)).unwrap_or_else(|| format!("-{}", dlg.strip));
+        if dlg.renumber {
+            let n = self.project.renumber_terminal_strip(&des, dlg.start);
+            self.log(format!("I - Terminals of {des} sorted {how} and renumbered {}..{}", dlg.start, dlg.start as usize + n.saturating_sub(1)));
+        } else {
+            self.log(format!("I - Terminals of {des} sorted {how}: {moved} moved, numbers kept"));
+        }
+        self.project.touch();
     }
 
     /// Edit ▸ Replace… ▸ Replace All: one undo step for every text changed.
@@ -4415,6 +4438,54 @@ mod tests {
         let d = &app.project.devices[&new[0]];
         assert_eq!((d.hla.as_str(), d.loc.as_str(), d.component.as_str()), ("PUMP", "CAB", app.project.devices[&dev].component.as_str()));
         assert!(app.project.device_gates(d.id).iter().all(|g| g.sheet.is_none()), "the copy is unplaced");
+    }
+
+    #[test]
+    fn sort_terminals_orders_a_strip_without_renaming_unless_asked() {
+        use crate::model::StripSort;
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let p = &app.project;
+        let x1 = p.devices.values().find(|d| p.is_terminal(d) && d.name == "X1").expect("demo strip -X1");
+        let (s, h, l) = (x1.name.clone(), x1.hla.clone(), x1.loc.clone());
+        let ids = p.strip_terminals(&s, &h, &l);
+        assert!(ids.len() >= 3, "need three terminals");
+        let no = |p: &crate::model::Project, id: Id| p.devices[&id].pin_names.values().next().cloned().unwrap_or_default();
+        // give them numbers out of order and a scrambled strip order
+        let names = ["10", "2", "1", "PE"];
+        for (i, id) in ids.iter().enumerate() {
+            app.project.write_terminal_number(*id, names.get(i).copied().unwrap_or(&format!("{}", 20 + i)));
+            app.project.devices.get_mut(id).unwrap().strip_order = Some((ids.len() - i) as u32);
+        }
+        let numbers_before: Vec<String> = ids.iter().map(|&id| no(&app.project, id)).collect();
+        let dlg = |how, renumber| super::SortStripDlg { strip: s.clone(), hla: h.clone(), loc: l.clone(), how, renumber, start: 1 };
+        // by number: natural order, numbers kept
+        app.apply_sort_strip(&dlg(StripSort::PinName, false));
+        let order: Vec<String> = app.project.strip_terminals(&s, &h, &l).iter().map(|&id| no(&app.project, id)).collect();
+        let mut want = numbers_before.clone();
+        want.sort_by_key(|x| crate::model::terminal_natural_key(x));
+        assert_eq!(order, want);
+        assert_eq!(order.iter().take(3).cloned().collect::<Vec<_>>(), ["1", "2", "10"], "natural, not text order");
+        assert_eq!(ids.iter().map(|&id| no(&app.project, id)).collect::<Vec<_>>(), numbers_before, "numbers untouched");
+        // by placement: placed terminals follow sheet, then rows or columns
+        for how in [StripSort::Rows, StripSort::Columns] {
+            app.apply_sort_strip(&dlg(how, false));
+            let p = &app.project;
+            let key = |id: Id| {
+                let g = p.device_gates(id).into_iter().find(|g| g.sheet.is_some()).map(|g| (p.sheet_index(g.sheet.unwrap()), (g.x * 10.0).round() as i64, (g.y * 10.0).round() as i64));
+                g.map(|(sh, x, y)| if how == StripSort::Rows { (sh, y, x) } else { (sh, x, y) }).unwrap_or((usize::MAX, 0, 0))
+            };
+            let keys: Vec<_> = p.strip_terminals(&s, &h, &l).into_iter().map(key).collect();
+            assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{how:?}: {keys:?}");
+            assert_eq!(ids.iter().map(|&id| no(p, id)).collect::<Vec<_>>(), numbers_before, "{how:?} keeps numbers");
+        }
+        // renumber only when asked, then one undo step back
+        let before = app.project.clone();
+        app.apply_sort_strip(&dlg(StripSort::PinName, true));
+        let after: Vec<String> = app.project.strip_terminals(&s, &h, &l).iter().map(|&id| no(&app.project, id)).collect();
+        assert_eq!(after, (1..=ids.len()).map(|i| i.to_string()).collect::<Vec<_>>());
+        app.do_undo();
+        assert_eq!(ids.iter().map(|&id| no(&app.project, id)).collect::<Vec<_>>(), ids.iter().map(|&id| no(&before, id)).collect::<Vec<_>>());
     }
 
     #[test]
@@ -7090,4 +7161,15 @@ pub(crate) struct SigNameDlg {
     pub error: Option<String>,
     /// the name field has had its first focus
     pub focused: bool,
+}
+
+/// Sort Terminals: order mode and optional renumbering of one strip (`-strip` at `=hla +loc`).
+#[derive(Clone, Debug)]
+pub(crate) struct SortStripDlg {
+    pub strip: String,
+    pub hla: String,
+    pub loc: String,
+    pub how: crate::model::StripSort,
+    pub renumber: bool,
+    pub start: u32,
 }

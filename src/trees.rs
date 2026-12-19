@@ -2788,28 +2788,7 @@ impl App {
                 self.log(format!("I - {n} unplaced terminals purged from -{s}"));
             }
             DevCmd::SortStrip(s, h, l) => {
-                // renumber terminals 1..n in drawing order (sheet, column, top to bottom)
-                self.checkpoint();
-                let mut ids: Vec<(usize, i64, i64, Id)> = self
-                    .strip_devices(&s, &h, &l)
-                    .into_iter()
-                    .map(|d| {
-                        let g = self.project.device_gates(d).first().map(|g| (*g).clone());
-                        match g.and_then(|g| g.sheet.map(|sh| (self.project.sheet_index(sh), (g.x * 10.0) as i64, (g.y * 10.0) as i64))) {
-                            Some((a, b, c)) => (a, b, c, d),
-                            None => (usize::MAX, 0, 0, d),
-                        }
-                    })
-                    .collect();
-                ids.sort();
-                for (i, (_, _, _, d)) in ids.iter().enumerate() {
-                    if let Some(dev) = self.project.devices.get_mut(d) {
-                        dev.strip_order = Some(i as u32);
-                    }
-                    self.project.write_terminal_number(*d, &(i + 1).to_string());
-                }
-                self.project.touch();
-                self.log(format!("I - Terminals of -{s} renumbered 1..{} in drawing order", ids.len()));
+                self.sort_strip = Some(crate::app::SortStripDlg { strip: s, hla: h, loc: l, how: crate::model::StripSort::PinName, renumber: false, start: 1 });
             }
             DevCmd::DeleteStrip(s, h, l) => {
                 self.checkpoint();

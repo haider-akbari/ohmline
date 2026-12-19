@@ -30,7 +30,7 @@ Design, Hierarchical design, 3D panel.
 2. Find and Replace texts (Ctrl+H): **done**, see below.
 3. DXF and SVG drawing export (G103, G134): **done**.
 4. Pin Table (G127): **done**; then a shared bulk-table widget: column chooser, Boolean filter, fill-down, editable Connection / Sheet tables (G87, G100, G123).
-5. Terminals: sort without renumbering (today `trees.rs` SortStrip renumbers, conflicts with G33), internal/external override, jumper levels, Generate Jumpers.
+5. Terminals: sort without renumbering (G152: **done** for terminal number and placement; Cable, Jumper and sort-file modes open), internal/external override, jumper levels, Generate Jumpers.
 6. Attribute Text (symbol and free texts bound to attributes) and Swap Symbol (G93, G136).
 7. Paste Extended with =/+ and renumber options (G84/G132); Export/Import Drawing between projects (G103/G111/G37).
 8. NC pins and pin equivalence so spare PLC channels stop flooding Verify (NEW).

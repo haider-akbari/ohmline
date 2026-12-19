@@ -33,7 +33,9 @@ Built on this branch, each with tests (`cargo test --bins --examples` passes: 24
 
 Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14 symbols' pins; `L1..L3` + Fill in order + OK logs "Signals changed on 3 pins"; Signal Properties on `#2` with Enter names it MOTOR_U (4 pins). Still open in G92: signal-tree Place, Signal Format (`<.SHEET>`, `<.GRID>`), signal classes.
 
-**Next features** (from the audit's consensus list, in order): terminal sort without renumbering, Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
+**Sort Terminals without renaming (G152, part):** Devices tree ▸ strip ▸ Sort Terminals… now asks Terminal number (natural: 1, 2, 10, PE) / Placement column by column / Placement row by row and writes only `strip_order`; "Renumber afterwards from" is an option, off by default (before, the command always renumbered 1..n). `model.rs` `sort_strip`, `StripSort`; `app.rs` `apply_sort_strip`, `SortStripDlg`; test `sort_terminals_orders_a_strip_without_renaming_unless_asked`. Tried in the web app on -X1. Open: Cable, Jumper and Sort file modes (the manual's sort-file page could not be fetched; don't guess its `#` `&` `!` `$` `?` rules).
+
+**Next features** (from the audit's consensus list, in order): Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
 
 
 - Step 4 (PR open, not merged): tree clipboard. Ctrl+X / C / V (and the menus) in the Sheets tree copy or move sheets; a copy brings its whole drawing with new devices. In the Devices tree, Copy pastes unplaced copies into a folder, Cut moves devices. Open: Paste Extended, Cut External, the drawing clipboard for texts / shapes / images / fields.
