@@ -2878,7 +2878,7 @@ mod tests {
         assert_eq!(p.wires.values().filter(|w| w.a == k || w.b == k).count(), 4);
     }
 
-    // ── gap-log regression tests (docs/ohmline-gap-log.md) ──
+    // ── gap-log regression tests (docs/GAP_AND_AUDIT_LOG.md) ──
 
     #[test]
     fn g76_unconnect_keep_and_delete_signals_preserve_remaining_schematic_connections() {

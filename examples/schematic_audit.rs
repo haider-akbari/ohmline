@@ -1,4 +1,4 @@
-//! In-memory probes for Demo Conveyor, the Quick Tour and the gap closure audit (docs/08–10).
+//! In-memory probes for Demo Conveyor, the Quick Tour and the gap closure audit (history in docs/GAP_AND_AUDIT_LOG.md §14).
 //! The application is a binary crate: use its actual model and exporters, without starting egui.
 #![allow(dead_code)]
 
