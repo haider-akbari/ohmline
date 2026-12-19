@@ -125,7 +125,7 @@ pub fn bom(p: &Project) -> Table {
         .into_values()
         .map(|items| {
             let mut names: Vec<String> = items.iter().map(|i| i.designation.clone()).collect();
-            names.sort_by_key(|n| natural_key(n));
+            names.sort_by_cached_key(|n| natural_key(n));
             // a terminal strip is listed once, as the strip (its terminals count in Qty)
             names.dedup();
             (names.join(", "), items)
@@ -171,7 +171,7 @@ pub fn devices_scoped(p: &Project, scope: &ProjectScope) -> Table {
 
 fn devices_filtered(p: &Project, scope: Option<&BTreeSet<Id>>) -> Table {
     let mut list: Vec<&Device> = p.devices.values().filter(|d| scope.map(|ids| ids.contains(&d.id)).unwrap_or(true)).collect();
-    list.sort_by_key(|d| natural_key(&p.designation(d)));
+    list.sort_by_cached_key(|d| natural_key(&p.designation(d)));
     let mut rows = vec![];
     let mut gates_of: std::collections::HashMap<Id, Vec<&GateInst>> = Default::default();
     for g in p.gates.values() {

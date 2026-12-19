@@ -45,7 +45,7 @@ pub(crate) fn pin_choices(p: &Project) -> Vec<(PinRef, String)> {
             v.push((r, wiring::pin_ref_label(p, &r)));
         }
     }
-    v.sort_by_key(|(_, l)| natural_key(l));
+    v.sort_by_cached_key(|(_, l)| natural_key(l));
     v
 }
 
@@ -116,7 +116,7 @@ impl App {
                 });
                 ui.add_space(4.0);
                 let mut list: Vec<&Cable> = self.project.cables.values().collect();
-                list.sort_by_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
+                list.sort_by_cached_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
                 egui::Panel::left("cbl_list").resizable(true).default_size(220.0).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         for c in &list {
@@ -245,7 +245,7 @@ impl App {
                 }
             }
         }
-        devs.sort_by_key(|d| natural_key(&d.0));
+        devs.sort_by_cached_key(|d| natural_key(&d.0));
         ui.horizontal(|ui| {
             ui.label("Device");
             let cur = st.device.and_then(|d| devs.iter().find(|x| x.1 == d)).map(|x| x.0.clone()).unwrap_or_else(|| "—".into());
@@ -260,7 +260,7 @@ impl App {
             return;
         };
         let mut cables: Vec<&Cable> = self.project.cables.values().collect();
-        cables.sort_by_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
+        cables.sort_by_cached_key(|c| natural_key(&wiring::cable_designation(&self.project, c)));
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("cbl_conn").striped(true).num_columns(4).spacing([10.0, 2.0]).show(ui, |ui| {
                 for h in ["Pin", "Cable / core", "Other end", ""] {

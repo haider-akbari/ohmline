@@ -629,6 +629,39 @@ pub struct Library {
     /// offered by File ▸ New. Saved with File ▸ Save as Template.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub templates: Vec<TemplateDef>,
+    /// Where each component and symbol sits, for the lookups every drawing, list and check
+    /// makes many times over (rebuilt whenever it no longer matches the lists).
+    #[serde(skip)]
+    pub lookup: LibLookup,
+}
+
+/// Index of a library's components (name, version) and symbols (name: its newest version).
+#[derive(Default)]
+pub struct LibLookup {
+    inner: std::sync::RwLock<Option<LibIndex>>,
+}
+
+struct LibIndex {
+    lens: (usize, usize),
+    /// name → (version, index) of every component with that name
+    comps: HashMap<String, Vec<(u32, usize)>>,
+    syms: HashMap<String, usize>,
+}
+
+impl Clone for LibLookup {
+    fn clone(&self) -> Self {
+        LibLookup::default()
+    }
+}
+impl PartialEq for LibLookup {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl std::fmt::Debug for LibLookup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LibLookup")
+    }
 }
 
 /// A project template (G57): a project kept as the start of new ones, with its frame, standard
@@ -837,7 +870,7 @@ impl Project {
     /// The parts of the assembly `head`, by name.
     pub fn assembly_parts(&self, head: Id) -> Vec<Id> {
         let mut v: Vec<&Device> = self.devices.values().filter(|d| d.parent == Some(head)).collect();
-        v.sort_by_key(|d| crate::reports::natural_key(&d.name));
+        v.sort_by_cached_key(|d| crate::reports::natural_key(&d.name));
         v.into_iter().map(|d| d.id).collect()
     }
 
@@ -1119,7 +1152,18 @@ impl Project {
 
 impl Library {
     pub fn symbol(&self, name: &str) -> Option<&SymbolDef> {
-        self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version)
+        if let Some(sy) = self.indexed(|ix| ix.syms.get(name).copied()).and_then(|i| self.symbols.get(i)) {
+            if sy.name == name {
+                return Some(sy);
+            }
+        }
+        let found = self.symbols.iter().filter(|s| s.name == name).max_by_key(|s| s.version);
+        if found.is_some() {
+            if let Ok(mut g) = self.lookup.inner.write() {
+                *g = None;
+            }
+        }
+        found
     }
     /// The symbol drawn for vertical use (E³'s `NAME¶Vertical`; `NAME@Vertical` is typed
     /// more easily), if the library has one.
@@ -1130,8 +1174,48 @@ impl Library {
             .filter(|s| s.name.len() > base.len() && s.name.starts_with(base) && { let rest = &s.name[base.len()..]; (rest.starts_with('¶') || rest.starts_with('@')) && rest[rest.chars().next().unwrap().len_utf8()..].eq_ignore_ascii_case("vertical") })
             .max_by_key(|s| s.version)
     }
+    fn indexed(&self, f: impl Fn(&LibIndex) -> Option<usize>) -> Option<usize> {
+        let lens = (self.components.len(), self.symbols.len());
+        if let Ok(g) = self.lookup.inner.read() {
+            if let Some(ix) = g.as_ref().filter(|ix| ix.lens == lens) {
+                return f(ix);
+            }
+        }
+        let mut comps: HashMap<String, Vec<(u32, usize)>> = HashMap::new();
+        for (i, c) in self.components.iter().enumerate() {
+            let v: &mut Vec<(u32, usize)> = comps.entry(c.name.clone()).or_default();
+            if !v.iter().any(|e| e.0 == c.version) {
+                v.push((c.version, i));
+            }
+        }
+        let mut syms: HashMap<String, usize> = HashMap::new();
+        for (i, sy) in self.symbols.iter().enumerate() {
+            let e = syms.entry(sy.name.clone()).or_insert(i);
+            if self.symbols[*e].version < sy.version {
+                *e = i;
+            }
+        }
+        let ix = LibIndex { lens, comps, syms };
+        let r = f(&ix);
+        if let Ok(mut g) = self.lookup.inner.write() {
+            *g = Some(ix);
+        }
+        r
+    }
+
     pub fn component(&self, name: &str, version: u32) -> Option<&ComponentDef> {
-        self.components.iter().find(|c| c.name == name && c.version == version)
+        // the index is checked against the entry it names: a list changed in place (a renamed
+        // or replaced component) falls back to a search and a fresh index
+        if let Some(c) = self.indexed(|ix| ix.comps.get(name).and_then(|v| v.iter().find(|e| e.0 == version)).map(|e| e.1)).and_then(|i| self.components.get(i)) {
+            if c.name == name && c.version == version {
+                return Some(c);
+            }
+        }
+        let found = self.components.iter().position(|c| c.name == name && c.version == version)?;
+        if let Ok(mut g) = self.lookup.inner.write() {
+            *g = None;
+        }
+        self.components.get(found)
     }
     pub fn current_component(&self, name: &str) -> Option<&ComponentDef> {
         self.components
@@ -4393,7 +4477,7 @@ impl Project {
     /// G59: the grid cell of a point of a sheet as a cross-reference names it: row and column
     /// ("B7"), or the column only ("7") when the project says so.
     pub fn cell_ref(&self, sheet: Id, at: [f32; 2]) -> String {
-        let sf = self.sheet_frame(sheet);
+        let sf = self.sheet_grid(sheet);
         if self.settings.xref_column_only {
             sf.column_of(at[0]).to_string()
         } else {
@@ -4446,6 +4530,53 @@ impl Project {
             return Some(FrameDef::utility());
         }
         None
+    }
+
+    /// The zone grid of `sheet_id`'s effective frame (paper, columns, rows, border, zones) without
+    /// copying its cells and graphics: what `cell_ref` needs, called for every cross-reference.
+    pub fn sheet_grid(&self, sheet_id: Id) -> FrameDef {
+        let sh = self.sheet(sheet_id);
+        let name = sh.and_then(|s| s.frame_name.as_deref()).filter(|n| !n.trim().is_empty());
+        let grid = |f: &FrameDef| FrameDef {
+            name: String::new(),
+            description: String::new(),
+            paper: f.paper,
+            columns: f.columns,
+            rows: f.rows,
+            title_h: f.title_h,
+            cells: Vec::new(),
+            strip_w: f.strip_w,
+            cover_cells: Vec::new(),
+            graphics: Vec::new(),
+            texts: Vec::new(),
+            images: Vec::new(),
+            dxf_groups: Vec::new(),
+            version: f.version,
+            template: f.template,
+            border: f.border,
+            zone_x: f.zone_x.clone(),
+            zone_y: f.zone_y.clone(),
+        };
+        let mut f = match name {
+            Some(n) => match self.library.frame(n) {
+                Some(f) => grid(f),
+                None if self.frame.name.eq_ignore_ascii_case(n) => grid(&self.frame),
+                None => match self.named_frame(n) {
+                    Some(f) => grid(&f),
+                    None => grid(&self.frame),
+                },
+            },
+            None => grid(&self.frame),
+        };
+        if let Some(p) = sh.and_then(|s| s.paper) {
+            f.paper = p;
+        }
+        if f.template == FrameTemplate::Utility {
+            let (c, r) = FrameDef::utility_grid(f.paper);
+            f.columns = c;
+            f.rows = r;
+        }
+        f
     }
 
     /// Effective plot frame for `sheet_id`: resolves per-sheet `frame_name` (if set) and per-sheet `paper` override (G14).

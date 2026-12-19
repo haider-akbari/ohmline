@@ -1543,7 +1543,7 @@ fn run_checks(p: &Project, d: &mut Derived) {
     {
         let mut no_part: Vec<String> = crate::listpages::bom_items(p).into_iter().filter(|i| i.part.is_empty()).map(|i| i.designation).collect();
         if !no_part.is_empty() {
-            no_part.sort_by_key(|n| crate::reports::natural_key(n));
+            no_part.sort_by_cached_key(|n| crate::reports::natural_key(n));
             no_part.dedup();
             out.push(Check {
                 severity: Severity::Warning,
@@ -1654,19 +1654,38 @@ fn run_checks(p: &Project, d: &mut Derived) {
             out.push(Check { severity: Severity::Info, text: format!("{}: device not placed on any sheet", p.designation(dev)), sheet: None, at: None });
         }
     }
-    // signal references without partner
-    let mut sig_count: BTreeMap<String, usize> = BTreeMap::new();
+    // signal references without partner: per signal, how many lead out (TO) and in (FROM).
+    // An unnamed reference is its own signal; a linked pair (Connect to) shares the TO's name.
+    let mut sig_count: BTreeMap<String, (usize, usize, Option<(Id, [f32; 2])>)> = BTreeMap::new();
+    let mut unnamed: Vec<(Id, [f32; 2])> = vec![];
     for g in p.gates.values().filter(|g| g.sheet.is_some()) {
         if let Some(dev) = p.devices.get(&g.device) {
-            if p.device_comp(dev).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
-                *sig_count.entry(dev.name.clone()).or_default() += 1;
+            let Some(dir) = sig_dir(p, dev) else { continue };
+            if dev.name.is_empty() {
+                if !sig_paired(p, dev.id) {
+                    unnamed.push((g.sheet.unwrap(), [g.x, g.y]));
+                }
+                continue;
             }
+            let e = sig_count.entry(dev.name.clone()).or_insert((0, 0, None));
+            if dir == SigDir::To { e.0 += 1 } else { e.1 += 1 }
+            e.2.get_or_insert((g.sheet.unwrap(), [g.x, g.y]));
         }
     }
-    for (s, n) in sig_count {
-        if n == 1 {
-            out.push(Check { severity: Severity::Info, text: format!("Signal reference {s} has no counterpart"), sheet: None, at: None });
-        }
+    for (s, (to, from, at)) in sig_count {
+        let text = if to + from == 1 {
+            format!("Signal reference {s} has no counterpart")
+        } else if from == 0 {
+            format!("Signal reference {s}: {to} outgoing references and no incoming one")
+        } else if to == 0 {
+            format!("Signal reference {s}: {from} incoming references and no outgoing one")
+        } else {
+            continue;
+        };
+        out.push(Check { severity: Severity::Info, text, sheet: at.map(|a| a.0), at: at.map(|a| a.1) });
+    }
+    for (sheet, at) in unnamed {
+        out.push(Check { severity: Severity::Info, text: "Signal reference without a signal has no counterpart".into(), sheet: Some(sheet), at: Some(at) });
     }
     // connections of three or more pins whose wiring order is only proposed from the drawing
     let proposed: Vec<&Chain> = d.chains.iter().filter(|c| c.needs_order() && !c.confirmed).collect();
@@ -1773,6 +1792,50 @@ mod tests {
 
     fn sh(p: &Project, n: &str) -> usize {
         p.sheets.iter().position(|s| s.name == n).unwrap()
+    }
+
+    #[test]
+    fn sheet_grid_gives_the_same_zones_as_the_full_sheet_frame() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let ids: Vec<Id> = p.sheets.iter().map(|s| s.id).collect();
+        // per-sheet paper override and a Utility frame on another sheet
+        p.sheets[0].paper = Some(Paper::A2);
+        let mut util = FrameDef::utility();
+        util.name = "UTIL".into();
+        std::sync::Arc::make_mut(&mut p.library).frames.push(util);
+        if p.sheets.len() > 1 {
+            p.sheets[1].frame_name = Some("UTIL".into());
+            p.sheets[1].paper = Some(Paper::A1);
+        }
+        for id in ids {
+            let (full, grid) = (p.sheet_frame(id), p.sheet_grid(id));
+            assert_eq!((full.paper, full.columns, full.rows), (grid.paper, grid.columns, grid.rows));
+            assert_eq!(full.col_bounds(), grid.col_bounds());
+            assert_eq!(full.row_bounds(), grid.row_bounds());
+            for at in [[10.0, 10.0], [200.0, 150.0], [500.0, 400.0]] {
+                assert_eq!(format!("{}{}", full.row_of(at[1]), full.column_of(at[0])), p.cell_ref(id, at));
+            }
+        }
+    }
+
+    #[test]
+    fn library_lookup_follows_components_changed_in_place() {
+        let mut lib = crate::seed::library();
+        let c0 = lib.components[0].clone();
+        assert_eq!(lib.component(&c0.name, c0.version).map(|c| &c.name), Some(&c0.name));
+        // rename in place: the old name is gone and the new one is found
+        lib.components[0].name = "RENAMED_X".into();
+        assert!(lib.component("RENAMED_X", c0.version).is_some());
+        assert!(lib.components.iter().all(|c| c.name != c0.name) == lib.component(&c0.name, c0.version).is_none());
+        // a second version of the same name is told apart
+        let mut v2 = lib.components[0].clone();
+        v2.version = c0.version + 1;
+        v2.description = "second".into();
+        lib.components.push(v2);
+        assert_eq!(lib.component("RENAMED_X", c0.version + 1).map(|c| c.description.as_str()), Some("second"));
+        assert!(lib.component("RENAMED_X", c0.version).map(|c| c.description != "second").unwrap_or(false));
+        assert!(lib.component("NO_SUCH_PART", 1).is_none());
     }
 
     #[test]
@@ -3345,6 +3408,27 @@ mod tests {
     }
 
     #[test]
+    fn signal_references_of_one_direction_only_are_reported() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let tos: Vec<Id> = p.devices.values().filter(|d| sig_dir(&p, d) == Some(SigDir::To)).map(|d| d.id).collect();
+        let froms: Vec<Id> = p.devices.values().filter(|d| sig_dir(&p, d) == Some(SigDir::From)).map(|d| d.id).collect();
+        assert!(!tos.is_empty() && !froms.is_empty());
+        // every incoming reference renamed away: the outgoing ones are left without partner
+        let name = p.devices[&tos[0]].name.clone();
+        for f in &froms {
+            let d = p.devices.get_mut(f).unwrap();
+            if d.name == name {
+                d.name = "ELSEWHERE_X".into();
+                d.sig_link = None;
+                d.sig_auto = false;
+            }
+        }
+        let texts: Vec<String> = compute(&p).checks.into_iter().map(|c| c.text).collect();
+        assert!(texts.iter().any(|t| t.starts_with(&format!("Signal reference {name}")) && (t.contains("no counterpart") || t.contains("no incoming"))), "{texts:?}");
+    }
+
+    #[test]
     fn renaming_a_terminal_numbers_every_pin_even_those_without_a_name_yet() {
         let lib = crate::seed::library();
         let mut p = crate::seed::demo_project(&lib);
@@ -4312,7 +4396,7 @@ mod tests {
             assert!(p.import_component(&lib, name, 1), "{name}");
             assert!(p.create_device(name, 1).is_some(), "{name}");
         }
-        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![], templates: vec![] };
+        let mut linked = Library { symbols: vec![], components: lib.components[..3].to_vec(), frames: vec![], macros: vec![], templates: vec![], lookup: Default::default() };
         assert_eq!(crate::seed::add_missing_components(&mut linked), lib.components.len() - 3);
         assert_eq!(crate::seed::add_missing_components(&mut linked), 0);
     }

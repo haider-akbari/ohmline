@@ -512,6 +512,11 @@ pub struct App {
     pub(crate) recover: Option<crate::autosave::Snapshot>,
     /// generated lists that no longer match the project (marked, regenerated on demand)
     pub(crate) stale_reports: Vec<ReportKind>,
+    /// The interactive app works out which list sheets are out of date once edits pause, not
+    /// on every edit or drag step (it builds every list); tests and commands do it at once.
+    pub(crate) defer_stale: bool,
+    pub(crate) stale_pending: bool,
+    pub(crate) stale_since: Option<f64>,
     /// W2: library changes not yet written to its file
     pub(crate) lib_unsaved: bool,
     /// Web build: a file command waiting for the asynchronous save to finish.
@@ -800,6 +805,9 @@ impl App {
             lib_prompt: None,
             lib_unsaved: false,
             stale_reports: vec![],
+            defer_stale: false,
+            stale_pending: false,
+            stale_since: None,
             autosave_rev: None,
             unconfirmed_rev: None,
             autosave_at: 0.0,
@@ -993,20 +1001,11 @@ impl App {
             if engine::sync_signal_refs(&mut self.project, &self.derived) {
                 self.derived = engine::compute(&self.project);
             }
-            // report sheets keep what they showed when generated: lists the data no longer
-            // matches are marked out of date and regenerated on demand
-            if self.project.report_data.len() < ReportKind::ALL.iter().filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k))).count() {
-                crate::reports::freeze_missing_reports(&mut self.project, &self.derived);
-            }
-            self.stale_reports = crate::reports::stale_reports(&self.project, &self.derived);
-            for k in &self.stale_reports {
-                let sheet = self.project.sheets.iter().find(|s| s.report == Some(*k)).map(|s| s.id);
-                self.derived.checks.push(engine::Check {
-                    severity: engine::Severity::Warning,
-                    text: format!("{} is out of date: Tools ▸ Regenerate Reports", k.title()),
-                    sheet,
-                    at: None,
-                });
+            if self.defer_stale {
+                self.stale_pending = true;
+                self.stale_since = None;
+            } else {
+                self.compute_stale();
             }
             let mut remapped = std::collections::BTreeSet::new();
             for (k, potential) in self.derived.potentials.iter().enumerate() {
@@ -1020,6 +1019,49 @@ impl App {
                 }
             }
             self.hi_nets = remapped;
+        }
+    }
+
+    /// Which list sheets no longer show what the project gives (see `defer_stale`).
+    pub(crate) fn compute_stale(&mut self) {
+        self.stale_pending = false;
+        // report sheets keep what they showed when generated: lists the data no longer
+        // matches are marked out of date and regenerated on demand
+        if self.project.report_data.len() < ReportKind::ALL.iter().filter(|k| self.project.sheets.iter().any(|s| s.report == Some(**k))).count() {
+            crate::reports::freeze_missing_reports(&mut self.project, &self.derived);
+        }
+        self.stale_reports = crate::reports::stale_reports(&self.project, &self.derived);
+        for k in &self.stale_reports {
+            let sheet = self.project.sheets.iter().find(|s| s.report == Some(*k)).map(|s| s.id);
+            self.derived.checks.push(engine::Check {
+                severity: engine::Severity::Warning,
+                text: format!("{} is out of date: Tools ▸ Regenerate Reports", k.title()),
+                sheet,
+                at: None,
+            });
+        }
+    }
+
+    /// The out-of-date lists, worked out now if they are pending (before export or print).
+    pub(crate) fn ensure_stale(&mut self) {
+        if self.stale_pending {
+            self.compute_stale();
+        }
+    }
+
+    /// Work out pending out-of-date lists once edits and drags have paused for a moment.
+    pub(crate) fn stale_tick(&mut self, ctx: &egui::Context) {
+        if !self.stale_pending {
+            return;
+        }
+        const PAUSE: f64 = 0.3;
+        let busy = self.drag.is_some() || self.wdrag.is_some() || self.resize.is_some() || self.label_drag.is_some() || ctx.input(|i| i.pointer.any_down());
+        let now = ctx.input(|i| i.time);
+        let since = *self.stale_since.get_or_insert(now);
+        if !busy && now - since >= PAUSE {
+            self.compute_stale();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE));
         }
     }
 
@@ -1401,6 +1443,7 @@ impl App {
 
     /// Warn when sheets about to be exported or printed hold lists that are out of date.
     fn warn_stale_in(&mut self, which: &[Id]) {
+        self.ensure_stale();
         let stale: Vec<&'static str> = self
             .stale_reports
             .iter()
@@ -3345,6 +3388,7 @@ impl App {
     /// Tools ▸ Regenerate Reports: bring the out-of-date lists (all with `all`) up to date.
     pub(crate) fn regenerate_reports(&mut self, all: bool) {
         self.refresh();
+        self.ensure_stale();
         let kinds = if all { vec![] } else { self.stale_reports.clone() };
         if !all && kinds.is_empty() {
             self.log("I - All reports are up to date");
@@ -3648,9 +3692,11 @@ impl eframe::App for App {
         if !ctx.text_edit_focused() && !ctx.input(|i| i.pointer.any_down()) {
             self.edit_step = None;
         }
+        self.defer_stale = true;
         self.handle_keys(&ctx);
         self.refresh();
         self.autosave_tick(&ctx);
+        self.stale_tick(&ctx);
         let sheet_part = self
             .project
             .sheet(self.cur_sheet)

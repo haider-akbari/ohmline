@@ -2038,7 +2038,7 @@ pub fn add_missing_frames(lib: &mut Library) -> usize {
 }
 
 pub fn library() -> Library {
-    Library { symbols: symbols(), components: components(), frames: frames(), macros: macros(), templates: vec![] }
+    Library { symbols: symbols(), components: components(), frames: frames(), macros: macros(), templates: vec![], lookup: Default::default() }
 }
 
 // ───────────────────────────── demo project ─────────────────────────────

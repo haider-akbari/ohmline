@@ -2628,7 +2628,7 @@ impl App {
                     members.push(id);
                 }
                 members.retain(|m| self.project.devices.get(m).map(|d| !self.project.is_terminal(d)).unwrap_or(false));
-                members.sort_by_key(|m| crate::reports::natural_key(&self.project.devices[m].name));
+                members.sort_by_cached_key(|m| crate::reports::natural_key(&self.project.devices[m].name));
                 self.make_asm = Some(crate::dialogs::MakeAsmDialog::new(members, Some(id)));
             }
             DevCmd::LeaveAssembly(id) => {

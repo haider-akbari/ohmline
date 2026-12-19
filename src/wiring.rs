@@ -79,7 +79,7 @@ pub fn cores_at(p: &Project, r: PinRef) -> Vec<(Id, usize)> {
 /// The cable list: one row per core (G41).
 pub fn cable_table(p: &Project) -> Table {
     let mut cables: Vec<&Cable> = p.cables.values().collect();
-    cables.sort_by_key(|c| natural_key(&cable_designation(p, c)));
+    cables.sort_by_cached_key(|c| natural_key(&cable_designation(p, c)));
     let mut rows = vec![];
     for c in cables {
         let des = cable_designation(p, c);
@@ -244,7 +244,7 @@ pub fn auto_place(p: &mut Project, k: usize) -> (usize, Vec<String>) {
         .filter(|d| d.loc == loc && !placed.contains(&d.id))
         .filter(|d| p.device_comp(d).map(|c| c.kind != CompKind::SignalRef).unwrap_or(false))
         .collect();
-    todo.sort_by_key(|d| (p.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false), natural_key(&p.designation(d)), d.id));
+    todo.sort_by_cached_key(|d| (p.device_comp(d).map(|c| c.kind == CompKind::Terminal).unwrap_or(false), natural_key(&p.designation(d)), d.id));
     let todo: Vec<Id> = todo.into_iter().map(|d| d.id).collect();
     let mut n = 0;
     let mut left = vec![];
@@ -453,7 +453,7 @@ pub fn panel_wires(p: &Project, d: &Derived, k: usize) -> (Vec<PanelWire>, BTree
             }
         }
     }
-    out.sort_by_key(|w| (natural_key(&w.from), natural_key(&w.to)));
+    out.sort_by_cached_key(|w| (natural_key(&w.from), natural_key(&w.to)));
     (out, fill, failed)
 }
 

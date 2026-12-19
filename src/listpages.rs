@@ -142,9 +142,9 @@ pub fn bom_rows_by_hla(p: &Project) -> Vec<(String, Vec<String>)> {
     let mut rows: Vec<((String, u64, String), String, (String, u64, String), String, Vec<String>)> = vec![];
     let per_hla = p.settings.reports_per_hla;
     for ((loc, hla, _), mut items) in groups {
-        items.sort_by_key(|i| natural_key(&i.name));
+        items.sort_by_cached_key(|i| natural_key(&i.name));
         let mut names: Vec<String> = items.iter().map(|i| format!("{}{}", p.settings.sep_dev, i.name)).collect();
-        names.sort_by_key(|n| natural_key(n));
+        names.sort_by_cached_key(|n| natural_key(n));
         names.dedup();
         let first = natural_key(names.first().map(|s| s.as_str()).unwrap_or(""));
         // one description for an article (`bom_conflicts` reports components that disagree)
@@ -232,14 +232,14 @@ fn bom_template_rows_hla(p: &Project) -> Vec<(String, Vec<String>)> {
         let mut list: Vec<(String, Vec<String>, String, String, String, usize)> = vec![];
         for (_, items) in arts {
             let mut names: Vec<String> = items.iter().map(|i| format!("{}{}", p.settings.sep_dev, i.name)).collect();
-            names.sort_by_key(|n| natural_key(n));
+            names.sort_by_cached_key(|n| natural_key(n));
             // a terminal strip is listed once, as the strip; its terminals count in No.
             names.dedup();
             let first = names.first().cloned().unwrap_or_default();
             let it = &items[0];
             list.push((first, names, it.part.clone(), row_description(&items), it.supplier.clone(), items.len()));
         }
-        list.sort_by_key(|l| natural_key(&l.0));
+        list.sort_by_cached_key(|l| natural_key(&l.0));
         for (_, names, part, desc, supplier, qty) in list {
             pos += 1;
             rows.push((hla.clone(), vec![pos.to_string(), qty.to_string(), part, desc, supplier, names.join(", ")]));
