@@ -26,7 +26,7 @@ Design, Hierarchical design, 3D panel.
 
 ## Consensus priorities (named by several slices)
 
-1. Signal naming: edit pin signals (`L1..L3`), rename a net from Connection Properties / Signal tree, Change Signals on Selected Pins (G92).
+1. Signal naming: edit pin signals (`L1..L3`), rename a net from Connection Properties / Signal tree, Change Signals on Selected Pins (G92): **done** (Place, Signal Format and classes still open).
 2. Find and Replace texts (Ctrl+H): **done**, see below.
 3. DXF and SVG drawing export (G103, G134): **done**.
 4. Pin Table (G127): **done**; then a shared bulk-table widget: column chooser, Boolean filter, fill-down, editable Connection / Sheet tables (G87, G100, G123).

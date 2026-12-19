@@ -24,7 +24,16 @@ Built on this branch, each with tests (`cargo test --bins --examples` passes: 24
 
 **Still not done:** open an exported DXF in AutoCAD or BricsCAD; try the desktop build interactively; undo of Replace was checked only by its test.
 
-**Next features** (from the audit's consensus list, in order): signal naming / Change Signals on Selected Pins (G92), terminal sort without renumbering, Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
+**Signal naming (G92 core), branch `claude/sharp-darwin-t678ax` after PR #76:**
+
+| Feature | Code | Tests |
+|---|---|---|
+| Edit ▸ Change Signals on Selected Pins… (Ctrl+W): pins of the selected symbols in reading order, current signal, editable pin signal; *Signals* field fills them in order from `DI0..DI7` / `L1..L3, N, PE`; one undo step | `engine.rs` `expand_signal_list`, `pins_of_gates`, `set_pin_signals`; `app.rs` `open_change_signals`, `apply_change_signals`, `SigPinsDlg`; `input.rs` dialog; `keymap.rs` `Cmd::ChangeSignals` | `g92_signal_lists_*`, `g92_pins_of_selected_*`, `g92_change_signals_*` (app) |
+| Signals tree ▸ Signal Properties… and Wire Properties ▸ Signal ▸ Rename…: names an unnamed signal (on its first device pin) or renames one on every reference and pin signal, parked options too; a name another signal has is refused (joining is done on purpose with Ctrl+W) | `engine.rs` `rename_signal`, `name_potential`; `app.rs` `open_signal_props`, `apply_signal_name`, `SigNameDlg`; `panels.rs` `SIG_PROPS_REQ`; `dialogs.rs` Wire Properties | `g92_naming_*`, `g92_an_existing_name_*` |
+
+Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14 symbols' pins; `L1..L3` + Fill in order + OK logs "Signals changed on 3 pins"; Signal Properties on `#2` with Enter names it MOTOR_U (4 pins). Still open in G92: signal-tree Place, Signal Format (`<.SHEET>`, `<.GRID>`), signal classes.
+
+**Next features** (from the audit's consensus list, in order): terminal sort without renumbering, Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
 
 
 - Step 4 (PR open, not merged): tree clipboard. Ctrl+X / C / V (and the menus) in the Sheets tree copy or move sheets; a copy brings its whole drawing with new devices. In the Devices tree, Copy pastes unplaced copies into a folder, Cut moves devices. Open: Paste Extended, Cut External, the drawing clipboard for texts / shapes / images / fields.

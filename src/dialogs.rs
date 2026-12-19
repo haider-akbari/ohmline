@@ -327,6 +327,8 @@ impl App {
                 // the conductors along this line: each its own wire, pin to pin
                 let conds: Vec<usize> = self.derived.conductors_of_wire.get(&id).cloned().unwrap_or_default();
                 let mut renumber: Vec<(usize, String)> = vec![];
+                let pot = k.map(|k| self.derived.wirenets[k].potential);
+                let mut rename_sig = false;
                 egui::Grid::new("wirep").num_columns(2).show(ui, |ui| {
                     for &k in &conds {
                         let c = &self.derived.conductors[k];
@@ -359,7 +361,12 @@ impl App {
                     ui.text_edit_singleline(&mut w2.section);
                     ui.end_row();
                     ui.label("Signal");
-                    ui.label(&sig);
+                    ui.horizontal(|ui| {
+                        ui.label(&sig);
+                        if ui.add_enabled(pot.is_some(), egui::Button::new("Rename...").small()).on_hover_text("Signal Properties: name or rename this signal everywhere").clicked() {
+                            rename_sig = true;
+                        }
+                    });
                     ui.end_row();
                     ui.label("Segments in connection");
                     ui.label(net_wires.len().to_string());
@@ -415,6 +422,9 @@ impl App {
                         None => crate::engine::clear_wire_order(&mut self.project, &self.derived, ci),
                     }
                     changed = true;
+                }
+                if let (true, Some(k)) = (rename_sig, pot) {
+                    self.open_signal_props(k);
                 }
                 for (k, n) in renumber {
                     match crate::engine::set_conductor_number(&mut self.project, &self.derived, k, &n) {

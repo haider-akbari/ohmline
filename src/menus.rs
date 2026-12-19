@@ -235,7 +235,9 @@ impl App {
                 if item(ui, "Rotation/Mirroring...", &crate::keymap::label(crate::keymap::Cmd::RotationDialog), single_gate) {
                     self.show_rotdlg = true;
                 }
-                planned(ui, "Change Signals on Selected Pins", "Ctrl+W");
+                if item(ui, "Change Signals on Selected Pins...", &crate::keymap::label(crate::keymap::Cmd::ChangeSignals), !self.selected_gates().is_empty()) {
+                    self.open_change_signals();
+                }
                 planned(ui, "Assign Options...", "");
                 ui.separator();
                 planned(ui, "Contour...", "");

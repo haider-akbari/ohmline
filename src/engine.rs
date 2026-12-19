@@ -888,6 +888,144 @@ pub fn sig_connect_candidates(p: &Project, id: Id, only_free: bool) -> Vec<(Id, 
     v.into_iter().map(|x| (x.1, x.2)).collect()
 }
 
+/// G92: a signal list as typed in Change Signals on Selected Pins: names separated by
+/// commas or semicolons, and ranges such as `DI0..DI7`, `L1..L3`, `D07..D00` or `X1..4`.
+pub fn expand_signal_list(s: &str) -> Vec<String> {
+    let split_num = |x: &str| -> (String, String) {
+        let digits = x.chars().rev().take_while(|c| c.is_ascii_digit()).count();
+        let (a, b) = x.split_at(x.len() - digits);
+        (a.to_string(), b.to_string())
+    };
+    let mut out = vec![];
+    for part in s.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()) {
+        let range = part.split_once("..").and_then(|(a, b)| {
+            let (pa, na) = split_num(a.trim());
+            let (pb, nb) = split_num(b.trim());
+            if na.is_empty() || nb.is_empty() || !(pb.is_empty() || pb == pa) {
+                return None;
+            }
+            let (x, y) = (na.parse::<u64>().ok()?, nb.parse::<u64>().ok()?);
+            if x.abs_diff(y) >= 1000 {
+                return None;
+            }
+            // leading zeros keep their width: D00..D15
+            let width = if na.len() > 1 && na.starts_with('0') { na.len() } else { 0 };
+            let name = |n: u64| format!("{pa}{n:0width$}");
+            Some(if x <= y { (x..=y).map(name).collect::<Vec<_>>() } else { (y..=x).rev().map(name).collect() })
+        });
+        match range {
+            Some(v) => out.extend(v),
+            None => out.push(part.to_string()),
+        }
+    }
+    out
+}
+
+/// G92: the pins of placed symbols, in reading order (sheet, then top to bottom, then left to
+/// right), as the Change Signals dialog lists them. Signal references are left out: their
+/// name is the signal.
+pub fn pins_of_gates(p: &Project, d: &Derived, gates: &[Id]) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..d.pins.len())
+        .filter(|&i| gates.contains(&d.pins[i].gate))
+        .filter(|&i| p.devices.get(&d.pins[i].device).map(|x| sig_dir(p, x).is_none() && p.device_comp(x).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true)).unwrap_or(false))
+        .collect();
+    let order: HashMap<Id, usize> = p.sheets.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+    v.sort_by_key(|&i| {
+        let pp = &d.pins[i];
+        (order.get(&pp.sheet).copied().unwrap_or(usize::MAX), (pp.pos[1] * 10.0).round() as i64, (pp.pos[0] * 10.0).round() as i64, pp.pin_no)
+    });
+    v.dedup_by_key(|i| (d.pins[*i].device, d.pins[*i].pin_no));
+    v
+}
+
+/// G92: give device pins a signal (an empty name clears it). The same name on pins of
+/// different connections makes them one signal, as in E³. Returns the pins changed; the
+/// caller checkpoints first and touches the project after.
+pub fn set_pin_signals(p: &mut Project, pins: &[(Id, u32, String)]) -> usize {
+    let mut n = 0;
+    for (dev, pin, name) in pins {
+        let Some(dv) = p.devices.get_mut(dev) else { continue };
+        let name = name.trim();
+        let changed = if name.is_empty() { dv.pin_signals.remove(pin).is_some() } else { dv.pin_signals.insert(*pin, name.to_string()).as_deref() != Some(name) };
+        if changed {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// G92: rename a signal everywhere it is written: signal references carrying it (an automatic
+/// one keeps the typed name from now on) and pin signals, in switched-off options too.
+/// Returns the number of places changed.
+pub fn rename_signal(p: &mut Project, old: &str, new: &str) -> usize {
+    let new = new.trim();
+    if old.is_empty() || new.is_empty() || old == new {
+        return 0;
+    }
+    let is_ref = |x: &Device| sig_dir(p, x).is_some() || p.device_comp(x).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false);
+    let refs: BTreeSet<Id> = p.devices.values().chain(p.options.iter().flat_map(|o| o.parked.devices.iter())).filter(|x| is_ref(x)).map(|x| x.id).collect();
+    let mut n = 0;
+    let mut fix = |d: &mut Device, is_ref: bool| {
+        if is_ref && d.name == old {
+            d.name = new.to_string();
+            // a FROM linked to a TO still follows it; everything else keeps the typed name
+            if d.sig_link.is_none() {
+                d.sig_auto = false;
+            }
+            n += 1;
+        }
+        for v in d.pin_signals.values_mut().filter(|v| v.as_str() == old) {
+            *v = new.to_string();
+            n += 1;
+        }
+    };
+    for d in p.devices.values_mut() {
+        let is_ref = refs.contains(&d.id);
+        fix(d, is_ref);
+    }
+    for o in p.options.iter_mut() {
+        for d in o.parked.devices.iter_mut() {
+            let is_ref = refs.contains(&d.id);
+            fix(d, is_ref);
+        }
+    }
+    n
+}
+
+/// G92: Signal Properties / the Signal field of Wire Properties: give potential `pot` the name
+/// `new`. A named signal is renamed everywhere; an unnamed one (`#n` or a wire number) gets the
+/// name on its first ordinary pin. Refused when another signal already has that name, which
+/// would silently join the two.
+pub fn name_potential(p: &mut Project, d: &Derived, pot: usize, new: &str) -> Result<usize, String> {
+    let new = new.trim();
+    let potl = d.potentials.get(pot).ok_or("no such signal")?;
+    if new.is_empty() {
+        return Err("a signal needs a name".into());
+    }
+    if new == potl.signal && potl.user {
+        return Ok(0);
+    }
+    if new.starts_with('#') {
+        return Err("names starting with # are kept for unnamed signals".into());
+    }
+    if d.potentials.iter().enumerate().any(|(k, x)| k != pot && x.user && x.signal == new) {
+        return Err(format!("signal {new} already exists; give the pins that name with Change Signals on Selected Pins to join them"));
+    }
+    if potl.user {
+        return Ok(rename_signal(p, &potl.signal.clone(), new));
+    }
+    let first = potl
+        .pins
+        .iter()
+        .map(|&i| &d.pins[i])
+        .find(|pp| p.devices.get(&pp.device).map(|x| sig_dir(p, x).is_none() && p.device_comp(x).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true)).unwrap_or(false))
+        .map(|pp| (pp.device, pp.pin_no));
+    match first {
+        Some((dev, pin)) => Ok(set_pin_signals(p, &[(dev, pin, new.to_string())])),
+        None => Err("this signal has no device pin to carry a name; name its signal reference instead".into()),
+    }
+}
+
 /// A signal name no reference uses yet: S1, S2, ...
 fn fresh_signal_name(p: &Project) -> String {
     // names in switched-off options too: switching one back on would join the two signals
@@ -1880,6 +2018,102 @@ mod tests {
 
     fn sh(p: &Project, n: &str) -> usize {
         p.sheets.iter().position(|s| s.name == n).unwrap()
+    }
+
+    #[test]
+    fn g92_signal_lists_expand_ranges_and_lists() {
+        assert_eq!(expand_signal_list("DI0..DI3"), ["DI0", "DI1", "DI2", "DI3"]);
+        assert_eq!(expand_signal_list("L1..L3, N; PE"), ["L1", "L2", "L3", "N", "PE"]);
+        assert_eq!(expand_signal_list("D02..D00"), ["D02", "D01", "D00"]);
+        assert_eq!(expand_signal_list("X8..10"), ["X8", "X9", "X10"]);
+        assert_eq!(expand_signal_list(" 24V DC ,,0V"), ["24V DC", "0V"]);
+        // not a range: kept as one name
+        assert_eq!(expand_signal_list("A..B"), ["A..B"]);
+        assert_eq!(expand_signal_list("A1..B3"), ["A1..B3"]);
+    }
+
+    /// Two unnamed potentials with an ordinary device pin each.
+    fn g92_unnamed(p: &Project, d: &Derived) -> (usize, usize) {
+        let ordinary = |k: usize| d.potentials[k].pins.iter().any(|&i| p.devices.get(&d.pins[i].device).map(|x| sig_dir(p, x).is_none() && p.device_comp(x).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true)).unwrap_or(false));
+        let v: Vec<usize> = (0..d.potentials.len()).filter(|&k| !d.potentials[k].user && d.potentials[k].pins.len() > 1 && ordinary(k)).collect();
+        assert!(v.len() >= 2, "demo needs two unnamed signals");
+        (v[0], v[1])
+    }
+
+    #[test]
+    fn g92_naming_an_unnamed_signal_then_renaming_it_everywhere() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        let (a, _) = g92_unnamed(&p, &d);
+        let anchor = d.potentials[a].pins[0];
+        let key = (d.pins[anchor].gate, d.pins[anchor].node_no);
+        let pot_of = |p: &Project| {
+            let d = compute(p);
+            let i = d.pins.iter().position(|pp| (pp.gate, pp.node_no) == key).unwrap();
+            let k = d.pot_of_pin[i];
+            (d.potentials[k].signal.clone(), d.potentials[k].user, d.potentials[k].pins.len())
+        };
+        let before = pot_of(&p).2;
+        assert_eq!(name_potential(&mut p, &d, a, "G92_A"), Ok(1));
+        assert_eq!(pot_of(&p), ("G92_A".into(), true, before), "named, same pins");
+        // rename: every pin signal and reference with the old name follows
+        let d = compute(&p);
+        let k = d.potentials.iter().position(|x| x.signal == "G92_A").unwrap();
+        assert!(name_potential(&mut p, &d, k, "G92_B").unwrap() >= 1);
+        assert_eq!(pot_of(&p).0, "G92_B");
+        assert!(p.devices.values().all(|x| x.pin_signals.values().all(|s| s != "G92_A")));
+        // a named reference is renamed too and stops following automatically
+        let lib_ref = p.devices.values().find(|x| p.device_comp(x).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) && !x.name.is_empty()).map(|x| (x.id, x.name.clone()));
+        if let Some((id, old)) = lib_ref {
+            assert!(rename_signal(&mut p, &old, "G92_REF") >= 1);
+            assert_eq!(p.devices[&id].name, "G92_REF");
+            assert!(p.devices[&id].sig_link.is_some() || !p.devices[&id].sig_auto);
+        }
+    }
+
+    #[test]
+    fn g92_an_existing_name_is_refused_but_change_signals_joins_on_purpose() {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        let (a, b) = g92_unnamed(&p, &d);
+        let key_b = (d.pins[d.potentials[b].pins[0]].gate, d.pins[d.potentials[b].pins[0]].node_no);
+        name_potential(&mut p, &d, a, "G92_X").unwrap();
+        let d = compute(&p);
+        let n_pots = d.potentials.len();
+        // potential numbers are recomputed: find b again by one of its pins
+        let b2 = d.pot_of_pin[d.pins.iter().position(|pp| (pp.gate, pp.node_no) == key_b).unwrap()];
+        assert!(!d.potentials[b2].user);
+        assert!(name_potential(&mut p, &d, b2, "G92_X").is_err(), "silent join refused");
+        assert!(name_potential(&mut p, &d, b2, "#7").is_err());
+        assert!(name_potential(&mut p, &d, b2, "  ").is_err());
+        // Change Signals on Selected Pins gives the same name on purpose: one signal
+        let pin = d.potentials[b2].pins.iter().map(|&i| &d.pins[i]).find(|pp| sig_dir(&p, &p.devices[&pp.device]).is_none() && p.device_comp(&p.devices[&pp.device]).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true)).map(|pp| (pp.device, pp.pin_no)).unwrap();
+        assert_eq!(set_pin_signals(&mut p, &[(pin.0, pin.1, "G92_X".into())]), 1);
+        assert_eq!(set_pin_signals(&mut p, &[(pin.0, pin.1, "G92_X".into())]), 0, "no change the second time");
+        let d = compute(&p);
+        assert_eq!(d.potentials.len(), n_pots - 1, "two signals became one");
+        assert_eq!(d.potentials.iter().filter(|x| x.signal == "G92_X").count(), 1);
+        // clearing it splits them again
+        assert_eq!(set_pin_signals(&mut p, &[(pin.0, pin.1, String::new())]), 1);
+        assert_eq!(compute(&p).potentials.len(), n_pots);
+    }
+
+    #[test]
+    fn g92_pins_of_selected_symbols_come_in_reading_order_without_references() {
+        let lib = crate::seed::library();
+        let p = crate::seed::demo_project(&lib);
+        let d = compute(&p);
+        let s = p.sheets[sh(&p, "1")].id;
+        let gates: Vec<Id> = p.gates.values().filter(|g| g.sheet == Some(s)).map(|g| g.id).collect();
+        let v = pins_of_gates(&p, &d, &gates);
+        assert!(!v.is_empty());
+        for w in v.windows(2) {
+            let (a, b) = (d.pins[w[0]].pos, d.pins[w[1]].pos);
+            assert!((a[1] * 10.0).round() < (b[1] * 10.0).round() || ((a[1] * 10.0).round() == (b[1] * 10.0).round() && a[0] <= b[0]), "{a:?} before {b:?}");
+        }
+        assert!(v.iter().all(|&i| p.device_comp(&p.devices[&d.pins[i].device]).map(|c| c.kind != CompKind::SignalRef).unwrap_or(true)));
     }
 
     #[test]
