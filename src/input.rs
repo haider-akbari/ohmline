@@ -279,6 +279,7 @@ impl App {
                 self.cut_selection();
             }
             Cmd::Paste if has_sheet => self.start_paste(),
+            Cmd::PasteExtended if has_sheet => self.open_paste_extended(),
             Cmd::Duplicate if has_sheet => {
                 if self.copy_selection() {
                     self.start_paste();
@@ -1066,11 +1067,20 @@ impl App {
         self.tool = Tool::Paste { items: self.clipboard.clone() };
         self.paste_wires = self.clip_wires.clone();
         self.paste_macro = None;
+        self.paste_ext = None;
+    }
+
+    /// Paste Extended ▸ OK: the paste tool with the dialog's names and =/+.
+    pub(crate) fn start_paste_extended(&mut self, ext: PasteExt) {
+        self.start_paste();
+        self.paste_ext = Some(ext);
     }
 
     pub(crate) fn paste_at(&mut self, at: [f32; 2], items: &[ClipItem]) {
         self.checkpoint();
         self.paste_items(at, items);
+        // Paste Extended applies to the one paste it was opened for
+        self.paste_ext = None;
     }
 
     /// Paste on the current sheet without an undo step of its own (paste_at, sheet copies).
@@ -1120,7 +1130,16 @@ impl App {
                     }
                     // a pasted device is a new device: it takes the assignment/location of the
                     // field or sheet where it lands and a designation unused in that =HLA
-                    let (hla, loc) = self.project.area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
+                    let (mut hla, mut loc) = self.project.area_at(self.cur_sheet, [at[0] + it.dx, at[1] + it.dy]);
+                    // Paste Extended: =HLA / +LOC given in the dialog
+                    if let Some(ext) = &self.paste_ext {
+                        if !ext.hla.trim().is_empty() {
+                            hla = ext.hla.trim().trim_start_matches('=').to_string();
+                        }
+                        if !ext.loc.trim().is_empty() {
+                            loc = ext.loc.trim().trim_start_matches('+').to_string();
+                        }
+                    }
                     let is_term = self.project.devices.get(&d).and_then(|dv| self.project.device_comp(dv)).map(|c| c.kind == CompKind::Terminal).unwrap_or(false);
                     if is_term {
                         // terminals copied from one strip go onto one new strip, numbered on
@@ -1135,11 +1154,29 @@ impl App {
                             }
                             None => {
                                 self.project.init_new_device(d, &hla, &loc);
+                                // Paste Extended: a typed name for the new strip
+                                if let Some(name) = self.paste_ext.as_ref().and_then(|e| e.name_for(&self.project, it.dev_key)) {
+                                    if let Err(e) = self.project.rename_device(d, &name) {
+                                        self.log(format!("W - Paste Extended: {name} not used: {e}"));
+                                    }
+                                }
                                 new_strips.insert(key, self.project.devices[&d].name.clone());
                             }
                         }
                     } else {
                         self.project.init_new_device(d, &hla, &loc);
+                        // Paste Extended: the typed name, else the device's own when free there
+                        if let Some(ext) = self.paste_ext.clone() {
+                            let typed = ext.name_for(&self.project, it.dev_key);
+                            let own = self.project.devices.get(&it.dev_key).map(|o| o.name.clone()).filter(|_| ext.keep_names);
+                            if let Some(name) = typed.clone().or(own) {
+                                if let Err(e) = self.project.rename_device(d, &name) {
+                                    if typed.is_some() {
+                                        self.log(format!("W - Paste Extended: {name} not used: {e}"));
+                                    }
+                                }
+                            }
+                        }
                     }
                     map.insert(it.dev_key, d);
                     names.push(self.project.designation(&self.project.devices[&d]));
@@ -2751,6 +2788,48 @@ impl App {
             }
             if open && !ok && !cancel {
                 self.sig_pins = Some(dlg);
+            }
+        }
+        if let Some(mut dlg) = self.paste_ext_dlg.take() {
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            crate::dialog::Dialog::new("Paste Extended").open(&mut open).default_width(420.0).resizable(true).show(ctx, |ui| {
+                egui::Grid::new("paste_ext_area").num_columns(2).show(ui, |ui| {
+                    ui.label("=HLA");
+                    ui.add(egui::TextEdit::singleline(&mut dlg.hla).desired_width(160.0).hint_text("where it lands"));
+                    ui.end_row();
+                    ui.label("+LOC");
+                    ui.add(egui::TextEdit::singleline(&mut dlg.loc).desired_width(160.0).hint_text("where it lands"));
+                    ui.end_row();
+                });
+                ui.checkbox(&mut dlg.keep_names, "Keep the copied names where they are free");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    egui::Grid::new("paste_ext_rows").num_columns(2).striped(true).show(ui, |ui| {
+                        ui.strong("Copied");
+                        ui.strong("New name");
+                        ui.end_row();
+                        for r in dlg.rows.iter_mut() {
+                            ui.label(&r.1);
+                            ui.add(egui::TextEdit::singleline(&mut r.2).desired_width(140.0).hint_text("next free"));
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.label("Empty fields: the next free name, and the =HLA / +LOC of the place where the symbols land. A name in use there is not taken.");
+                ui.horizontal(|ui| {
+                    if ui.button("Paste").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.start_paste_extended(dlg);
+            } else if open && !cancel {
+                self.paste_ext_dlg = Some(dlg);
             }
         }
         if let Some(mut dlg) = self.attr_text.take() {

@@ -194,7 +194,9 @@ impl App {
                 if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                     self.start_paste();
                 }
-                planned(ui, "Paste Extended", "Ctrl+Shift+V");
+                if item(ui, "Paste Extended...", &crate::keymap::label(crate::keymap::Cmd::PasteExtended), !self.clipboard.is_empty()) {
+                    self.open_paste_extended();
+                }
                 if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gates_only) && self.copy_selection() {
                     self.start_paste();
                 }
@@ -993,7 +995,9 @@ impl App {
             if item(ui, "Paste", &crate::keymap::label(crate::keymap::Cmd::Paste), !self.clipboard.is_empty()) {
                 self.start_paste();
             }
-            planned(ui, "Paste Extended", "Ctrl+Shift+V");
+            if item(ui, "Paste Extended...", &crate::keymap::label(crate::keymap::Cmd::PasteExtended), !self.clipboard.is_empty()) {
+                self.open_paste_extended();
+            }
             if item(ui, "Duplicate", &crate::keymap::label(crate::keymap::Cmd::Duplicate), gates_only) && self.copy_selection() {
                 self.start_paste();
             }

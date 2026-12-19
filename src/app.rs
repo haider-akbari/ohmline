@@ -419,6 +419,9 @@ pub struct App {
     pub(crate) sort_strip: Option<SortStripDlg>,
     /// Insert ▸ Attribute Text… (G93)
     pub(crate) attr_text: Option<AttrTextDlg>,
+    /// Edit ▸ Paste Extended… (G84/G132): the dialog, then the options the paste tool uses
+    pub(crate) paste_ext_dlg: Option<PasteExt>,
+    pub(crate) paste_ext: Option<PasteExt>,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -769,6 +772,8 @@ impl App {
             sig_name: None,
             sort_strip: None,
             attr_text: None,
+            paste_ext_dlg: None,
+            paste_ext: None,
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -2057,6 +2062,26 @@ impl App {
         self.sel = Some(Sel::Text(id));
         self.log(format!("I - Attribute text {name} placed"));
         Some(id)
+    }
+
+    /// G84/G132: Edit ▸ Paste Extended… lists the copied devices for renaming first.
+    pub(crate) fn open_paste_extended(&mut self) {
+        if self.clipboard.is_empty() {
+            self.log("I - Nothing to paste");
+            return;
+        }
+        let mut rows: Vec<(Id, String, String)> = vec![];
+        for it in &self.clipboard {
+            if it.cut_gate.is_some() || rows.iter().any(|r| r.0 == it.dev_key || PasteExt::same_strip(&self.project, r.0, it.dev_key)) {
+                continue;
+            }
+            let mut shown = self.project.devices.get(&it.dev_key).map(|d| self.project.designation(d)).unwrap_or_else(|| it.comp.clone());
+            if self.project.devices.get(&it.dev_key).map(|d| self.project.is_terminal(d)).unwrap_or(false) {
+                shown += " (strip)";
+            }
+            rows.push((it.dev_key, shown, String::new()));
+        }
+        self.paste_ext_dlg = Some(PasteExt { rows, keep_names: false, ..Default::default() });
     }
 
     /// Edit ▸ Replace… ▸ Replace All: one undo step for every text changed.
@@ -5940,6 +5965,64 @@ mod tests {
     }
 
     #[test]
+    fn paste_extended_gives_typed_names_and_area_and_is_one_undo_step() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let p = &app.project;
+        // a -K device and two terminals of one strip on the same sheet
+        let on = |sheet: u64, f: &dyn Fn(&crate::model::Device) -> bool| -> Vec<u64> {
+            p.gates.values().filter(|g| g.sheet == Some(sheet) && p.devices.get(&g.device).map(|d| f(d)).unwrap_or(false)).map(|g| g.id).collect()
+        };
+        let sheet = p.sheets.iter().map(|s| s.id).find(|s| on(*s, &|d| d.name == "X1" && p.is_terminal(d)).len() >= 2 && !on(*s, &|d| d.name.starts_with('K')).is_empty()).expect("sheet");
+        let gk = on(sheet, &|d| d.name.starts_with('K'))[0];
+        let gt: Vec<u64> = on(sheet, &|d| d.name == "X1" && p.is_terminal(d)).into_iter().take(2).collect();
+        app.cur_sheet = sheet;
+        app.sel = Some(super::Sel::Gate(gk));
+        app.extra_sel = gt;
+        assert!(app.copy_selection());
+        app.open_paste_extended();
+        let mut ext = app.paste_ext_dlg.take().expect("dialog");
+        assert_eq!(ext.rows.len(), 2, "one row for -K, one for the strip: {:?}", ext.rows);
+        for r in ext.rows.iter_mut() {
+            r.2 = if r.1.contains("(strip)") { "X77".into() } else { "K77".into() };
+        }
+        ext.hla = "=P5".into();
+        ext.loc = "+CAB5".into();
+        app.start_paste_extended(ext);
+        let super::Tool::Paste { items } = app.tool.clone() else { panic!("paste tool") };
+        let undo = app.undo.len();
+        let before: Vec<u64> = app.project.devices.keys().copied().collect();
+        app.paste_at([250.0, 150.0], &items);
+        assert_eq!(app.undo.len(), undo + 1, "one undo step");
+        assert!(app.paste_ext.is_none(), "only for this paste");
+        let p = &app.project;
+        let mut got: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id)).map(|d| p.designation(d)).collect();
+        got.sort();
+        assert_eq!(got, vec!["=P5+CAB5-K77".to_string(), "=P5+CAB5-X77".into(), "=P5+CAB5-X77".into()]);
+        // a name already in use there is not taken: the next free one is
+        app.open_paste_extended();
+        let mut ext = app.paste_ext_dlg.take().unwrap();
+        for r in ext.rows.iter_mut().filter(|r| !r.1.contains("(strip)")) {
+            r.2 = "K77".into();
+        }
+        ext.hla = "P5".into();
+        ext.loc = "CAB5".into();
+        app.start_paste_extended(ext);
+        let before: Vec<u64> = app.project.devices.keys().copied().collect();
+        app.paste_at([350.0, 150.0], &items);
+        let p = &app.project;
+        let k: Vec<String> = p.devices.values().filter(|d| !before.contains(&d.id) && !p.is_terminal(d)).map(|d| p.designation(d)).collect();
+        assert_eq!(k.len(), 1);
+        assert_ne!(k[0], "=P5+CAB5-K77");
+        // undo takes the last paste away in one step
+        let n = app.project.devices.len();
+        app.do_undo();
+        assert_eq!(app.project.devices.len(), n - 3);
+    }
+
+    #[test]
     fn a_strip_is_one_component_type_changed_by_component_or_article_number() {
         let ctx = eframe::egui::Context::default();
         let mut app = super::App::new(&ctx, None, None);
@@ -7311,4 +7394,32 @@ pub(crate) fn attr_text_choices(p: &crate::model::Project, sheet: Id, owner: Att
         }
     }
     v
+}
+
+/// G84/G132 Paste Extended: names and =HLA/+LOC for the devices of the next paste.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PasteExt {
+    /// one row per copied device: (source device key, shown source designation, new name;
+    /// empty: the next free name)
+    pub rows: Vec<(Id, String, String)>,
+    /// empty: taken from the field or sheet where the symbols land
+    pub hla: String,
+    pub loc: String,
+    /// keep a device's own name when it is still free where it lands
+    pub keep_names: bool,
+}
+
+impl PasteExt {
+    /// Two terminals of one strip: one row of the dialog names the whole strip.
+    pub(crate) fn same_strip(p: &Project, a: Id, b: Id) -> bool {
+        match (p.devices.get(&a), p.devices.get(&b)) {
+            (Some(x), Some(y)) => p.is_terminal(x) && p.is_terminal(y) && x.name == y.name && x.hla == y.hla && x.loc == y.loc,
+            _ => false,
+        }
+    }
+
+    /// The name typed for a copied device (or for its strip), if any.
+    pub(crate) fn name_for(&self, p: &Project, dev_key: Id) -> Option<String> {
+        self.rows.iter().find(|r| r.0 == dev_key || Self::same_strip(p, r.0, dev_key)).map(|r| r.2.trim().to_string()).filter(|n| !n.is_empty())
+    }
 }
