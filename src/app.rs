@@ -407,6 +407,11 @@ pub struct App {
     pub(crate) key_capture_add: bool,
     pub(crate) key_filter: String,
     pub(crate) show_search: bool,
+    /// Edit ▸ Replace… (Ctrl+H): find, replace-with and options
+    pub(crate) show_replace: bool,
+    pub(crate) replace_find: String,
+    pub(crate) replace_with: String,
+    pub(crate) replace_opts: crate::model::ReplaceOpts,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -749,6 +754,10 @@ impl App {
             key_capture_add: false,
             key_filter: String::new(),
             show_search: false,
+            show_replace: false,
+            replace_find: String::new(),
+            replace_with: String::new(),
+            replace_opts: Default::default(),
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -1830,6 +1839,95 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.log(format!("I - {n} reports written as CSV to {}", dir.display()));
+    }
+
+    /// Sheets a drawing export works on when no tree scope was given: the sheets ticked in
+    /// the Sheets tree, else the open sheet, else the whole project.
+    pub(crate) fn default_export_sheets(&self) -> Vec<Id> {
+        if self.sheet_sel.len() > 1 {
+            return self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect();
+        }
+        if self.project.sheet(self.cur_sheet).is_some() {
+            return vec![self.cur_sheet];
+        }
+        self.project.sheets.iter().map(|s| s.id).collect()
+    }
+
+    /// File ▸ Export ▸ DXF / As Image (SVG), and the tree's Export DXF/DWG / Export as Image
+    /// (G103, G134): one file per sheet, named after the project and the sheet.
+    pub(crate) fn export_drawing(&mut self, fmt: DrawFormat, scope: Option<ProjectScope>) {
+        self.refresh();
+        let ids = match scope {
+            Some(sc) => sc.sheet_ids(&self.project),
+            None => self.default_export_sheets(),
+        };
+        if ids.is_empty() {
+            self.log("W - No sheet to export");
+            return;
+        }
+        let (ext, what) = match fmt {
+            DrawFormat::Dxf => ("dxf", "sheets written as DXF"),
+            DrawFormat::Svg => ("svg", "sheets written as SVG"),
+        };
+        let files: Vec<(String, String)> = ids
+            .iter()
+            .filter_map(|&id| {
+                let sh = self.project.sheet(id)?;
+                let body = match fmt {
+                    DrawFormat::Dxf => crate::drawexport::sheets_dxf(&self.project, &self.derived, &[id]),
+                    DrawFormat::Svg => crate::drawexport::sheet_svg(&self.project, &self.derived, id),
+                };
+                Some((format!("{} - {}.{ext}", file_safe(&self.project.name), file_safe(&sh.name)), body))
+            })
+            .collect();
+        #[cfg(target_arch = "wasm32")]
+        {
+            if files.len() == 1 {
+                let mime = if ext == "svg" { "image/svg+xml" } else { "application/dxf" };
+                crate::web::download(&files[0].0, mime, files[0].1.as_bytes(), false);
+                self.log(format!("I - Sheet written as {} to {}", ext.to_uppercase(), files[0].0));
+            } else {
+                crate::web::write_folder_as(files, what);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if files.len() == 1 {
+                let Some(file) = rfd::FileDialog::new().set_file_name(&files[0].0).add_filter(&ext.to_uppercase(), &[ext]).save_file() else { return };
+                match write_safely(&file, files[0].1.as_bytes()) {
+                    Ok(()) => self.log(format!("I - Sheet written as {} to {}", ext.to_uppercase(), file.display())),
+                    Err(e) => self.log(format!("E - {} not written: {e}", file.display())),
+                }
+                return;
+            }
+            let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
+            let mut n = 0;
+            for (name, body) in &files {
+                let file = dir.join(name);
+                match write_safely(&file, body.as_bytes()) {
+                    Ok(()) => n += 1,
+                    Err(e) => self.log(format!("E - {} not written: {e}", file.display())),
+                }
+            }
+            self.log(format!("I - {n} {what} to {}", dir.display()));
+        }
+    }
+
+    /// Edit ▸ Replace… ▸ Replace All: one undo step for every text changed.
+    pub(crate) fn replace_texts(&mut self) -> usize {
+        let find = self.replace_find.clone();
+        if find.is_empty() {
+            return 0;
+        }
+        if self.project.replace_preview(&find, &self.replace_with, &self.replace_opts).is_empty() {
+            self.log(format!("I - \"{find}\" not found"));
+            return 0;
+        }
+        self.checkpoint();
+        let hits = self.project.replace_all(&find, &self.replace_with.clone(), &self.replace_opts.clone());
+        self.project.touch();
+        self.log(format!("I - {} texts changed: \"{find}\" replaced by \"{}\"", hits.len(), self.replace_with));
+        hits.len()
     }
 
     /// Every report kind has exactly one dialog/export entry (G80).
@@ -3936,6 +4034,13 @@ pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, Str
 }
 
 /// A project name made safe for a file name (no path separators or characters Windows refuses).
+/// Vector drawing formats a sheet can be exported to (G103, G134).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DrawFormat {
+    Dxf,
+    Svg,
+}
+
 pub(crate) fn file_safe(name: &str) -> String {
     let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
     if s.trim().is_empty() { "project".into() } else { s }

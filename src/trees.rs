@@ -30,6 +30,8 @@ enum Icon {
 }
 
 enum SheetCmd {
+    /// Export DXF/DWG… / Export as Image… (G103, G134)
+    Draw(ProjectScope, crate::app::DrawFormat),
     NewSheet(Option<Id>),
     Open(Id),
     Close(Id),
@@ -936,11 +938,15 @@ impl App {
                         crate::menus::planned(ui, "Open Referenced Sheets Read-Only", "");
                         ui.separator();
                         crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
-                        crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
+                        if item(ui, "Export DXF...", "", true) {
+                            cmd = Some(SheetCmd::Draw(ProjectScope::Project, crate::app::DrawFormat::Dxf));
+                        }
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf(ProjectScope::Project));
                         }
-                        crate::menus::planned(ui, "Export as Image...", "");
+                        if item(ui, "Export as Image (SVG)...", "", true) {
+                            cmd = Some(SheetCmd::Draw(ProjectScope::Project, crate::app::DrawFormat::Svg));
+                        }
                         if item(ui, "Print...", "Ctrl+P", true) {
                             cmd = Some(SheetCmd::Print(ProjectScope::Project));
                         }
@@ -1047,11 +1053,15 @@ impl App {
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
-                        crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
+                        if item(ui, "Export DXF...", "", true) {
+                            cmd = Some(SheetCmd::Draw(invoked_scope.clone(), crate::app::DrawFormat::Dxf));
+                        }
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf(invoked_scope.clone()));
                         }
-                        crate::menus::planned(ui, "Export as Image...", "");
+                        if item(ui, "Export as Image (SVG)...", "", true) {
+                            cmd = Some(SheetCmd::Draw(invoked_scope.clone(), crate::app::DrawFormat::Svg));
+                        }
                         if item(ui, "Print...", "Ctrl+P", true) {
                             cmd = Some(SheetCmd::Print(invoked_scope.clone()));
                         }
@@ -1182,11 +1192,15 @@ impl App {
                         }
                         ui.separator();
                         crate::menus::planned(ui, "Export Drawing... (writer not implemented)", "");
-                        crate::menus::planned(ui, "Export DXF/DWG... (not implemented; DXF import only)", "");
+                        if item(ui, "Export DXF...", "", true) {
+                            cmd = Some(SheetCmd::Draw(invoked_scope.clone(), crate::app::DrawFormat::Dxf));
+                        }
                         if item(ui, "Export PDF...", "", true) {
                             cmd = Some(SheetCmd::Pdf(invoked_scope.clone()));
                         }
-                        crate::menus::planned(ui, "Export as Image...", "");
+                        if item(ui, "Export as Image (SVG)...", "", true) {
+                            cmd = Some(SheetCmd::Draw(invoked_scope.clone(), crate::app::DrawFormat::Svg));
+                        }
                         if item(ui, "Print...", "Ctrl+P", true) {
                             cmd = Some(SheetCmd::Print(invoked_scope.clone()));
                         }
@@ -1397,6 +1411,7 @@ impl App {
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
             Some(SheetCmd::Pdf(scope)) => self.export_pdf_scoped(scope),
+            Some(SheetCmd::Draw(scope, fmt)) => self.export_drawing(fmt, Some(scope)),
             Some(SheetCmd::Print(scope)) => self.print_dialog_scoped(scope),
             Some(SheetCmd::Delete) => {
                 let ids: Vec<Id> = if !self.sheet_sel.is_empty() {

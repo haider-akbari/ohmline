@@ -1,8 +1,30 @@
 # Handover
 
-Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or an agent. It covers where the project stands, what to do next and the decisions already made. Read [AGENTS.md](../AGENTS.md) first for the hard rules, commands and code map.
+Updated 19 Dec 2026. This note is for whoever picks Ohmline up next, a person or an agent. It covers where the project stands, what to do next and the decisions already made. Read [AGENTS.md](../AGENTS.md) first for the hard rules, commands and code map.
 
 ## Current work in progress
+
+### E³ Reference Manual audit and first features (branch `claude/ecstatic-newton-dwioqc`, 19 Dec 2026, not merged, no PR yet)
+
+All 933 pages of the E³ Reference Manual were read and compared with Ohmline; findings are in
+[20_E3_REFERENCE_AUDIT/](20_E3_REFERENCE_AUDIT/README.md) (README has the consensus priority list).
+Built on this branch, each with tests (`cargo test --bins --examples` passes: 248 + 150 + 142 + 142):
+
+| What | Where | Tests |
+|---|---|---|
+| DXF export (R12/AC1009, mm, Arial style, layer per colour, one file per sheet) : File ▸ Export ▸ DXF, sheet/folder/project tree ▸ Export DXF (G103) | `src/drawexport.rs` `DxfPen`, `sheets_dxf`; `app.rs` `export_drawing`, `DrawFormat`; `trees.rs` `SheetCmd::Draw` | `g103_*` (re-imports through `dxf.rs`) |
+| SVG export (sheet in mm, embedded images) : File ▸ Export ▸ As Image (SVG), tree ▸ Export as Image (SVG) (G134) | `drawexport.rs` `SvgPen`, `sheet_svg`; `model.rs` `EmbeddedImage::png_base64`; `web.rs` `write_folder_as` | `g134_*` |
+| Pin Table / Pin List report (`ReportKind::Pins`): View ▸ Pin Table, Tools ▸ Reports Open/Sheet/ASCII, CSV (G127) | `reports.rs` `pins`; `model.rs` ReportKind | `g127_*` |
+| Edit ▸ Replace… (Ctrl+H): free texts, sheet titles/attributes, device functions/symbol texts/attributes, project attributes; match case, whole word; preview; one undo step (E³ Edit ▸ Replace, G136 text part) | `model.rs` `replace_text`, `ReplaceOpts`, `Project::replace_all/preview`; `input.rs` Replace window; `keymap.rs` `Cmd::Replace`; `app.rs` `replace_texts` | `g136_*` (in `drawexport.rs` test module; move to `engine.rs` if preferred) |
+
+**Not done yet on this branch (do these first):**
+1. `python3 -B tools/generate_menu_audit.py --check` fails: 3 menu placeholders (DXF/DWG Export, As Image, Pin Table) and 6 tree placeholders became commands. Update `EXPECTED*` counts and label crosswalk, regenerate doc 18's appendix.
+2. Not run: `cargo check --target wasm32-unknown-unknown`, the web build, and the app itself (no screenshot / interactive check of the new menus or Replace window). Open a DXF in AutoCAD/BricsCAD and an SVG in a browser once.
+3. Update rows G103, G134, G127, G136 in docs 11 and 18 (partial: DWG and PNG not written; G136's component Replace still open). Remove the "(writer not implemented)" Drawing Export placeholder only when that is built.
+4. Open a PR when the user asks.
+
+**Next features** (from the audit's consensus list, in order): signal naming / Change Signals on Selected Pins (G92), terminal sort without renumbering, Attribute Text, Paste Extended, NC pins, Recent Files, bulk-table widget. Each slice file's "Top 8" gives concrete behaviour and the code to touch.
+
 
 - Step 4 (PR open, not merged): tree clipboard. Ctrl+X / C / V (and the menus) in the Sheets tree copy or move sheets; a copy brings its whole drawing with new devices. In the Devices tree, Copy pastes unplaced copies into a folder, Cut moves devices. Open: Paste Extended, Cut External, the drawing clipboard for texts / shapes / images / fields.
 - Known gaps from PR #68: kept pin signal names are not shown in the UI; G82 only relabelled; desktop app not tried.

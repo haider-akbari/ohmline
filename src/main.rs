@@ -9,6 +9,7 @@ mod dialog;
 mod dialogs;
 mod datepick;
 mod dxf;
+mod drawexport;
 mod dxfwiz;
 mod editor;
 mod framedit;

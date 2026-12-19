@@ -278,11 +278,17 @@ pub fn pick_sheet_dxf() {
 
 /// Write `(file name, text)` pairs into a folder the user picks.
 pub fn write_folder(files: Vec<(String, String)>) {
+    write_folder_as(files, "reports written as CSV");
+}
+
+/// Several text files into one folder the user picks (downloads where the browser has no
+/// folder access); `what` names them in the message ("sheets written as DXF").
+pub fn write_folder_as(files: Vec<(String, String)>, what: &'static str) {
     let json = serde_json::to_string(&files).unwrap_or_else(|_| "[]".into());
-    run("Writing the files", ohm_write_folder(json), |v| {
+    run("Writing the files", ohm_write_folder(json), move |v| {
         if let Some(v) = v {
             let n = js_sys::Reflect::get(&v, &"count".into()).ok().and_then(|c| c.as_f64()).unwrap_or(0.0);
-            push(Incoming::Info(format!("I - {n} reports written as CSV to folder '{}'", get_str(&v, "name"))));
+            push(Incoming::Info(format!("I - {n} {what} to folder '{}'", get_str(&v, "name"))));
         }
     });
 }
