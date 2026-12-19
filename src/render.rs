@@ -436,6 +436,9 @@ pub fn frame_attr_hits(p: &Project, sheet: &Sheet) -> Vec<FrameAttrHit> {
 /// of title blocks (`{attr:Name}`, `{sattr:Name}`, `{sheet}`, `{page}` …). A text without `{`
 /// is only translated.
 pub fn free_text_string(p: &Project, t: &FreeText) -> String {
+    if let Some(f) = t.field.and_then(|f| p.fields.get(&f)) {
+        return p.field_part_string(f, t.field_part);
+    }
     let s = p.tr(&t.text);
     if !s.contains('{') {
         return s;
@@ -889,23 +892,19 @@ fn draw_fields(p: &Project, sheet_id: Id, pen: &mut dyn Pen) {
                 LineStyle::Solid => pen.line(w[0], w[1], lw, ink),
             }
         }
-        // like E³, the tag leaves out what the sheet itself already says
-        let (sh_hla, sh_loc) = p.sheet(sheet_id).map(|s| (s.hla.as_str(), s.loc.as_str())).unwrap_or_default();
-        let mut tag = String::new();
-        if !f.hla.is_empty() && f.hla != sh_hla {
-            tag += &format!("{}{}", p.settings.sep_hla, f.hla);
-        }
-        if !f.loc.is_empty() && f.loc != sh_loc {
-            tag += &format!("{}{}", p.settings.sep_loc, f.loc);
-        }
-        if !f.text.is_empty() {
-            tag += &format!("  {}", p.tr(&f.text));
-        }
-        if !tag.is_empty() {
-            // a field with its own outline colour has a black tag, as E³ draws it
-            let tc = if f.color.is_some() { INK } else { ink };
-            pen.text_bold([lo[0] + 1.2, lo[1] + 2.4], 2.5, &tag, Align::Left, false, tc);
-        }
+        // the field's +LOC, =HLA and name are free texts of their own (`FreeText::field`)
+    }
+}
+
+/// The colour a free text is drawn in: its own, else ink; a field's name text without a colour
+/// of its own takes the field's green, or black when the field has an outline colour (as E³).
+pub fn free_text_color(p: &Project, t: &FreeText) -> Rgb {
+    if let Some(c) = t.style.color {
+        return c;
+    }
+    match t.field.and_then(|f| p.fields.get(&f)) {
+        Some(f) if f.color.is_none() => FIELD_INK,
+        _ => INK,
     }
 }
 
@@ -1902,7 +1901,7 @@ pub fn draw_sheet(p: &Project, d: &Derived, sheet_id: Id, pen: &mut dyn Pen) {
         for (at, line) in &lay.lines {
             // M24: a vertical free text keeps its font, bold, italic and underline
             let align = if t.vertical { Align::Left } else { t.style.align };
-            pen.text_styled(*at, t.h, line, align, t.vertical, t.style.color.unwrap_or(INK), &t.style);
+            pen.text_styled(*at, t.h, line, align, t.vertical, free_text_color(p, t), &t.style);
         }
         set_text_width(before);
     }
@@ -2019,12 +2018,34 @@ pub struct GateText {
     pub align: Align,
     /// written upwards
     pub vertical: bool,
+    /// a format the user gave this text on the sheet (font, emphasis, colour, letter width)
+    pub style: Option<TextStyle>,
 }
 
+/// Line pitch of a stacked symbol text (a designation written as +LOC / =HLA / -NAME).
+pub const STACK_PITCH: f32 = 1.2;
+
 impl GateText {
+    /// The text's lines with where each is drawn. A stacked text (lines split by `\n`) keeps
+    /// its last line at `pos` and stacks the others above it, so the device name stays where
+    /// the symbol puts it (for a text written upwards, "above" is to its left).
+    pub fn lines(&self) -> Vec<([f32; 2], &str)> {
+        let v: Vec<&str> = self.text.split('\n').collect();
+        let n = v.len();
+        let step = self.h * STACK_PITCH;
+        v.into_iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let up = (n - 1 - k) as f32 * step;
+                (if self.vertical { [self.pos[0] - up, self.pos[1]] } else { [self.pos[0], self.pos[1] - up] }, l)
+            })
+            .collect()
+    }
+
     /// The text's box on the sheet (estimated from its length, as for free texts).
     pub fn bbox(&self) -> ([f32; 2], [f32; 2]) {
-        let w = self.text.chars().count() as f32 * self.h * 0.6;
+        let w = self.text.split('\n').map(|l| l.chars().count()).max().unwrap_or(0) as f32 * self.h * 0.6;
+        let extra = self.text.matches('\n').count() as f32 * self.h * STACK_PITCH;
         if self.vertical {
             // M24: reads bottom→top, so the text runs up from its point (sheet y grows down)
             let y1 = match self.align {
@@ -2032,19 +2053,19 @@ impl GateText {
                 Align::Center => self.pos[1] + w / 2.0,
                 Align::Right => self.pos[1] + w,
             };
-            return ([self.pos[0] - self.h * 0.6, y1 - w], [self.pos[0] + self.h * 0.6, y1]);
+            return ([self.pos[0] - self.h * 0.6 - extra, y1 - w], [self.pos[0] + self.h * 0.6, y1]);
         }
         let x0 = match self.align {
             Align::Left => self.pos[0],
             Align::Center => self.pos[0] - w / 2.0,
             Align::Right => self.pos[0] - w,
         };
-        ([x0, self.pos[1] - self.h * 0.6], [x0 + w, self.pos[1] + self.h * 0.6])
+        ([x0, self.pos[1] - self.h * 0.6 - extra], [x0 + w, self.pos[1] + self.h * 0.6])
     }
     /// Texts the user can pick and move on their own (G2), as the device designation in the
     /// reference: not pin names or signal names, which belong to their connection points.
     pub fn movable(&self) -> bool {
-        matches!(self.ttype, TextType::DeviceTag | TextType::Function | TextType::ComponentCode | TextType::RefToMaster | TextType::RefToSlave | TextType::Fixed)
+        matches!(self.ttype, TextType::DeviceTag | TextType::Hla | TextType::Location | TextType::Function | TextType::ComponentCode | TextType::RefToMaster | TextType::RefToSlave | TextType::Fixed)
     }
 }
 
@@ -2076,17 +2097,10 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
         let s: String = match t.ttype {
             // a value this placement keeps for itself
             _ if g.texts.contains_key(&(i as u32)) && t.ttype != TextType::RefToSlave => p.tr(&g.texts[&(i as u32)]),
-            TextType::DeviceTag if own_loc || own_hla => {
-                let mut s = String::new();
-                if !own_hla {
-                    s += &d_hla;
-                }
-                if !own_loc {
-                    s += &d_loc;
-                }
-                s + &d_name
-            }
-            TextType::DeviceTag => p.designation_drawn(dev, g.sheet, at),
+            // signal references keep their one-line name
+            TextType::DeviceTag if comp.kind == CompKind::SignalRef => p.designation_drawn(dev, g.sheet, at),
+            // the name only: its +LOC and =HLA are texts of their own, stacked above it (below)
+            TextType::DeviceTag => d_name.clone(),
             TextType::Location => d_loc.clone(),
             TextType::Hla => d_hla.clone(),
             TextType::SlavePin => gd.text_pins.get(&(i as u32)).map(|&pin| p.pin_name(dev, pin)).unwrap_or_default(),
@@ -2114,7 +2128,8 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             TextType::SheetRef => engine::signal_ref_targets(p, g),
             TextType::ContactMirror => String::new(),
         };
-        if s.is_empty() {
+        // a designation whose name is hidden can still show its + and = lines
+        if s.is_empty() && t.ttype != TextType::DeviceTag {
             continue;
         }
         // texts stay upright; when the symbol's local x axis points left on the sheet
@@ -2133,7 +2148,37 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             Some(&al) => (al, !t.vertical),
             None => (align, t.vertical),
         };
-        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h: t.h, text: s, align, vertical });
+        // E³ stacks a designation: +LOC, =HLA and -NAME one under the other. The location and
+        // the assignment are texts of their own (slots `tag_part_slot`), each picked, moved,
+        // edited and formatted alone; by default they stand above the name, where it was put
+        // before the user moved anything.
+        if t.ttype == TextType::DeviceTag && comp.kind != CompKind::SignalRef && !g.texts.contains_key(&(i as u32)) {
+            let base = xform([t.x, t.y], g.rot, at);
+            let step = t.h * STACK_PITCH;
+            let mut up = 0.0;
+            for (part, ttype, own) in [(TagPart::Hla, TextType::Hla, own_hla), (TagPart::Loc, TextType::Location, own_loc)] {
+                let v = if ttype == TextType::Hla { &d_hla } else { &d_loc };
+                if own || v.is_empty() {
+                    continue;
+                }
+                up += step;
+                let slot = tag_part_slot(i as u32, part);
+                if g.hidden.contains(&slot) {
+                    continue;
+                }
+                let mut ppos = if vertical { [base[0] - up, base[1]] } else { [base[0], base[1] - up] };
+                if let Some(m) = g.text_moves.get(&slot) {
+                    ppos = [ppos[0] + m[0], ppos[1] + m[1]];
+                }
+                let (ph, palign, pstyle) = with_fmt(g, slot, t.h, align);
+                out.push(GateText { slot, ttype, pos: ppos, h: ph, text: v.clone(), align: palign, vertical, style: pstyle });
+            }
+        }
+        if s.is_empty() {
+            continue;
+        }
+        let (h, align, style) = with_fmt(g, i as u32, t.h, align);
+        out.push(GateText { slot: i as u32, ttype: t.ttype, pos, h, text: s, align, vertical, style });
     }
     // U4: ticked attributes, one line each under the designation, on the master symbol (or
     // the first one placed when the device has no master); they move like other texts
@@ -2173,10 +2218,45 @@ pub fn gate_texts(p: &Project, d: &Derived, g: &GateInst) -> Vec<GateText> {
             if let Some(m) = g.text_moves.get(&slot) {
                 pos = [pos[0] + m[0], pos[1] + m[1]];
             }
-            out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align, vertical: false });
+            let (h, align, style) = with_fmt(g, slot, h, align);
+            out.push(GateText { slot, ttype: TextType::Fixed, pos, h, text: p.tr(&v), align, vertical: false, style });
         }
     }
     out
+}
+
+/// The two parts of a designation drawn as texts of their own next to the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TagPart {
+    Hla,
+    Loc,
+}
+
+const TAG_HLA_BIT: u32 = 1 << 30;
+const TAG_LOC_BIT: u32 = 1 << 31;
+
+/// The text slot of the =HLA or +LOC line of the designation text in slot `tag`.
+pub fn tag_part_slot(tag: u32, part: TagPart) -> u32 {
+    tag | if part == TagPart::Hla { TAG_HLA_BIT } else { TAG_LOC_BIT }
+}
+
+/// The designation slot and part a text slot stands for, if it is such a line.
+pub fn tag_part_of(slot: u32) -> Option<(u32, TagPart)> {
+    if slot & TAG_LOC_BIT != 0 {
+        Some((slot & !TAG_LOC_BIT, TagPart::Loc))
+    } else if slot & TAG_HLA_BIT != 0 {
+        Some((slot & !TAG_HLA_BIT, TagPart::Hla))
+    } else {
+        None
+    }
+}
+
+/// A symbol text's height, alignment and style with the format the user gave it on the sheet.
+fn with_fmt(g: &GateInst, slot: u32, h: f32, align: Align) -> (f32, Align, Option<TextStyle>) {
+    match g.text_fmt.get(&slot) {
+        Some(f) => (if f.h > 0.0 { f.h } else { h }, f.align.unwrap_or(align), Some(f.style)),
+        None => (h, align, None),
+    }
 }
 
 /// Text slots from here on are a device's shown attributes (U4), not symbol texts.
@@ -2211,7 +2291,20 @@ fn draw_gate(p: &Project, d: &Derived, g: &GateInst, pen: &mut dyn Pen) {
             TextType::RefToMaster | TextType::RefToSlave | TextType::SheetRef => REF_INK,
             _ => INK,
         };
-        pen.text(t.pos, t.h, &t.text, t.align, t.vertical, col, false);
+        match &t.style {
+            Some(st) => {
+                let before = if st.width_pct > 0 { set_text_width(st.width_pct as f32 / 100.0) } else { text_width() };
+                for (at, line) in t.lines() {
+                    pen.text_styled(at, t.h, line, t.align, t.vertical, st.color.unwrap_or(col), st);
+                }
+                set_text_width(before);
+            }
+            None => {
+                for (at, line) in t.lines() {
+                    pen.text(at, t.h, line, t.align, t.vertical, col, false);
+                }
+            }
+        }
     }
 }
 

@@ -273,7 +273,7 @@ impl App {
         for t in &w.group.texts {
             let id = self.project.alloc();
             let hh = (t.size * k).max(0.3);
-            let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: t.text.clone(), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: t.vertical, owner: None };
+            let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: t.text.clone(), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: t.vertical, owner: None, field: None, field_part: Default::default() };
             ft.style.font = w.font;
             ft.style.color = t.color;
             ft.style.bold = t.bold;

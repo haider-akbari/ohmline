@@ -472,9 +472,20 @@ impl App {
                                 self.delete_selected();
                             }
                         }
-                        Some(Sel::Text(_)) => {
-                            pill(ui, "TEXT");
+                        // a free text, a field's text or a symbol's text: one format bar; F2 types
+                        // over it in place, Properties shows all of it
+                        Some(s @ (Sel::Text(_) | Sel::Label(..))) => {
+                            pill(ui, if matches!(s, Sel::Label(..)) { "SYMBOL TEXT" } else { "TEXT" });
                             self.text_format_bar(ui);
+                            ui.separator();
+                            if ui.button("Edit (F2)").on_hover_text("Type over the text where it stands").clicked() {
+                                if let Some(tg) = crate::textedit::TextTarget::of(s) {
+                                    self.start_inline_edit(tg);
+                                }
+                            }
+                            if ui.button("Properties…").on_hover_text("Value, format, place and format tools (double-click)").clicked() {
+                                self.open_props_for_sel();
+                            }
                         }
                         Some(Sel::Shape(_)) => {
                             pill(ui, "SHAPE");
@@ -1645,10 +1656,14 @@ impl App {
     /// texts selected it changes them (one undo step per change); otherwise it sets the look of
     /// the next text inserted.
     pub(crate) fn text_format_bar(&mut self, ui: &mut egui::Ui) {
-        let sel = self.selection_snapshot().texts;
-        let (mut st, mut h) = match sel.first().and_then(|t| self.project.texts.get(t)) {
-            Some(t) => (t.style, t.h),
-            None => (self.text_style, self.text_h),
+        let snap = self.selection_snapshot();
+        let (sel, labels) = (snap.texts, snap.labels);
+        // a symbol's texts take the look given on the sheet (alignment as drawn)
+        let label_text = |app: &Self, (g, slot): (Id, u32)| app.project.gates.get(&g).and_then(|gi| crate::render::gate_texts(&app.project, &app.derived, gi).into_iter().find(|t| t.slot == slot));
+        let (mut st, mut h) = match (sel.first().and_then(|t| self.project.texts.get(t)), labels.first().and_then(|l| label_text(self, *l))) {
+            (Some(t), _) => (t.style, t.h),
+            (None, Some(gt)) => (TextStyle { align: gt.align, ..gt.style.unwrap_or_default() }, gt.h),
+            (None, None) => (self.text_style, self.text_h),
         };
         let (st0, h0) = (st, h);
         let tip = if sel.is_empty() { "for the next text inserted" } else { "for the selected text(s)" };
@@ -1701,16 +1716,59 @@ impl App {
         if st.color.is_some() && ui.small_button("Auto").on_hover_text("Back to the drawing ink").clicked() {
             st.color = None;
         }
+        // format painter: one text's look onto others
+        if !(sel.is_empty() && labels.is_empty()) {
+            ui.separator();
+            if ui.small_button("Copy format").on_hover_text("Take this text's font, height, emphasis, alignment and colour").clicked() {
+                self.fmt_clip = Some((st0, h0));
+            }
+            if let Some((cs, ch)) = self.fmt_clip {
+                if ui.small_button("Paste format").on_hover_text("Give the selected texts the copied format").clicked() {
+                    st = cs;
+                    h = ch;
+                }
+            }
+        }
         if st == st0 && h == h0 {
             return;
         }
-        if sel.is_empty() {
+        if sel.is_empty() && labels.is_empty() {
             self.text_style = st;
             self.text_h = h;
             return;
         }
         // one undo step for a drag or a colour being picked, not one per frame
         self.checkpoint_edit("text_style");
+        for (gid, slot) in labels {
+            let Some(gi) = self.project.gates.get_mut(&gid) else { continue };
+            let mut f = gi.text_fmt.get(&slot).copied().unwrap_or_default();
+            let s = &mut f.style;
+            if st.font != st0.font {
+                s.font = st.font;
+            }
+            if st.bold != st0.bold {
+                s.bold = st.bold;
+            }
+            if st.italic != st0.italic {
+                s.italic = st.italic;
+            }
+            if st.underline != st0.underline {
+                s.underline = st.underline;
+            }
+            if st.width_pct != st0.width_pct {
+                s.width_pct = st.width_pct;
+            }
+            if st.color != st0.color {
+                s.color = st.color;
+            }
+            if st.align != st0.align {
+                f.align = Some(st.align);
+            }
+            if h != h0 {
+                f.h = h;
+            }
+            gi.text_fmt.insert(slot, f);
+        }
         for id in sel {
             if let Some(t) = self.project.texts.get_mut(&id) {
                 // only what was changed here goes to every selected text
@@ -1748,7 +1806,7 @@ impl App {
 }
 
 /// A format-bar toggle drawn as lines: horizontal alignment (`h`) or vertical placement in a box (`v`).
-fn align_button(ui: &mut egui::Ui, on: bool, h: Option<crate::model::Align>, v: Option<crate::model::VAlign>) -> egui::Response {
+pub(crate) fn align_button(ui: &mut egui::Ui, on: bool, h: Option<crate::model::Align>, v: Option<crate::model::VAlign>) -> egui::Response {
     use crate::model::{Align, VAlign};
     let resp = ui.add(egui::Button::selectable(on, "").min_size(vec2(22.0, 20.0)));
     let r = resp.rect.shrink2(vec2(5.0, 4.0));

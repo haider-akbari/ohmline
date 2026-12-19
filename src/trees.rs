@@ -2997,10 +2997,22 @@ impl App {
             }
             // fields first: pasted devices take the = / + of the field they land in
             let fields: Vec<_> = self.project.fields.values().filter(|f| f.sheet == src).cloned().collect();
+            let mut field_map = std::collections::HashMap::new();
             for mut f in fields {
+                let old = f.id;
                 f.id = self.project.alloc();
+                field_map.insert(old, f.id);
                 f.sheet = id;
                 self.project.fields.insert(f.id, f);
+            }
+            // with their +LOC / =HLA / name texts, where they were put (before anything else
+            // touches the project and gives the new fields texts of their own)
+            let ftexts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src && t.field.is_some()).cloned().collect();
+            for mut t in ftexts {
+                t.id = self.project.alloc();
+                t.sheet = id;
+                t.field = t.field.and_then(|f| field_map.get(&f).copied());
+                self.project.texts.insert(t.id, t);
             }
             // symbols through the clipboard: new devices with fresh designations
             let gates: Vec<Id> = self.project.gates.values().filter(|g| g.sheet == Some(src)).map(|g| g.id).collect();
@@ -3047,7 +3059,7 @@ impl App {
                 (w.a, w.b) = (*a, *b);
                 self.project.wires.insert(w.id, w);
             }
-            let texts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src).cloned().collect();
+            let texts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src && t.field.is_none()).cloned().collect();
             for mut t in texts {
                 t.id = self.project.alloc();
                 t.sheet = id;
@@ -3366,6 +3378,8 @@ impl App {
         let dev_attrs: Vec<String> = attr_keys(&self.project, TreeKind::Devices).into_iter().filter_map(|k| if let TreeKey::DevAttr(n) = k { Some(n) } else { None }).collect();
         let mut open = true;
         let mut answer = None;
+        // B9: Apply only when there is something to apply
+        let dirty = d.layout != self.project.settings.tree_layout || d.cfg != self.project.settings.trees;
         crate::dialog::Dialog::new("Tree Control Properties").open(&mut open).resizable(false).default_size((480.0, 640.0)).show_with_footer(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (k, t) in [(TreeKind::Sheets, "Sheets"), (TreeKind::Devices, "Devices"), (TreeKind::Signals, "Signals")] {
@@ -3467,7 +3481,7 @@ impl App {
                 });
             });
         }, |ui| {
-            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", true)]);
+            answer = crate::dialog::buttons(ui, &[("OK", true), ("Cancel", true), ("Apply", dirty)]);
         });
         if matches!(answer, Some(0) | Some(2)) && (d.layout != self.project.settings.tree_layout || d.cfg != self.project.settings.trees) {
             self.checkpoint();

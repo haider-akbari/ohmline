@@ -41,6 +41,14 @@ Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14
 
 **Gap and audit reports merged (19 Dec 2026):** the seventeen gap, audit and E³-session reports in `docs/` are now one file, [GAP_AND_AUDIT_LOG.md](GAP_AND_AUDIT_LOG.md), section by section with a status on every row and an "open work at a glance" table at the top. The old files are in git history at `0513636`. `tools/generate_menu_audit.py` now writes its appendix into §15 of that file.
 
+**Dialogs apply only on OK / Apply (B9):** the Properties dialog edits a draft copy (`props_draft`, `with_props_draft`, `commit_props_draft` in `dialogs.rs`); OK and Apply commit it as one undo step, Apply is enabled only when the draft differs, Cancel drops it. Any new property page written inside `props_ui` gets this for free; a new dialog elsewhere must edit a draft too (§13 lists the audit). `props_blocker` shows why OK / Apply are disabled (S1: a designation already used at the =/+).
+
+**Texts of symbols and fields (G154):** +LOC / =HLA / -NAME are separate texts, stacked in that order. Symbol: `render::gate_texts` adds the = and + lines with slots `tag_part_slot(tag, TagPart)`; `GateInst::text_fmt` holds a text's format; F2 on a symbol text is `Props::SymText(gate, slot)` (`dialogs.rs` `sym_text_props_ui`). Field: three `FreeText`s with `field` / `field_part`, kept by `Project::sync_field_labels` (runs in `touch` and after load); `Field::hide_texts` holds the deleted ones.
+
+**Editing texts (G155):** `src/textedit.rs`. F2 on a text (`Cmd::Properties` with a text selected) starts `start_inline_edit`; `inline_edit_ui` (end of `canvas`) draws the editor over the text and `commit_inline` writes it as one undo step. Text Properties (`Props::Text` / `Props::SymText`) is `text_props_ui`. `text_value` / `set_text_value` are the value rules (designation, =, + as Device Properties, with the S1/S2 check), `text_look` / `set_text_look` the format and place, `same_kind_texts` the "give this format to all" scope. F2 on anything that is not a text still opens its properties.
+
+**Designations (S1, S2):** `Project::designations_clash` is the one rule (case-insensitive name, =, +; signal references exempt; terminals of one strip share a name). Rename, F2, Device Table, strip rename, `assign_area` and Verify all use it.
+
 **Next features** (GAP_AND_AUDIT_LOG.md §1, in order): NC pins (C.23 / E.14, take G153), Recent Files (G85), Print Setup (G131), bulk-table widget (G87, G100, G123).
 
 - Tree clipboard (step 4) is merged: Ctrl+X / C / V and the menus in the Sheets and Devices trees; Paste Extended too. Open: Cut External, the drawing clipboard for texts / shapes / images / fields.

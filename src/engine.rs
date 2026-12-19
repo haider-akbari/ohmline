@@ -1509,7 +1509,7 @@ pub fn preview_component_change(p: &Project, lib: &Library, dev_id: Id, new_comp
     for g in &new_comp.gates {
         if !have.contains(&g.no) {
             let gid = p_sim.alloc();
-            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
+            p_sim.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default(), text_fmt: Default::default() });
         }
     }
     if let Some(dm) = p_sim.devices.get_mut(&dev_id) {
@@ -1709,15 +1709,26 @@ pub fn find_signal_occurrences(p: &Project, d: &Derived, query: &str) -> Vec<Sig
 
 fn run_checks(p: &Project, d: &mut Derived) {
     let mut out = std::mem::take(&mut d.checks);
-    // duplicate designations (terminals share a strip name, signal refs share names)
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    // duplicate designations (terminals share a strip name, signal refs share names); S1/S2:
+    // case is ignored, and a strip named like a device at the same =/+ is a duplicate too
+    let mut seen: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut strips: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for dev in p.devices.values() {
         let kind = p.device_comp(dev).map(|c| c.kind);
+        let key = format!("{}\u{0}{}\u{0}{}", dev.hla.to_lowercase(), dev.loc.to_lowercase(), dev.name.to_lowercase());
         if kind == Some(CompKind::Device) {
-            *seen.entry(p.designation(dev)).or_default() += 1;
+            let e = seen.entry(key).or_insert_with(|| (p.designation(dev), 0));
+            e.1 += 1;
+        } else if kind == Some(CompKind::Terminal) {
+            strips.entry(key).or_default().insert(p.designation(dev));
         }
     }
-    for (name, n) in &seen {
+    for (key, names) in &strips {
+        // each distinct spelling is its own strip
+        let e = seen.entry(key.clone()).or_insert_with(|| (names.iter().next().cloned().unwrap_or_default(), 0));
+        e.1 += names.len();
+    }
+    for (name, n) in seen.values() {
         if *n > 1 {
             out.push(Check { severity: Severity::Error, text: format!("Device designation {name} is used {n} times"), sheet: None, at: None });
         }
@@ -2748,7 +2759,7 @@ mod tests {
         let mut p = crate::seed::demo_project(&lib);
         let s2 = p.sheets[sh(&p, "2")].id;
         let tid = p.alloc();
-        p.texts.insert(tid, crate::model::FreeText { id: tid, sheet: s2, x: 40.0, y: 30.0, h: 3.0, text: "Note".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, crate::model::FreeText { id: tid, sheet: s2, x: 40.0, y: 30.0, h: 3.0, text: "Note".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         p.release(ReleaseKind::Modification, "Note", "QA").unwrap();
         p.texts.get_mut(&tid).unwrap().x += 5.0;
         let all = crate::revision::compare(&p, &p.last_release().unwrap().snapshot);
@@ -4277,7 +4288,7 @@ mod tests {
         p.settings.language = "de".into();
         assert_eq!(p.tr("#400"), "Einspeisung 400V");
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
 
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
@@ -4364,7 +4375,7 @@ mod tests {
         let mut p = Project::new("Fallback only");
         let s1 = p.add_sheet("1", "Fallback", DocType::Schematic);
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &compute(&p))).to_string();
         assert!(pdf.contains("/F15"), "the CJK letter is drawn with the fallback");
         assert!(!pdf.contains("/F4 "), "no unused OhmlineSans CID font");
@@ -4378,7 +4389,7 @@ mod tests {
         let mut p = Project::new("Calibri");
         let s1 = p.add_sheet("1", "Calibri", DocType::Schematic);
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "Plain".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "Plain".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         let d = compute(&p);
         let plain = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
         assert!(!plain.contains("Carlito"), "no Calibri text, no Carlito");
@@ -5252,7 +5263,7 @@ mod layer_tests {
         };
         let (a, b) = (rect(&mut p, 101), rect(&mut p, 102));
         let t = p.alloc();
-        p.texts.insert(t, FreeText { id: t, sheet: sh, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(t, FreeText { id: t, sheet: sh, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
         (p, sh, a, b)
     }
 

@@ -56,7 +56,7 @@ impl App {
         for g in &comp.gates {
             if !have.contains(&g.no) {
                 let gid = self.project.alloc();
-                self.project.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default() });
+                self.project.gates.insert(gid, GateInst { id: gid, device: dev_id, gate_no: g.no, sheet: None, x: 0.0, y: 0.0, rot: 0, text_moves: Default::default(), texts: Default::default(), hidden: Default::default(), scale: 1.0, variant: false, text_turns: Default::default(), text_fmt: Default::default() });
             }
         }
         // drop unplaced symbol slots the new component does not have
@@ -123,8 +123,9 @@ impl App {
         if name.is_empty() || name == d.name {
             return;
         }
-        let device_there = self.project.devices.values().any(|o| o.parent != Some(sid) && o.name == name && o.hla == d.hla && o.loc == d.loc);
-        let strip_there = self.project.strips.values().any(|o| o.id != sid && o.name == name && o.hla == d.hla && o.loc == d.loc);
+        // S2: case is ignored (-x1 and -X1 are one designation)
+        let device_there = self.project.devices.values().any(|o| o.parent != Some(sid) && self.project.designations_clash(&d, name, o));
+        let strip_there = self.project.strips.values().any(|o| o.id != sid && o.name.eq_ignore_ascii_case(name) && o.hla.eq_ignore_ascii_case(&d.hla) && o.loc.eq_ignore_ascii_case(&d.loc));
         if device_there || strip_there {
             self.log(format!("W - -{name} is already used there; strip -{} not renamed", d.name));
             return;
@@ -957,13 +958,8 @@ impl App {
                         if let Some(d) = self.project.devices.get(&id).cloned() {
                             let s = s.trim().to_string();
                             if !s.is_empty() && s != d.name {
-                                let clash = self.project.devices.values().any(|o| {
-                                    o.id != id
-                                        && o.name == s
-                                        && o.hla == d.hla
-                                        && o.loc == d.loc
-                                        && self.project.device_comp(o).map(|c| c.kind == CompKind::Device).unwrap_or(false)
-                                });
+                                // S1/S2: any device or strip at this =/+, case ignored
+                                let clash = self.project.devices.values().any(|o| self.project.designations_clash(&d, &s, o));
                                 if clash {
                                     let letter = self.project.device_comp(&d).map(|c| c.letter_code.clone()).unwrap_or_else(|| "A".into());
                                     let next = self.project.next_device_name(&letter, &d.hla, &d.loc);
