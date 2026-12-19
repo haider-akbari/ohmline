@@ -1290,7 +1290,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let hh = (h / 10.0) as f32;
         let id = p.alloc();
         let boxed = db.byte(t, 89) == 1;
-        let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false, owner: None };
+        let mut ft = FreeText { id, sheet, x: 0.0, y: 0.0, h: hh, text: s.replace("\r\n", "\n"), style: TextStyle::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None };
         // the text's own colour (byte 46); E³'s default black leaves the style plain
         ft.style.color = color(db.byte(t, 46));
         // narrowed or widened letters (byte 44), when they differ from the project's 94 %
@@ -1397,7 +1397,7 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         let g = db.u(top, 80);
         let (color, style) = if db.is(g, T_SHEETGR) && db.byte(g, 88) != 5 { (Some([0, 0, 0]), LineStyle::Dashed) } else { (Some([255, 145, 0]), LineStyle::Dotted) };
         let id = p.alloc();
-        p.fields.insert(id, Field { id, sheet, lo: a, hi: b, hla: strip(&db.s(f, 64), '='), loc: strip(&db.s(f, 68), '+'), text: String::new(), color, style, width: 0.0 });
+        p.fields.insert(id, Field { id, sheet, lo: a, hi: b, hla: strip(&db.s(f, 64), '='), loc: strip(&db.s(f, 68), '+'), text: String::new(), color, style, width: 0.0, hide_label: false });
     }
 
     // --- sheet-level lines, boxes and pictures ---

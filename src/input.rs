@@ -1961,7 +1961,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner: None });
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));
@@ -2092,7 +2092,7 @@ impl App {
                         let hi = [a[0].max(b[0]), a[1].max(b[1])];
                         // a new field starts with the area it is drawn in; the person then sets its own
                         let (hla, loc) = self.project.area_at(self.cur_sheet, lo);
-                        self.project.fields.insert(id, Field { id, sheet: self.cur_sheet, lo, hi, hla, loc, text: String::new(), color: None, style: LineStyle::default(), width: 0.0 });
+                        self.project.fields.insert(id, Field { id, sheet: self.cur_sheet, lo, hi, hla, loc, text: String::new(), color: None, style: LineStyle::default(), width: 0.0, hide_label: false });
                         self.project.touch();
                         self.sel = Some(Sel::Field(id));
                         self.props = Some(Props::Field(id));
@@ -2870,7 +2870,7 @@ impl App {
                 });
                 ui.checkbox(&mut dlg.show_name, "Show the name too (NAME=VALUE)");
                 if let Some((name, token)) = choices.get(dlg.pick) {
-                    let probe = FreeText { id: 0, sheet: self.cur_sheet, x: 0.0, y: 0.0, h: 2.5, text: if dlg.show_name { format!("{name}={token}") } else { token.clone() }, style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: dev_id.filter(|_| matches!(dlg.owner, AttrTextOf::Device(_))) };
+                    let probe = FreeText { id: 0, sheet: self.cur_sheet, x: 0.0, y: 0.0, h: 2.5, text: if dlg.show_name { format!("{name}={token}") } else { token.clone() }, style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: dev_id.filter(|_| matches!(dlg.owner, AttrTextOf::Device(_))), field: None };
                     let v = crate::render::free_text_string(&self.project, &probe);
                     ui.label(format!("Shows now: {}", if v.trim().is_empty() { "(empty)".to_string() } else { v }));
                 }

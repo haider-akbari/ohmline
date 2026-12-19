@@ -2759,7 +2759,7 @@ mod tests {
         let mut p = crate::seed::demo_project(&lib);
         let s2 = p.sheets[sh(&p, "2")].id;
         let tid = p.alloc();
-        p.texts.insert(tid, crate::model::FreeText { id: tid, sheet: s2, x: 40.0, y: 30.0, h: 3.0, text: "Note".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, crate::model::FreeText { id: tid, sheet: s2, x: 40.0, y: 30.0, h: 3.0, text: "Note".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
         p.release(ReleaseKind::Modification, "Note", "QA").unwrap();
         p.texts.get_mut(&tid).unwrap().x += 5.0;
         let all = crate::revision::compare(&p, &p.last_release().unwrap().snapshot);
@@ -4288,7 +4288,7 @@ mod tests {
         p.settings.language = "de".into();
         assert_eq!(p.tr("#400"), "Einspeisung 400V");
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "{tid:400} / 10 Ω / 水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
 
         // G47: place a raster image on sheet 1
         let img = EmbeddedImage::from_rgba(2, 2, &[220, 20, 20, 255, 20, 220, 20, 255, 20, 20, 220, 255, 255, 255, 255, 255]).unwrap();
@@ -4375,7 +4375,7 @@ mod tests {
         let mut p = Project::new("Fallback only");
         let s1 = p.add_sheet("1", "Fallback", DocType::Schematic);
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "水".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
         let pdf = String::from_utf8_lossy(&crate::render::export_pdf(&p, &compute(&p))).to_string();
         assert!(pdf.contains("/F15"), "the CJK letter is drawn with the fallback");
         assert!(!pdf.contains("/F4 "), "no unused OhmlineSans CID font");
@@ -4389,7 +4389,7 @@ mod tests {
         let mut p = Project::new("Calibri");
         let s1 = p.add_sheet("1", "Calibri", DocType::Schematic);
         let tid = p.alloc();
-        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "Plain".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(tid, FreeText { id: tid, sheet: s1, x: 40.0, y: 30.0, h: 3.0, text: "Plain".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
         let d = compute(&p);
         let plain = String::from_utf8_lossy(&crate::render::export_pdf(&p, &d)).to_string();
         assert!(!plain.contains("Carlito"), "no Calibri text, no Carlito");
@@ -5263,7 +5263,7 @@ mod layer_tests {
         };
         let (a, b) = (rect(&mut p, 101), rect(&mut p, 102));
         let t = p.alloc();
-        p.texts.insert(t, FreeText { id: t, sheet: sh, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
+        p.texts.insert(t, FreeText { id: t, sheet: sh, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None });
         (p, sh, a, b)
     }
 

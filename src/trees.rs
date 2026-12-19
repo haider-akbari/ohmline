@@ -2997,8 +2997,11 @@ impl App {
             }
             // fields first: pasted devices take the = / + of the field they land in
             let fields: Vec<_> = self.project.fields.values().filter(|f| f.sheet == src).cloned().collect();
+            let mut field_map = std::collections::HashMap::new();
             for mut f in fields {
+                let old = f.id;
                 f.id = self.project.alloc();
+                field_map.insert(old, f.id);
                 f.sheet = id;
                 self.project.fields.insert(f.id, f);
             }
@@ -3051,6 +3054,8 @@ impl App {
             for mut t in texts {
                 t.id = self.project.alloc();
                 t.sheet = id;
+                // a field's name text goes with the copy of its field
+                t.field = t.field.and_then(|f| field_map.get(&f).copied());
                 self.project.texts.insert(t.id, t);
             }
             let shapes: Vec<_> = self.project.shapes.values().filter(|t| t.sheet == src).cloned().collect();

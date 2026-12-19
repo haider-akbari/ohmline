@@ -2027,6 +2027,10 @@ pub struct Field {
     /// U9: outline line width in mm; 0 means the standard 0.25 mm.
     #[serde(default)]
     pub width: f32,
+    /// The field's name text was deleted: no text is drawn for it until Field Properties
+    /// shows it again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_label: bool,
 }
 
 /// Line style of an outline (fields, U9).
@@ -3383,6 +3387,10 @@ pub struct FreeText {
     /// `{description}` and `{dattr:Name}` the text shows
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<Id>,
+    /// The field whose name text this is: it shows the field's +LOC, =HLA and text, stacked,
+    /// and moves, copies and goes with its field (`Project::sync_field_labels`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<Id>,
 }
 
 fn is_zero(v: &f32) -> bool {
@@ -4310,7 +4318,35 @@ impl Project {
     }
 
     pub fn touch(&mut self) {
+        self.sync_field_labels();
         self.rev += 1;
+    }
+
+    /// Every field has one name text on its sheet (unless its text was deleted); a text left
+    /// without its field, or a second one for a field, is removed. A new text starts in the
+    /// field's top-left corner, where the name has always been drawn.
+    pub fn sync_field_labels(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        let stale: Vec<Id> = self
+            .texts
+            .values()
+            .filter(|t| t.field.map(|f| !self.fields.get(&f).map(|fl| !fl.hide_label && fl.sheet == t.sheet).unwrap_or(false) || !seen.insert(f)).unwrap_or(false))
+            .map(|t| t.id)
+            .collect();
+        for id in stale {
+            self.texts.remove(&id);
+        }
+        let missing: Vec<(Id, Id, [f32; 2])> = self
+            .fields
+            .values()
+            .filter(|f| !f.hide_label && !seen.contains(&f.id))
+            .map(|f| (f.id, f.sheet, [f.lo[0].min(f.hi[0]), f.lo[1].min(f.hi[1])]))
+            .collect();
+        for (fid, sheet, lo) in missing {
+            let id = self.alloc();
+            let style = TextStyle { bold: true, ..TextStyle::default() };
+            self.texts.insert(id, FreeText { id, sheet, x: lo[0] + 1.2, y: lo[1] + 2.4, h: 2.5, text: String::new(), style, w: 0.0, bh: 0.0, vertical: false, owner: None, field: Some(fid) });
+        }
     }
 
     pub fn sheet(&self, id: Id) -> Option<&Sheet> {
@@ -6526,6 +6562,14 @@ impl Project {
             self.next_id,
         );
         let before_conflicts = self.conflicts(sheet);
+        // a field's name text moves with its field (unless it is moved itself already)
+        let mut texts: Vec<Id> = texts.to_vec();
+        for t in self.texts.values().filter(|t| t.field.map(|f| fields.contains(&f)).unwrap_or(false)) {
+            if !texts.contains(&t.id) {
+                texts.push(t.id);
+            }
+        }
+        let texts = texts.as_slice();
 
         let gate_set: std::collections::HashSet<Id> = gates.iter().copied().filter(|id| self.gates.get(id).map(|g| g.sheet == Some(sheet)).unwrap_or(false)).collect();
         let mut moving_nodes: std::collections::BTreeMap<Id, [f32; 2]> = std::collections::BTreeMap::new();
@@ -7194,6 +7238,8 @@ impl Project {
         if !self.unknown.is_empty() {
             out.push(format!("W - The file holds data this version does not know ({}); it is kept and saved back unchanged", self.unknown.keys().cloned().collect::<Vec<_>>().join(", ")));
         }
+        // a project saved before field names were texts of their own gets them here
+        self.sync_field_labels();
         out
     }
 

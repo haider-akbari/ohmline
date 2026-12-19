@@ -512,8 +512,17 @@ impl App {
                 }
             }
             Props::Text(id) => {
+                // a field's name text: the name is the field's; the = / + lines come from it
+                if let Some(fid) = self.project.texts.get(&id).and_then(|t| t.field) {
+                    if let Some(f) = self.project.fields.get_mut(&fid) {
+                        ui.label("Field name (the field's + and = are written above it)");
+                        changed |= ui.text_edit_multiline(&mut f.text).changed();
+                    }
+                }
                 if let Some(t) = self.project.texts.get_mut(&id) {
-                    changed |= ui.text_edit_multiline(&mut t.text).changed();
+                    if t.field.is_none() {
+                        changed |= ui.text_edit_multiline(&mut t.text).changed();
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Height (mm)");
                         changed |= ui.add(egui::DragValue::new(&mut t.h).speed(0.1).range(0.5..=100.0)).changed();
@@ -762,6 +771,12 @@ impl App {
                     ui.end_row();
                     ui.label("Text");
                     ui.text_edit_singleline(&mut f2.text);
+                    ui.end_row();
+                    ui.label("Name text");
+                    let mut show = !f2.hide_label;
+                    if ui.checkbox(&mut show, "Shown (+ / = / text, stacked; select it on the sheet to move, resize or wrap it)").changed() {
+                        f2.hide_label = !show;
+                    }
                     ui.end_row();
                     ui.label("Size (mm)");
                     ui.label(format!("{:.0} × {:.0}", (f2.hi[0] - f2.lo[0]).abs(), (f2.hi[1] - f2.lo[1]).abs()));
