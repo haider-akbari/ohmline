@@ -1497,6 +1497,30 @@ pub struct Settings {
     /// G59: cross-references name the sheet and the column only ("/RA1.7"), not the row.
     #[serde(default, skip_serializing_if = "is_false")]
     pub xref_column_only: bool,
+    /// G151: which verification level Tools ▸ Verify reports at (Release / Development /
+    /// Draft). Release shows errors only, Development errors and warnings, Draft everything.
+    #[serde(default)]
+    pub verify_level: VerifyLevel,
+}
+
+/// Verification level for Tools ▸ Verify (G151, E³'s Release / Development / Draft).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerifyLevel {
+    Release,
+    #[default]
+    Development,
+    Draft,
+}
+
+impl VerifyLevel {
+    pub const ALL: [VerifyLevel; 3] = [VerifyLevel::Release, VerifyLevel::Development, VerifyLevel::Draft];
+    pub fn label(self) -> &'static str {
+        match self {
+            VerifyLevel::Release => "Release",
+            VerifyLevel::Development => "Development",
+            VerifyLevel::Draft => "Draft",
+        }
+    }
 }
 
 fn default_line_weight() -> f32 {
@@ -1773,6 +1797,7 @@ impl Default for Settings {
             doc_paging: false,
             report_prefixes: BTreeMap::new(),
             xref_column_only: false,
+            verify_level: VerifyLevel::default(),
         }
     }
 }
@@ -2742,6 +2767,10 @@ pub struct Device {
     /// G38: PLC channel data per component pin: address (e.g. `%Q0.5`) and comment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub channels: BTreeMap<u32, PlcChannel>,
+    /// G150: PLC start-address format per I/O kind (`DI` / `DO` / `AI` / `AO`), e.g.
+    /// `DI|#2d1-64/1|` (E³'s `.PLCADDR` on the first I/O element). Empty = no auto-address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plc_starts: BTreeMap<String, String>,
     /// Signal reference whose name follows the signal: a TO reference takes the signal of the
     /// connection it sits on, a FROM reference the name of the TO reference it is linked to.
     /// Off once the user types a name.
@@ -3054,6 +3083,108 @@ pub struct PlcChannel {
     pub address: String,
     #[serde(default)]
     pub comment: String,
+}
+
+/// One `|#<z><a><sss>-<eee>/<o>|` count part of a PLC start-address format (G150).
+/// `<z>` is the digit count, `<a>` the base (`D` decimal, `B` binary, `O` octal, `X`
+/// hexadecimal), `<sss>`/`<eee>` the start/end values and `<o>` the increment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PlcCount {
+    digits: usize,
+    base: u32,
+    start: u64,
+    end: u64,
+    step: u64,
+}
+
+/// Parse one count part body (without the surrounding `|…|`).
+fn parse_plc_count(body: &str) -> Option<PlcCount> {
+    let body = body.strip_prefix('#')?;
+    let mut chars = body.chars();
+    let zc = chars.next()?;
+    if !zc.is_ascii_digit() || zc == '0' {
+        return None;
+    }
+    let digits = zc.to_digit(10)? as usize;
+    let base = match chars.next()? {
+        'D' | 'd' => 10,
+        'B' | 'b' => 2,
+        'O' | 'o' => 8,
+        'X' | 'x' => 16,
+        _ => return None,
+    };
+    let rest: String = chars.collect();
+    let (range, step_s) = rest.split_once('/')?;
+    let (start_s, end_s) = range.split_once('-')?;
+    let start = u64::from_str_radix(start_s, base).ok()?;
+    let end = u64::from_str_radix(end_s, base).ok()?;
+    let step = u64::from_str_radix(step_s, base).ok()?;
+    if step == 0 || end < start {
+        return None;
+    }
+    Some(PlcCount { digits, base, start, end, step })
+}
+
+/// Format `value` in `base` with `digits` digits, right-aligned with leading zeros.
+fn fmt_plc_value(value: u64, base: u32, digits: usize) -> String {
+    let s = match base {
+        2 => format!("{:b}", value),
+        8 => format!("{:o}", value),
+        16 => format!("{:X}", value),
+        _ => format!("{}", value),
+    };
+    if s.len() >= digits {
+        s
+    } else {
+        format!("{}{}", "0".repeat(digits - s.len()), s)
+    }
+}
+
+/// Expand a PLC start-address format for the `index`-th channel (0-based) (G150).
+/// Fixed text outside `|…|` is copied verbatim; each count part advances by its own
+/// increment. Returns `None` when the format is invalid or `index` runs past the end.
+pub fn expand_plc_format(format: &str, index: usize) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = format;
+    while let Some(open) = rest.find('|') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let close = after.find('|')?;
+        let count = parse_plc_count(&after[..close])?;
+        let value = count.start.checked_add((index as u64).checked_mul(count.step)?)?;
+        if value > count.end {
+            return None;
+        }
+        out.push_str(&fmt_plc_value(value, count.base, count.digits));
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Why a PLC start-address format cannot be used, if it cannot (G150).
+pub fn plc_format_error(format: &str) -> Option<String> {
+    if format.trim().is_empty() {
+        return Some("empty format".to_string());
+    }
+    let mut rest = format;
+    let mut found = false;
+    while let Some(open) = rest.find('|') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('|') else {
+            return Some(format!("unclosed count part in `{format}`"));
+        };
+        let body = &after[..close];
+        if parse_plc_count(body).is_none() {
+            return Some(format!("bad count part `|{body}|` (want |#<digits><D|B|O|X><start>-<end>/<step>|)"));
+        }
+        found = true;
+        rest = &after[close + 1..];
+    }
+    if !found {
+        return Some(format!("no count part in `{format}` (want e.g. `DI|#2d1-64/1|`)"));
+    }
+    None
 }
 
 /// G39: a project option ("Additional pump 1"). While inactive, its devices, their symbols and
@@ -4718,6 +4849,56 @@ impl Project {
         self.touch();
     }
 
+    /// G150: generate PLC addresses for one device from its start-address formats
+    /// (`Device::plc_starts`, one per I/O kind). Each kind counts from its own format in
+    /// pin order; comments are kept. Returns how many addresses were written and any
+    /// per-kind errors (bad format, or more pins than the format covers).
+    pub fn generate_plc_addresses(&mut self, device: Id) -> (usize, Vec<String>) {
+        let Some(comp) = self.devices.get(&device).and_then(|d| self.device_comp(d)).cloned() else {
+            return (0, vec!["device not found".to_string()]);
+        };
+        let starts = self.devices.get(&device).map(|d| d.plc_starts.clone()).unwrap_or_default();
+        // pins per kind, in pin order
+        let mut by_kind: BTreeMap<&'static str, Vec<u32>> = BTreeMap::new();
+        for gd in &comp.gates {
+            let Some(kind) = plc_kind(&gd.symbol) else { continue };
+            for (_, pin) in &gd.map {
+                by_kind.entry(kind).or_default().push(*pin);
+            }
+        }
+        for pins in by_kind.values_mut() {
+            pins.sort();
+            pins.dedup();
+        }
+        let mut written = 0;
+        let mut errors = vec![];
+        for (kind, pins) in &by_kind {
+            let Some(format) = starts.get(*kind).filter(|f| !f.trim().is_empty()) else { continue };
+            if let Some(e) = plc_format_error(format) {
+                errors.push(format!("{kind}: {e}"));
+                continue;
+            }
+            for (i, pin) in pins.iter().enumerate() {
+                match expand_plc_format(format, i) {
+                    Some(addr) => {
+                        let d = self.devices.get_mut(&device).unwrap();
+                        let comment = d.channels.get(pin).map(|c| c.comment.clone()).unwrap_or_default();
+                        d.channels.insert(*pin, PlcChannel { address: addr, comment });
+                        written += 1;
+                    }
+                    None => {
+                        errors.push(format!("{kind}: format `{format}` covers {} channels, pin {} has none", i, pin));
+                        break;
+                    }
+                }
+            }
+        }
+        if written > 0 {
+            self.touch();
+        }
+        (written, errors)
+    }
+
     /// A placement's component, gate and symbol; a scaled placement gets its symbol scaled.
     pub fn gate_def(&self, g: &GateInst) -> Option<(&ComponentDef, &GateDef, std::borrow::Cow<'_, SymbolDef>)> {
         let dev = self.devices.get(&g.device)?;
@@ -4986,6 +5167,7 @@ impl Project {
             attr_order: Vec::new(),
             option: String::new(),
             channels: BTreeMap::new(),
+            plc_starts: BTreeMap::new(),
             sig_auto: comp.kind == CompKind::SignalRef,
             sig_link: None,
             parent: None,

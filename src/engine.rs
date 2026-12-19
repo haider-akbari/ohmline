@@ -77,6 +77,17 @@ pub struct Check {
     pub at: Option<[f32; 2]>,
 }
 
+/// Whether a check of this severity is reported at this verification level (G151):
+/// Release shows errors only, Development errors and warnings, Draft everything.
+/// Per-check on/off customization (E³'s Customize Levels) is tracked separately.
+pub fn verify_allows(level: VerifyLevel, severity: Severity) -> bool {
+    match level {
+        VerifyLevel::Release => severity == Severity::Error,
+        VerifyLevel::Development => severity != Severity::Info,
+        VerifyLevel::Draft => true,
+    }
+}
+
 #[derive(Default)]
 pub struct Derived {
     pub rev: u64,
@@ -1783,6 +1794,8 @@ fn run_checks(p: &Project, d: &mut Derived) {
     // cables and panel wiring (G41, G42)
     out.extend(crate::wiring::checks(p, d));
     out.sort_by(|a, b| a.severity.cmp(&b.severity));
+    // Keep the complete set in Derived for navigation, regression checks, and future level
+    // selection. The Results panel and Verify counters apply G151's visible level filter.
     d.checks = out;
 }
 

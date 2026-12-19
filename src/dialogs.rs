@@ -951,6 +951,18 @@ impl App {
                         ui.end_row();
                     });
                     ui.separator();
+                    ui.strong("Verify (Tools ▸ Verify)");
+                    egui::Grid::new("projp_verify").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
+                        ui.label("Verification level");
+                        ui.horizontal(|ui| {
+                            for v in VerifyLevel::ALL {
+                                changed |= ui.radio_value(&mut p.settings.verify_level, v, v.label()).changed();
+                            }
+                        })
+                        .on_hover_text("Release shows errors only, Development errors and warnings, Draft everything (G151)");
+                        ui.end_row();
+                    });
+                    ui.separator();
                     // the texts the plot frame and its cover sheet fill in ({attr:Name})
                     ui.strong("Title block & cover sheet");
                     let names = p.frame_attribute_names();

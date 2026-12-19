@@ -25,6 +25,89 @@ pub enum BuilderMode {
     SymbolEditor,
 }
 
+/// E3-inspired guided creation flow: choose a supported component type, identify it,
+/// enter catalog properties, choose blank/copied structure, then edit graphically or save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComponentWizardStep {
+    #[default]
+    Type,
+    Identification,
+    Properties,
+    Structure,
+    Complete,
+}
+
+#[derive(Clone, Debug)]
+pub struct ComponentWizardState {
+    pub step: ComponentWizardStep,
+    pub component: ComponentDef,
+    pub base_component: Option<String>,
+    pub copy_structure: bool,
+    /// Protect an existing in-progress builder draft until the user explicitly confirms it
+    /// may be replaced by this newly-created component.
+    pub replace_existing_draft: bool,
+    pub confirm_replace: bool,
+    pub class_path: String,
+    pub attribute_name: String,
+    pub attribute_value: String,
+    pub message: String,
+}
+
+impl Default for ComponentWizardState {
+    fn default() -> Self {
+        Self {
+            step: ComponentWizardStep::Type,
+            component: ComponentDef {
+                name: String::new(),
+                version: 0,
+                status: VersionStatus::Current,
+                kind: CompKind::Device,
+                part_number: String::new(),
+                supplier: String::new(),
+                description: String::new(),
+                class_path: vec!["User".into()],
+                letter_code: "K".into(),
+                price: 0.0,
+                attributes: BTreeMap::new(),
+                pins: vec![],
+                gates: vec![],
+                image_path: String::new(),
+                picture: None,
+                parts: vec![],
+                descriptions: BTreeMap::new(),
+            },
+            base_component: None,
+            copy_structure: false,
+            replace_existing_draft: false,
+            confirm_replace: false,
+            class_path: "User".into(),
+            attribute_name: String::new(),
+            attribute_value: String::new(),
+            message: String::new(),
+        }
+    }
+}
+
+impl ComponentWizardState {
+    pub fn set_kind(&mut self, kind: CompKind) {
+        self.component.kind = kind;
+        self.component.letter_code = match kind {
+            CompKind::Device => "K".into(),
+            CompKind::Terminal => "X".into(),
+            CompKind::SignalRef => String::new(),
+        };
+        self.base_component = None;
+        self.copy_structure = false;
+    }
+
+    pub fn apply_base_structure(&mut self, base: &ComponentDef) {
+        self.component.pins = base.pins.clone();
+        self.component.gates = base.gates.clone();
+        self.component.parts = base.parts.clone();
+        self.copy_structure = true;
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RightTab {
     #[default]
@@ -963,6 +1046,259 @@ fn resolve_slave_ref_slot(g: &GateDef, sym: &SymbolDef, slot_idx: usize) -> Opti
 // ───────────────────────────── Builder Workspace UI ─────────────────────────────
 
 impl crate::editor::CompEditor {
+    /// Guided, E3-inspired component creation. This replaces the canvas until the user
+    /// chooses the graphical editor or direct library save at the final step.
+    fn component_creation_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        lib: &mut Library,
+        proj_lib: &Library,
+    ) -> EditorAction {
+        let Some(mut w) = self.creation.take() else { return EditorAction::None };
+        let mut move_step: Option<i8> = None;
+        let mut finish: Option<bool> = None; // true = edit graphically, false = save directly
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.0);
+            ui.heading("Create a component");
+            ui.label("Follow the steps to define a schematic component, then choose whether to edit its symbols or save it now.");
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                for (step, label) in [
+                    (ComponentWizardStep::Type, "1 · Type"),
+                    (ComponentWizardStep::Identification, "2 · Identification"),
+                    (ComponentWizardStep::Properties, "3 · Properties"),
+                    (ComponentWizardStep::Structure, "4 · Structure"),
+                    (ComponentWizardStep::Complete, "5 · Complete"),
+                ] {
+                    let selected = w.step == step;
+                    ui.label(if selected { egui::RichText::new(label).strong().color(Color32::from_rgb(35, 105, 180)) } else { egui::RichText::new(label).weak() });
+                    ui.add_space(5.0);
+                }
+            });
+            ui.separator();
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                match w.step {
+                    ComponentWizardStep::Type => {
+                        ui.heading("Choose the component type");
+                        ui.label("This creator currently supports standard schematic devices and terminals.");
+                        ui.add_space(8.0);
+                        ui.radio_value(&mut w.component.kind, CompKind::Device, "Standard device — a physical part with one or more schematic symbols");
+                        ui.radio_value(&mut w.component.kind, CompKind::Terminal, "Terminal — a terminal component with terminal numbering");
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Cable, connector, busbar, block, assembly and subcircuit creation use different data structures and are not offered here.").small().weak());
+                        ui.label(egui::RichText::new("Panel hardware is managed separately in Add-ons ▸ Panel; reusable E3 mounting models and typed slots are a different workflow (G41/G42/G91), not schematic components.").small().weak());
+                        ui.label(egui::RichText::new("A Signal Reference is a specialized Ohmline component; create one from the Library’s signal-reference tools rather than this general wizard.").small().weak());
+                    }
+                    ComponentWizardStep::Identification => {
+                        ui.heading("Identification");
+                        egui::Grid::new("component_wizard_identification").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                            ui.label("Component name");
+                            ui.add(egui::TextEdit::singleline(&mut w.component.name).hint_text("e.g. MOTOR_3PH").desired_width(300.0));
+                            ui.end_row();
+                            ui.label("Device letter code");
+                            ui.add(egui::TextEdit::singleline(&mut w.component.letter_code).hint_text("e.g. M").desired_width(100.0));
+                            ui.end_row();
+                            ui.label("Version");
+                            ui.label("Assigned automatically when saved; each save creates the next library version.");
+                            ui.end_row();
+                        });
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Choose a new, unused component name. To create a revision of an existing component, open it and use Save Version.").small().weak());
+                    }
+                    ComponentWizardStep::Properties => {
+                        ui.heading("Component properties");
+                        egui::Grid::new("component_wizard_properties").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+                            ui.label("Description");
+                            ui.add(egui::TextEdit::singleline(&mut w.component.description).desired_width(360.0));
+                            ui.end_row();
+                            ui.label("Part number");
+                            ui.add(egui::TextEdit::singleline(&mut w.component.part_number).desired_width(240.0));
+                            ui.end_row();
+                            ui.label("Manufacturer / supplier");
+                            ui.add(egui::TextEdit::singleline(&mut w.component.supplier).desired_width(240.0));
+                            ui.end_row();
+                            ui.label("Price");
+                            ui.add(egui::DragValue::new(&mut w.component.price).speed(0.1).range(0.0..=1_000_000.0));
+                            ui.end_row();
+                            ui.label("Library classification");
+                            ui.add(egui::TextEdit::singleline(&mut w.class_path).hint_text("e.g. Motors / AC").desired_width(300.0));
+                            ui.end_row();
+                        });
+                        ui.separator();
+                        ui.strong("Additional attributes");
+                        if w.component.attributes.is_empty() {
+                            ui.label(egui::RichText::new("None yet. You can add component attributes in the editor after creation.").small().weak());
+                        } else {
+                            let mut remove = None;
+                            for (key, value) in &mut w.component.attributes {
+                                ui.horizontal(|ui| {
+                                    ui.label(key);
+                                    ui.text_edit_singleline(value);
+                                    if ui.small_button("×").on_hover_text("Remove attribute").clicked() { remove = Some(key.clone()); }
+                                });
+                            }
+                            if let Some(key) = remove { w.component.attributes.remove(&key); }
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut w.attribute_name).hint_text("Attribute name").desired_width(150.0));
+                            ui.add(egui::TextEdit::singleline(&mut w.attribute_value).hint_text("Value").desired_width(200.0));
+                            if ui.button("Add attribute").clicked() && !w.attribute_name.trim().is_empty() {
+                                w.component.attributes.insert(w.attribute_name.trim().to_string(), w.attribute_value.clone());
+                                w.attribute_name.clear();
+                                w.attribute_value.clear();
+                            }
+                        });
+                    }
+                    ComponentWizardStep::Structure => {
+                        ui.heading("Choose a starting structure");
+                        ui.radio_value(&mut w.copy_structure, false, "Start with an empty structure — add symbols and assign pins in the graphical editor");
+                        ui.radio_value(&mut w.copy_structure, true, "Copy the symbol and pin structure from an existing component");
+                        if w.copy_structure {
+                            let mut names: BTreeSet<String> = lib.current_components()
+                                .filter(|c| c.kind == w.component.kind && !c.is_symbolic())
+                                .map(|c| c.name.clone()).collect();
+                            names.extend(proj_lib.current_components()
+                                .filter(|c| c.kind == w.component.kind && !c.is_symbolic())
+                                .map(|c| c.name.clone()));
+                            names.remove(&w.component.name);
+                            let selected = w.base_component.clone().unwrap_or_default();
+                            egui::ComboBox::from_id_salt("component_wizard_base")
+                                .selected_text(if selected.is_empty() { "Select a base component…".into() } else { selected.clone() })
+                                .show_ui(ui, |ui| {
+                                    for name in &names {
+                                        if ui.selectable_label(w.base_component.as_ref() == Some(name), name).clicked() {
+                                            w.base_component = Some(name.clone());
+                                        }
+                                    }
+                                });
+                            ui.label(egui::RichText::new("Only the schematic pins, symbol gates and assembly parts are copied; the new component’s name and properties remain independent.").small().weak());
+                            if names.is_empty() {
+                                ui.label("No compatible base component is available in the current library.");
+                            }
+                        }
+                    }
+                    ComponentWizardStep::Complete => {
+                        ui.heading("Complete");
+                        ui.label(format!("{} · {} · {} pin(s) · {} symbol gate(s)",
+                            w.component.name,
+                            if w.component.kind == CompKind::Terminal { "Terminal" } else { "Standard device" },
+                            w.component.pins.len(),
+                            w.component.gates.len()));
+                        ui.add_space(6.0);
+                        ui.label(if w.copy_structure { format!("Structure copied from {}", w.base_component.as_deref().unwrap_or("base component")) } else { "Empty structure — symbols and pins will be added later".to_string() });
+                        ui.label("Choose what happens next:");
+                        let has_existing_draft = self.draft.as_ref().is_some_and(|draft| {
+                            !draft.name.is_empty() && draft.name != "NEW-COMPONENT"
+                        });
+                        if has_existing_draft && !w.replace_existing_draft {
+                            ui.colored_label(Color32::from_rgb(170, 105, 25), format!("The builder currently contains ‘{}’. Starting this component will replace that unsaved draft.", self.draft.as_ref().map(|d| d.name.as_str()).unwrap_or("")));
+                            if ui.checkbox(&mut w.confirm_replace, "I understand — replace the current unsaved draft").changed() {
+                                w.replace_existing_draft = w.confirm_replace;
+                            }
+                        }
+                        let can_finish = !has_existing_draft || w.replace_existing_draft;
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(can_finish, |ui| {
+                                if ui.button("Finish & edit graphically").on_hover_text("Open the component canvas to place symbols, assign pins and link master/slave references").clicked() { finish = Some(true); }
+                                if ui.button("Save directly to library").on_hover_text("Save this component without opening the graphical canvas").clicked() { finish = Some(false); }
+                            });
+                        });
+                        ui.label(egui::RichText::new("For a useful schematic component, the graphical editor is usually the next step. Direct save is appropriate for an intentionally empty/dynamic definition.").small().weak());
+                    }
+                }
+            });
+            if !w.message.is_empty() {
+                ui.add_space(5.0);
+                ui.colored_label(Color32::from_rgb(170, 60, 40), &w.message);
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() { move_step = Some(-1); }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if w.step != ComponentWizardStep::Type && ui.button("Back").clicked() { move_step = Some(-2); }
+                    if w.step != ComponentWizardStep::Complete && ui.button("Continue").clicked() { move_step = Some(1); }
+                });
+            });
+        });
+
+        if move_step == Some(-1) {
+            self.status = "Component creation cancelled".into();
+            return EditorAction::None;
+        }
+        if move_step == Some(-2) {
+            w.message.clear();
+            w.step = match w.step {
+                ComponentWizardStep::Identification => ComponentWizardStep::Type,
+                ComponentWizardStep::Properties => ComponentWizardStep::Identification,
+                ComponentWizardStep::Structure => ComponentWizardStep::Properties,
+                ComponentWizardStep::Complete => ComponentWizardStep::Structure,
+                ComponentWizardStep::Type => ComponentWizardStep::Type,
+            };
+        } else if move_step == Some(1) {
+            w.message.clear();
+            if w.step == ComponentWizardStep::Identification {
+                let name = w.component.name.trim();
+                if name.is_empty() {
+                    w.message = "Enter a component name before continuing.".into();
+                } else if find_component(lib, proj_lib, name).is_some() {
+                    w.message = "That name already exists. Open the component and use Save Version to revise it.".into();
+                } else {
+                    w.component.name = name.to_string();
+                    w.step = ComponentWizardStep::Properties;
+                }
+            } else if w.step == ComponentWizardStep::Properties {
+                w.component.class_path = w.class_path.split('/').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                if w.component.class_path.is_empty() { w.component.class_path = vec!["User".into()]; }
+                w.step = ComponentWizardStep::Structure;
+            } else if w.step == ComponentWizardStep::Structure {
+                if w.copy_structure {
+                    if let Some(base) = w.base_component.as_deref().and_then(|n| find_component(lib, proj_lib, n)) {
+                        if base.kind != w.component.kind {
+                            w.message = "Choose a base component of the same type.".into();
+                        } else {
+                            w.apply_base_structure(base);
+                            w.step = ComponentWizardStep::Complete;
+                        }
+                    } else {
+                        w.message = "Choose a base component, or select Start with an empty structure.".into();
+                    }
+                } else {
+                    w.component.pins.clear();
+                    w.component.gates.clear();
+                    w.component.parts.clear();
+                    w.base_component = None;
+                    w.step = ComponentWizardStep::Complete;
+                }
+            } else if w.step == ComponentWizardStep::Type {
+                w.component.letter_code = match w.component.kind { CompKind::Terminal => "X".into(), CompKind::SignalRef => String::new(), CompKind::Device => "K".into() };
+                w.step = ComponentWizardStep::Identification;
+            }
+        }
+
+        if let Some(edit_graphically) = finish {
+            w.component.class_path = w.class_path.split('/').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect();
+            if w.component.class_path.is_empty() { w.component.class_path = vec!["User".into()]; }
+            self.class_text = w.component.class_path.join(" / ");
+            self.selected = None;
+            self.builder.reset_for_component(&w.component);
+            self.builder.need_fit = true;
+            self.draft = Some(w.component);
+            self.builder.mode = BuilderMode::Assemble;
+            if edit_graphically {
+                self.creation = None;
+                self.builder.status = "New component — add symbols, assign pins, then Save Version.".into();
+                self.status = self.builder.status.clone();
+                return EditorAction::None;
+            }
+            let result = self.save_builder_component(lib, proj_lib, false).unwrap_or(EditorAction::None);
+            self.creation = None;
+            return result;
+        }
+
+        self.creation = Some(w);
+        EditorAction::None
+    }
+
     /// Unified Component Builder + Symbol Editor rendering inside `CompEditor::ui`.
     pub(crate) fn builder_ui(
         &mut self,
@@ -970,6 +1306,9 @@ impl crate::editor::CompEditor {
         lib: &mut Library,
         proj_lib: &Library,
     ) -> EditorAction {
+        if self.creation.is_some() {
+            return self.component_creation_ui(ui, lib, proj_lib);
+        }
         let mut action = EditorAction::None;
         // Initialize draft if opened without one
         if self.draft.is_none() && self.builder.mode != BuilderMode::SymbolEditor {
@@ -1009,7 +1348,7 @@ impl crate::editor::CompEditor {
                 });
             });
 
-            if ui.button("+ New").on_hover_text("Create a new blank component on the grid").clicked() {
+            if ui.button("+ New component…").on_hover_text("Open the guided component creation steps").clicked() {
                 act_new_comp = true;
             }
             if ui.add_enabled(self.draft.is_some(), egui::Button::new("Duplicate")).on_hover_text("Clone this component under a new name").clicked() {
@@ -1066,32 +1405,10 @@ impl crate::editor::CompEditor {
             self.load_with_fallback(lib, proj_lib, &name);
         }
         if act_new_comp {
-            let new_comp = ComponentDef {
-                name: "NEW-COMPONENT".into(),
-                version: 0,
-                status: VersionStatus::Current,
-                kind: CompKind::Device,
-                part_number: String::new(),
-                supplier: String::new(),
-                description: String::new(),
-                class_path: vec!["User".into()],
-                letter_code: "K".into(),
-                price: 0.0,
-                attributes: BTreeMap::new(),
-                pins: vec![],
-                gates: vec![],
-                image_path: String::new(),
-                picture: None,
-                parts: vec![],
-                descriptions: BTreeMap::new(),
-            };
-            self.class_text = "User".into();
-            self.selected = None;
-            self.builder.reset_for_component(&new_comp);
-            self.builder.status = "New component – drag symbols from the left library onto the grid.".into();
-            self.status = self.builder.status.clone();
-            self.draft = Some(new_comp);
-            self.builder.mode = BuilderMode::Assemble;
+            self.creation = Some(ComponentWizardState::default());
+        }
+        if self.creation.is_some() {
+            return self.component_creation_ui(ui, lib, proj_lib);
         }
         if act_dup_comp {
             if let Some(mut c) = self.draft.clone() {
@@ -2752,6 +3069,28 @@ fn action_is_none(a: &EditorAction) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_wizard_defaults_and_copies_structure_explicitly() {
+        let mut w = ComponentWizardState::default();
+        assert_eq!(w.step, ComponentWizardStep::Type);
+        assert_eq!(w.component.kind, CompKind::Device);
+        assert_eq!(w.component.letter_code, "K");
+        w.set_kind(CompKind::Terminal);
+        assert_eq!(w.component.letter_code, "X");
+        assert!(!w.copy_structure);
+
+        let library = crate::seed::library();
+        let base = library.components.iter().find(|c| c.kind == CompKind::Device && !c.gates.is_empty()).expect("seed device");
+        w.component.name = "WIZARD_COPY".into();
+        w.set_kind(CompKind::Device);
+        w.apply_base_structure(base);
+        assert!(w.copy_structure);
+        assert_eq!(w.component.pins, base.pins);
+        assert_eq!(w.component.gates, base.gates);
+        assert_eq!(w.component.parts, base.parts);
+        assert_ne!(w.component.name, base.name, "identity remains independent from copied structure");
+    }
 
     #[test]
     fn typing_a_name_in_the_component_inspector_is_one_undo_step() {

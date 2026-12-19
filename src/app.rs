@@ -5222,6 +5222,44 @@ mod tests {
         assert!(!crate::render::export_pdf_sheets(&app.project, &app.derived, &[s]).is_empty());
     }
     #[test]
+    fn g150_plc_address_formats_expand_and_generate_by_io_kind() {
+        use crate::model::{expand_plc_format, plc_format_error};
+        assert_eq!(expand_plc_format("DI|#2d1-64/1|", 0).as_deref(), Some("DI01"));
+        assert_eq!(expand_plc_format("DI|#2d1-64/1|", 9).as_deref(), Some("DI10"));
+        assert_eq!(expand_plc_format("%Q|#2x0-3F/1|", 15).as_deref(), Some("%Q0F"));
+        assert_eq!(expand_plc_format("Q|#2d1-2/1|", 2), None);
+        assert!(plc_format_error("DI|#2d1-64/0|").is_some());
+        assert!(plc_format_error("DI|#2d1-64/1").is_some());
+
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let lib = app.lib.clone();
+        app.project.import_component(&lib, "PLC-16DI-16DO-24DC", 1);
+        let d = app.project.create_device("PLC-16DI-16DO-24DC", 1).unwrap();
+        app.project.devices.get_mut(&d).unwrap().plc_starts.insert("DI".into(), "DI|#2d1-64/1|".into());
+        app.project.devices.get_mut(&d).unwrap().plc_starts.insert("DO".into(), "%Q|#2d1-64/1|".into());
+        let (written, errors) = app.project.generate_plc_addresses(d);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(written, 32);
+        let rows = app.project.plc_rows();
+        assert_eq!(rows.iter().find(|r| r.kind == "DI" && r.pin == "I0.0").unwrap().address, "DI01");
+        assert_eq!(rows.iter().find(|r| r.kind == "DO" && r.pin == "Q0.0").unwrap().address, "%Q01");
+        assert_eq!(rows.iter().find(|r| r.kind == "DO" && r.pin == "Q0.7").unwrap().address, "%Q08");
+    }
+
+    #[test]
+    fn g151_verify_levels_filter_by_severity() {
+        use crate::engine::{verify_allows, Severity};
+        use crate::model::VerifyLevel;
+        assert!(verify_allows(VerifyLevel::Release, Severity::Error));
+        assert!(!verify_allows(VerifyLevel::Release, Severity::Warning));
+        assert!(!verify_allows(VerifyLevel::Release, Severity::Info));
+        assert!(verify_allows(VerifyLevel::Development, Severity::Warning));
+        assert!(!verify_allows(VerifyLevel::Development, Severity::Info));
+        assert!(verify_allows(VerifyLevel::Draft, Severity::Info));
+    }
+
+    #[test]
     fn g41_g42_cable_and_panel_dialogs_edit_the_project() {
         use crate::model::{PinRef, ReportKind};
         let ctx = eframe::egui::Context::default();

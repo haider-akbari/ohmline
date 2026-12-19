@@ -11,8 +11,8 @@ impl App {
     pub(crate) fn run_check(&mut self) {
         self.refresh();
         self.bottom_tab = BottomTab::Results;
-        let e = self.derived.checks.iter().filter(|c| c.severity == Severity::Error).count();
-        let w = self.derived.checks.iter().filter(|c| c.severity == Severity::Warning).count();
+        let e = self.derived.checks.iter().filter(|c| engine::verify_allows(self.project.settings.verify_level, c.severity)).filter(|c| c.severity == Severity::Error).count();
+        let w = self.derived.checks.iter().filter(|c| engine::verify_allows(self.project.settings.verify_level, c.severity)).filter(|c| c.severity == Severity::Warning).count();
         self.log(format!("I - Check finished: {e} errors, {w} warnings"));
     }
 
@@ -1336,7 +1336,7 @@ impl App {
     /// Slim collapsible Diagnostics & Messages drawer (Live Preview now lives in the Left Dock).
     pub(crate) fn bottom_area(&mut self, ui: &mut egui::Ui) {
         let pal = self.palette();
-        let n_issues = self.derived.checks.len();
+        let n_issues = self.derived.checks.iter().filter(|c| engine::verify_allows(self.project.settings.verify_level, c.severity)).count();
         let mut tab = self.bottom_tab;
         egui::Frame::new().fill(pal.bar).inner_margin(egui::Margin::symmetric(4, 1)).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1388,7 +1388,8 @@ impl App {
                         }
                     }
                     BottomTab::Results => {
-                        if self.derived.checks.is_empty() {
+                        let shown: Vec<_> = self.derived.checks.iter().filter(|c| engine::verify_allows(self.project.settings.verify_level, c.severity)).collect();
+                        if shown.is_empty() {
                             ui.horizontal(|ui| {
                                 egui::Frame::new().fill(pal.ok_soft).corner_radius(3.0).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
                                     ui.label(egui::RichText::new("I -").monospace().small().strong().color(pal.ok));
@@ -1396,7 +1397,7 @@ impl App {
                                 ui.label(egui::RichText::new("No problems found — schematic checks passed.").color(pal.muted));
                             });
                         }
-                        for c in &self.derived.checks {
+                        for c in shown {
                             let (tag, col, bg) = match c.severity {
                                 Severity::Error => ("E -", pal.err, pal.err_soft),
                                 Severity::Warning => ("W -", pal.warn, pal.warn_soft),
