@@ -412,6 +412,9 @@ pub struct App {
     pub(crate) replace_find: String,
     pub(crate) replace_with: String,
     pub(crate) replace_opts: crate::model::ReplaceOpts,
+    /// G92: Edit ▸ Change Signals on Selected Pins (Ctrl+W) and Signal Properties
+    pub(crate) sig_pins: Option<SigPinsDlg>,
+    pub(crate) sig_name: Option<SigNameDlg>,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -758,6 +761,8 @@ impl App {
             replace_find: String::new(),
             replace_with: String::new(),
             replace_opts: Default::default(),
+            sig_pins: None,
+            sig_name: None,
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -1920,6 +1925,74 @@ impl App {
             }
             self.log(format!("I - {n} {what} to {}", dir.display()));
         }
+    }
+
+    /// G92: open Change Signals on Selected Pins for the selected symbols.
+    pub(crate) fn open_change_signals(&mut self) {
+        self.refresh();
+        let gates = self.selected_gates();
+        let pins = crate::engine::pins_of_gates(&self.project, &self.derived, &gates);
+        if pins.is_empty() {
+            self.log("W - Change Signals: select the symbols whose pins get signals first");
+            return;
+        }
+        let rows = pins
+            .into_iter()
+            .map(|i| {
+                let pp = &self.derived.pins[i];
+                let own = self.project.devices.get(&pp.device).and_then(|d| d.pin_signals.get(&pp.pin_no)).cloned().unwrap_or_default();
+                SigPinRow {
+                    device: pp.device,
+                    pin: pp.pin_no,
+                    label: reports::pin_label(&self.project, &self.derived, i),
+                    signal: self.derived.potentials[self.derived.pot_of_pin[i]].signal.clone(),
+                    edit: own.clone(),
+                    own,
+                }
+            })
+            .collect();
+        self.sig_pins = Some(SigPinsDlg { rows, list: String::new() });
+    }
+
+    /// G92: write the pin signals of the Change Signals dialog; one undo step.
+    pub(crate) fn apply_change_signals(&mut self, dlg: &SigPinsDlg) -> usize {
+        let changes: Vec<(Id, u32, String)> = dlg.rows.iter().filter(|r| r.edit.trim() != r.own).map(|r| (r.device, r.pin, r.edit.trim().to_string())).collect();
+        if changes.is_empty() {
+            return 0;
+        }
+        self.checkpoint();
+        let n = crate::engine::set_pin_signals(&mut self.project, &changes);
+        self.project.touch();
+        self.log(format!("I - Signals changed on {n} pins"));
+        n
+    }
+
+    /// G92: Signal Properties of potential `k` (Signals tree, Wire Properties).
+    pub(crate) fn open_signal_props(&mut self, k: usize) {
+        self.refresh();
+        let Some(pot) = self.derived.potentials.get(k) else { return };
+        let Some(&i) = pot.pins.first() else { return };
+        let pp = &self.derived.pins[i];
+        let name = if pot.user { pot.signal.clone() } else { String::new() };
+        self.sig_name = Some(SigNameDlg { anchor: (pp.gate, pp.node_no), old: pot.signal.clone(), named: pot.user, edit: name, pins: pot.pins.len(), error: None, focused: false });
+    }
+
+    /// G92: rename (or first name) the signal of the dialog; one undo step. Err keeps it open.
+    pub(crate) fn apply_signal_name(&mut self, dlg: &SigNameDlg) -> Result<usize, String> {
+        self.refresh();
+        let i = self.derived.pins.iter().position(|pp| (pp.gate, pp.node_no) == dlg.anchor).ok_or("the signal is gone")?;
+        let k = self.derived.pot_of_pin[i];
+        let mut p = self.project.clone();
+        let n = crate::engine::name_potential(&mut p, &self.derived, k, &dlg.edit)?;
+        if n > 0 {
+            self.checkpoint();
+            self.project = p;
+            self.project.touch();
+            let places = if n == 1 { "1 place".to_string() } else { format!("{n} places") };
+            let verb = if dlg.named { "renamed" } else { "named" };
+            self.log(format!("I - Signal {} {verb} {} ({places})", dlg.old, dlg.edit.trim()));
+        }
+        Ok(n)
     }
 
     /// Edit ▸ Replace… ▸ Replace All: one undo step for every text changed.
@@ -4342,6 +4415,52 @@ mod tests {
         let d = &app.project.devices[&new[0]];
         assert_eq!((d.hla.as_str(), d.loc.as_str(), d.component.as_str()), ("PUMP", "CAB", app.project.devices[&dev].component.as_str()));
         assert!(app.project.device_gates(d.id).iter().all(|g| g.sheet.is_none()), "the copy is unplaced");
+    }
+
+    #[test]
+    fn g92_change_signals_on_selected_pins_and_signal_properties_are_one_undo_step_each() {
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        // nothing selected: a warning, no dialog
+        app.open_change_signals();
+        assert!(app.sig_pins.is_none());
+        let s = app.project.sheets.iter().find(|s| s.name == "1").unwrap().id;
+        app.goto_sheet(s);
+        let gates: Vec<Id> = app.project.gates.values().filter(|g| g.sheet == Some(s)).map(|g| g.id).collect();
+        app.sel = Some(super::Sel::Gate(gates[0]));
+        app.extra_sel = gates[1..].to_vec();
+        app.open_change_signals();
+        let mut dlg = app.sig_pins.take().expect("dialog opens");
+        assert!(dlg.rows.len() >= 3);
+        // the list fills the first pins in order
+        for (r, n) in dlg.rows.iter_mut().zip(crate::engine::expand_signal_list("G92_L1..G92_L3")) {
+            r.edit = n;
+        }
+        let before = app.project.clone();
+        assert_eq!(app.apply_change_signals(&dlg), 3);
+        app.refresh();
+        for (r, n) in dlg.rows.iter().zip(["G92_L1", "G92_L2", "G92_L3"]) {
+            assert_eq!(app.project.devices[&r.device].pin_signals.get(&r.pin).map(String::as_str), Some(n));
+            assert!(app.derived.potentials.iter().any(|x| x.signal == n && x.user));
+        }
+        // Signal Properties renames one of them everywhere
+        let k = app.derived.potentials.iter().position(|x| x.signal == "G92_L2").unwrap();
+        app.open_signal_props(k);
+        let mut sn = app.sig_name.take().unwrap();
+        assert!(sn.named && sn.edit == "G92_L2");
+        sn.edit = "G92_L1".into();
+        assert!(app.apply_signal_name(&sn).is_err(), "an existing name is refused");
+        sn.edit = "G92_N".into();
+        assert!(app.apply_signal_name(&sn).unwrap() >= 1);
+        app.refresh();
+        assert!(app.derived.potentials.iter().any(|x| x.signal == "G92_N"));
+        assert!(!app.derived.potentials.iter().any(|x| x.signal == "G92_L2"));
+        app.do_undo();
+        app.refresh();
+        assert!(app.derived.potentials.iter().any(|x| x.signal == "G92_L2"), "undo the rename");
+        app.do_undo();
+        let pins = |p: &crate::model::Project| p.devices.values().map(|d| d.pin_signals.clone()).collect::<Vec<_>>();
+        assert_eq!(pins(&app.project), pins(&before), "undo the pin signals in one step");
     }
 
     #[test]
@@ -6938,4 +7057,37 @@ pub(crate) fn open_with_system(path: &std::path::Path) {
     #[cfg(all(unix, not(target_os = "macos")))]
     let r = std::process::Command::new("xdg-open").arg(path).spawn();
     let _ = r;
+}
+
+/// G92: one pin in Change Signals on Selected Pins.
+#[derive(Clone, Debug)]
+pub(crate) struct SigPinRow {
+    pub device: Id,
+    pub pin: u32,
+    pub label: String,
+    /// the signal the pin is on now (derived)
+    pub signal: String,
+    /// the pin's own signal as stored, and as edited
+    pub own: String,
+    pub edit: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SigPinsDlg {
+    pub rows: Vec<SigPinRow>,
+    /// list typed to fill the rows in order: `DI0..DI7`, `L1..L3, N`
+    pub list: String,
+}
+
+/// G92: Signal Properties: the signal is found again by one of its pins (gate, node).
+#[derive(Clone, Debug)]
+pub(crate) struct SigNameDlg {
+    pub anchor: (Id, u32),
+    pub old: String,
+    pub named: bool,
+    pub edit: String,
+    pub pins: usize,
+    pub error: Option<String>,
+    /// the name field has had its first focus
+    pub focused: bool,
 }

@@ -7,6 +7,9 @@ use crate::model::*;
 use crate::render::{self, Pen};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind};
 
+/// G92: Signals tree ▸ Signal Properties asks the panel owner to open the dialog.
+const SIG_PROPS_REQ: &str = "ohm_sig_props_req";
+
 impl App {
     pub(crate) fn run_check(&mut self) {
         self.refresh();
@@ -805,6 +808,9 @@ impl App {
         if let Some((k, was)) = act {
             self.set_signal_highlight_member(k, !was);
         }
+        if let Some(k) = ui.data_mut(|m| m.remove_temp::<usize>(egui::Id::unique(SIG_PROPS_REQ))) {
+            self.open_signal_props(k);
+        }
     }
 
     /// One signal of the Signals tree: click highlights it (again: off).
@@ -835,7 +841,10 @@ impl App {
             crate::menus::planned(ui, "Highlight Conductor Logic Lines of Signal", "F6");
             crate::menus::planned(ui, "Place", "");
             crate::menus::planned(ui, "Signal Format...", "");
-            crate::menus::planned(ui, "Signal Properties...", "");
+            if crate::menus::item(ui, "Signal Properties...", "", true) {
+                ui.data_mut(|m| m.insert_temp(egui::Id::unique(SIG_PROPS_REQ), k));
+                ui.close();
+            }
             ui.separator();
             if crate::menus::item(ui, "Tree Control Properties...", "", true) {
                 ui.data_mut(|m| m.insert_temp(egui::Id::unique(crate::trees::TREE_PROPS_REQ), true));

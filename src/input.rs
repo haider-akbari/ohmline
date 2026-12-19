@@ -342,6 +342,7 @@ impl App {
             Cmd::Properties if has_sheet => self.open_props_for_sel(),
             Cmd::Search => self.show_search = true,
             Cmd::Replace => self.show_replace = true,
+            Cmd::ChangeSignals if has_sheet => self.open_change_signals(),
             Cmd::ResetHighlight => self.clear_highlight(),
             Cmd::Refresh => {
                 self.project.touch();
@@ -2698,6 +2699,105 @@ impl App {
                 self.replace_texts();
             }
             self.show_replace = open;
+        }
+        if let Some(mut dlg) = self.sig_pins.take() {
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            crate::dialog::Dialog::new("Change Signals on Selected Pins").open(&mut open).default_width(560.0).resizable(true).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Signals");
+                    ui.add(egui::TextEdit::singleline(&mut dlg.list).desired_width(260.0).hint_text("DI0..DI7  or  L1..L3, N, PE"));
+                    let names = crate::engine::expand_signal_list(&dlg.list);
+                    if ui.add_enabled(!names.is_empty(), egui::Button::new("Fill in order")).on_hover_text("Give the listed names to the pins from the top; the rest stay as they are").clicked() {
+                        for (r, n) in dlg.rows.iter_mut().zip(names) {
+                            r.edit = n;
+                        }
+                    }
+                    if ui.button("Clear all").clicked() {
+                        for r in dlg.rows.iter_mut() {
+                            r.edit.clear();
+                        }
+                    }
+                });
+                ui.label("Pins with the same signal are one signal, also without a wire between them. Empty: the pin takes its signal from the drawing.");
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    egui::Grid::new("sig_pins").num_columns(3).striped(true).show(ui, |ui| {
+                        ui.strong("Pin");
+                        ui.strong("Signal now");
+                        ui.strong("Pin signal");
+                        ui.end_row();
+                        for r in dlg.rows.iter_mut() {
+                            ui.label(&r.label);
+                            ui.label(&r.signal);
+                            ui.add(egui::TextEdit::singleline(&mut r.edit).desired_width(160.0));
+                            ui.end_row();
+                        }
+                    });
+                });
+                ui.separator();
+                let changed = dlg.rows.iter().filter(|r| r.edit.trim() != r.own).count();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(changed > 0, egui::Button::new(format!("OK ({changed} pins)"))).clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.apply_change_signals(&dlg);
+            }
+            if open && !ok && !cancel {
+                self.sig_pins = Some(dlg);
+            }
+        }
+        if let Some(mut dlg) = self.sig_name.take() {
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            crate::dialog::Dialog::new("Signal Properties").open(&mut open).default_width(380.0).show(ctx, |ui| {
+                egui::Grid::new("sig_name").num_columns(2).show(ui, |ui| {
+                    ui.label("Signal");
+                    ui.label(if dlg.named { dlg.old.clone() } else { format!("{} (no name yet)", dlg.old) });
+                    ui.end_row();
+                    ui.label("Pins");
+                    ui.label(dlg.pins.to_string());
+                    ui.end_row();
+                    ui.label("Name");
+                    let r = ui.add(egui::TextEdit::singleline(&mut dlg.edit).desired_width(200.0));
+                    if !dlg.focused {
+                        r.request_focus();
+                        dlg.focused = true;
+                    }
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        ok = true;
+                    }
+                    ui.end_row();
+                });
+                ui.label(if dlg.named { "Renames the signal on every pin and signal reference that carries it." } else { "The name is stored on the first device pin of the signal." });
+                if let Some(e) = &dlg.error {
+                    ui.colored_label(egui::Color32::from_rgb(200, 30, 30), e);
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("OK").clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            let mut keep = open && !cancel;
+            if ok {
+                match self.apply_signal_name(&dlg) {
+                    Ok(_) => keep = false,
+                    Err(e) => dlg.error = Some(e),
+                }
+            }
+            if keep {
+                self.sig_name = Some(dlg);
+            }
         }
         if self.show_coords {
             let mut open = true;
