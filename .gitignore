@@ -2,3 +2,8 @@
 *.pdb
 /dist
 /site
+# never commit drawings or documents of users or third parties (AGENTS.md hard rule)
+*.e3s
+*.E3S
+/*.pdf
+/shots
