@@ -1516,6 +1516,10 @@ pub struct Settings {
     /// A target on the same sheet leaves out the structure and page (E³'s Shorten).
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub sig_ref_shorten: bool,
+    /// CSV exports separate columns with `,` (else `;`, which spreadsheets in most European
+    /// locales expect).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub csv_comma: bool,
 }
 
 /// Verification level for Tools ▸ Verify (G151, E³'s Release / Development / Draft).
@@ -1843,6 +1847,7 @@ impl Default for Settings {
             sig_ref_prefix: String::new(),
             sig_ref_suffix: String::new(),
             sig_ref_shorten: true,
+            csv_comma: false,
         }
     }
 }

@@ -1,6 +1,6 @@
 # Handover
 
-Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or an agent. It covers where the project stands, what to do next and the decisions already made. Read [AGENTS.md](../AGENTS.md) first for the hard rules, commands and code map.
+Updated 19 Dec 2026. This note is for whoever picks Ohmline up next, a person or an agent. It covers where the project stands, what to do next and the decisions already made. Read [AGENTS.md](../AGENTS.md) first for the hard rules, commands and code map.
 
 ## Current work in progress
 
@@ -22,6 +22,9 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 | #65 | Fixes: B8 (Delete / Ctrl+C / X / V in a focused tree no longer hit the drawing), G140 (delete query with "Don't show again"), G142 (device Delete for unplaced devices), G138 (folder Open / Close all its sheets), G117 folder part (Rename on =HLA folders, Highlight, Reset Highlight), G139 (new sheet number per =HLA / +LOC) |
 | #66, #67 | Menu audit folded into #65; this handover note |
 | #69 | Step 3: stored =HLA / +LOC nodes, Structure Node Properties (G137, G114 part) |
+| #72 | Production audit (doc 20): one BOM grouping for list/CSV/HLA lists, strips and cables in the BOM, missing-component / article / unnumbered-wire checks, ferrules show wire numbers only, terminal destinations across signal references, data safety (library backup, load repair, per-window autosave, crash log), shared library/revisions, PNG images, faster cross-references |
+| #73 | Signal references: reference type (Auto star / Auto point to point), reference format, Connect-to filter for referred references |
+| (this PR) | Audit rest: E³ import leaves devices without a part out of the BOM and reports article/description gaps; CSV with UTF-8 mark and `,`/`;` choice; one natural sort key everywhere |
 | #68 | Step 2: empty menu containers, Keep / Delete Signals, Align objects, multi-selection, report dispatch, command scope, honest export labels (G75–G81, G83, G103) |
 | #68 (open WIP) | G75–G83 / G103 menu and selection corrections; invoked-object scoping and empty-scope warnings under G81. Native/web CI green at `1ef3137`; interactive frontend verification pending. |
 

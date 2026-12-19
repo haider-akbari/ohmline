@@ -1228,6 +1228,15 @@ impl App {
                 if sum.unmapped_nodes > 0 {
                     self.log(format!("W - {} connection points could not be matched to a device pin", sum.unmapped_nodes));
                 }
+                if sum.no_part > 0 {
+                    self.log(format!("I - {} devices have no E3 part and are left out of the parts list", sum.no_part));
+                }
+                if sum.article_from_part > 0 {
+                    self.log(format!("W - {} devices have no ArticleNumber attribute: their article number is the E3 part name; check it before ordering", sum.article_from_part));
+                }
+                if sum.no_description > 0 {
+                    self.log(format!("W - {} devices: the file holds no manufacturer or description for their part (E3 keeps them in its component database); fill them in the component library", sum.no_description));
+                }
                 self.log("I - Tools ▸ Save Components to Library... keeps the imported components for other projects".to_string());
             }
             Err(e) => self.log(format!("E - Could not import {name}: {e}")),
@@ -1791,7 +1800,7 @@ impl App {
         let name = format!("{} - {}.csv", self.project.name, t.title);
         #[cfg(target_arch = "wasm32")]
         {
-            crate::web::download(&name, "text/csv", t.to_csv().as_bytes(), false);
+            crate::web::download(&name, "text/csv", t.to_csv_file(self.project.settings.csv_comma).as_bytes(), false);
             // L13: the same message as on the desktop
             self.log(format!("I - Wire list for panel builder: {} wires written to {name}", t.rows.len()));
             return;
@@ -1799,7 +1808,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return };
-            match write_safely(&file, t.to_csv().as_bytes()) {
+            match write_safely(&file, t.to_csv_file(self.project.settings.csv_comma).as_bytes()) {
                 Ok(()) => self.log(format!("I - Wire list for panel builder: {} wires written to {}", t.rows.len(), file.display())),
                 Err(e) => self.log(format!("E - Wire list not written: {e}")),
             }
@@ -1810,7 +1819,7 @@ impl App {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
         {
-            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", file_safe(&self.project.name), t.title), t.to_csv())).collect();
+            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", file_safe(&self.project.name), t.title), t.to_csv_file(self.project.settings.csv_comma))).collect();
             crate::web::write_folder(files);
             return;
         }
@@ -1823,7 +1832,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         for t in tables.values() {
             let file = dir.join(format!("{} - {}.csv", file_safe(&self.project.name), t.title));
-            match write_safely(&file, t.to_csv().as_bytes()) {
+            match write_safely(&file, t.to_csv_file(self.project.settings.csv_comma).as_bytes()) {
                 Ok(()) => n += 1,
                 Err(e) => self.log(format!("E - {} not written: {e}", file.display())),
             }
@@ -3380,10 +3389,8 @@ pub(crate) fn version() -> &'static str {
 }
 
 pub(crate) fn natural(s: &str) -> (String, u64, String) {
-    let digits_at = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
-    let (pre, rest) = s.split_at(digits_at);
-    let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-    (pre.to_string(), rest[..end].parse().unwrap_or(0), rest[end..].to_string())
+    // one natural order everywhere; "X1" and "X01" stay two keys (trees use it as a map key)
+    crate::reports::natural_key(s)
 }
 
 /// Reports regenerated on demand.
