@@ -3241,6 +3241,13 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub structure: Vec<StructNode>,
     pub next_id: Id,
+    /// The Ohmline version that wrote the file (empty: older files).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub saved_by: String,
+    /// Fields of the file this version does not know (written by a newer Ohmline): kept and
+    /// written back as they came, so opening and saving never drops them.
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
     #[serde(skip)]
     pub rev: u64,
 }
@@ -3301,6 +3308,8 @@ impl Project {
             strips: BTreeMap::new(),
             structure: vec![],
             next_id: 1,
+            saved_by: String::new(),
+            unknown: BTreeMap::new(),
             rev: 1,
         }
     }
@@ -6557,6 +6566,59 @@ impl Project {
     /// Bring a project saved with an older frame layout up to the current one (keeping its
     /// paper size, grid and attributes; missing attributes are added). Custom graphics,
     /// placed texts, images, and DXF groups are always preserved.
+    /// Make a project read from a file safe to edit, and say what was found: the id counter
+    /// is moved past every id in use (a merged or hand-edited file could otherwise hand out
+    /// an id twice and mix up two objects), references to missing objects are reported, and a
+    /// file written by a newer Ohmline is named.
+    pub fn repair_after_load(&mut self, this_version: &str) -> Vec<String> {
+        let mut out = vec![];
+        let mut max: Id = 0;
+        {
+            let mut see = |id: Id| max = max.max(id);
+            self.sheets.iter().for_each(|x| see(x.id));
+            self.devices.keys().chain(self.gates.keys()).chain(self.nodes.keys()).chain(self.wires.keys()).for_each(|&id| see(id));
+            self.texts.keys().chain(self.fields.keys()).chain(self.images.keys()).chain(self.shapes.keys()).for_each(|&id| see(id));
+            self.cables.keys().chain(self.strips.keys()).for_each(|&id| see(id));
+            for pl in &self.plates {
+                pl.rails.iter().for_each(|r| see(r.id));
+                pl.ducts.iter().for_each(|d| see(d.id));
+            }
+            for o in &self.options {
+                o.parked.devices.iter().for_each(|x| see(x.id));
+                o.parked.gates.iter().for_each(|x| see(x.id));
+                o.parked.wires.iter().for_each(|x| see(x.id));
+                o.parked.nodes.iter().for_each(|x| see(x.id));
+            }
+            for r in &self.revisions {
+                let sn = &r.snapshot;
+                sn.sheets.iter().for_each(|x| see(x.id));
+                sn.devices.keys().chain(sn.gates.keys()).chain(sn.nodes.keys()).chain(sn.wires.keys()).chain(sn.texts.keys()).chain(sn.fields.keys()).for_each(|&id| see(id));
+            }
+        }
+        if self.next_id <= max {
+            out.push(format!("W - The file's id counter ({}) was behind the ids in use (up to {max}); corrected", self.next_id));
+            self.next_id = max + 1;
+        }
+        let lost_dev = self.gates.values().filter(|g| !self.devices.contains_key(&g.device)).count();
+        let lost_node = self.wires.values().filter(|w| !self.nodes.contains_key(&w.a) || !self.nodes.contains_key(&w.b)).count();
+        let sheet_ids: BTreeSet<Id> = self.sheets.iter().map(|s| s.id).collect();
+        let lost_sheet = self.gates.values().filter(|g| g.sheet.is_some_and(|s| !sheet_ids.contains(&s))).count() + self.wires.values().filter(|w| !sheet_ids.contains(&w.sheet)).count();
+        if lost_dev + lost_node + lost_sheet > 0 {
+            out.push(format!("W - The file refers to objects it does not hold: {lost_dev} symbol(s) without their device, {lost_node} wire(s) without an end point, {lost_sheet} object(s) on a missing sheet; they are not shown"));
+        }
+        let ver = |v: &str| -> Vec<u64> { v.split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty()).map(|x| x.parse().unwrap_or(0)).collect() };
+        if !self.saved_by.is_empty() && ver(&self.saved_by) > ver(this_version) {
+            out.push(format!(
+                "W - This project was saved by Ohmline {}, newer than this version ({this_version}); data this version does not know is kept as it is, but update Ohmline before editing it",
+                self.saved_by
+            ));
+        }
+        if !self.unknown.is_empty() {
+            out.push(format!("W - The file holds data this version does not know ({}); it is kept and saved back unchanged", self.unknown.keys().cloned().collect::<Vec<_>>().join(", ")));
+        }
+        out
+    }
+
     pub fn upgrade_frame(&mut self) {
         let has_custom = !self.frame.graphics.is_empty()
             || !self.frame.texts.is_empty()

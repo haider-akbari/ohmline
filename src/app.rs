@@ -504,6 +504,9 @@ pub struct App {
     /// Recovery copies: `None` until the copy left by the last run was checked; then the
     /// revision last copied (`Some(None)`: none kept)
     pub(crate) autosave_rev: Option<Option<u64>>,
+    /// Web, browsers without file access: the revision last "saved" as a download. The browser
+    /// cannot tell whether the file was kept, so its recovery copy stays (M16).
+    pub(crate) unconfirmed_rev: Option<u64>,
     pub(crate) autosave_at: f64,
     /// a recovery copy waiting for Restore / Discard
     pub(crate) recover: Option<crate::autosave::Snapshot>,
@@ -567,7 +570,20 @@ impl App {
             .and_then(|p| p.parent().map(|d| d.join("library.ohmlib")))
             .unwrap_or_else(|| PathBuf::from("library.ohmlib"));
         let mut messages = vec![format!("Ohmline {} (independent electrical CAD) 64 Bit", crate::app::version())];
-        let mut lib = match std::fs::read_to_string(&lib_path).ok().and_then(|s| serde_json::from_str::<Library>(&s).ok()) {
+        let lib_text = std::fs::read_to_string(&lib_path).ok();
+        let parsed = lib_text.as_deref().map(|s| serde_json::from_str::<Library>(s).map_err(|e| e.to_string()));
+        if let Some(Err(e)) = &parsed {
+            // never let the built-in library be saved over a library that could not be read:
+            // keep the file aside for repair
+            let aside = lib_path.with_extension("ohmlib.unreadable");
+            let kept = std::fs::copy(&lib_path, &aside).is_ok();
+            messages.push(format!(
+                "E - Library {} could not be read ({e}); the built-in library is used{}",
+                lib_path.display(),
+                if kept { format!(" and the file was kept as {}", aside.display()) } else { String::new() }
+            ));
+        }
+        let mut lib = match parsed.and_then(|r| r.ok()) {
             Some(l) if shot.is_none() => {
                 messages.push(format!("I - Library {} loaded: {} components, {} symbols", lib_path.display(), l.components.len(), l.symbols.len()));
                 l
@@ -595,6 +611,7 @@ impl App {
             match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
                 Ok(mut pr) => {
                     pr.upgrade_frame();
+                    messages.extend(pr.repair_after_load(version()));
                     project = pr;
                     path = Some(p);
                 }
@@ -784,6 +801,7 @@ impl App {
             lib_unsaved: false,
             stale_reports: vec![],
             autosave_rev: None,
+            unconfirmed_rev: None,
             autosave_at: 0.0,
             recover: None,
             canvas_rect: Rect::NOTHING,
@@ -1008,6 +1026,7 @@ impl App {
     // ───────────── file operations ─────────────
 
     pub(crate) fn save(&mut self, as_new: bool) {
+        self.project.saved_by = version().to_string();
         #[cfg(target_arch = "wasm32")]
         {
             match serde_json::to_string_pretty(&self.project) {
@@ -1143,7 +1162,7 @@ impl App {
     /// Replace the project with the one imported from the E³ file `bytes`; it is a new,
     /// unsaved project (saving asks where).
     pub(crate) fn import_e3s_bytes(&mut self, name: &str, bytes: &[u8]) {
-        match crate::e3s::import(name, bytes, Library::default()) {
+        match guarded(|| crate::e3s::import(name, bytes, Library::default())) {
             Ok((p, sum)) => {
                 self.project = p;
                 self.bump_rev();
@@ -1176,6 +1195,9 @@ impl App {
         match text.and_then(|s| serde_json::from_str::<Project>(&s).map_err(|e| e.to_string())) {
             Ok(mut p) => {
                 p.upgrade_frame();
+                for m in p.repair_after_load(version()) {
+                    self.log(m);
+                }
                 self.project = p;
                 self.bump_rev();
                 self.path = Some(path.clone());
@@ -1731,7 +1753,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(file) = rfd::FileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]).save_file() else { return };
-            match std::fs::write(&file, t.to_csv()) {
+            match write_safely(&file, t.to_csv().as_bytes()) {
                 Ok(()) => self.log(format!("I - Wire list for panel builder: {} wires written to {}", t.rows.len(), file.display())),
                 Err(e) => self.log(format!("E - Wire list not written: {e}")),
             }
@@ -1742,7 +1764,7 @@ impl App {
         self.refresh();
         #[cfg(target_arch = "wasm32")]
         {
-            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", self.project.name, t.title), t.to_csv())).collect();
+            let files = self.all_reports().values().map(|t| (format!("{} - {}.csv", file_safe(&self.project.name), t.title), t.to_csv())).collect();
             crate::web::write_folder(files);
             return;
         }
@@ -1754,9 +1776,10 @@ impl App {
         let mut n = 0;
         #[cfg(not(target_arch = "wasm32"))]
         for t in tables.values() {
-            let file = dir.join(format!("{} - {}.csv", self.project.name, t.title));
-            if std::fs::write(&file, t.to_csv()).is_ok() {
-                n += 1;
+            let file = dir.join(format!("{} - {}.csv", file_safe(&self.project.name), t.title));
+            match write_safely(&file, t.to_csv().as_bytes()) {
+                Ok(()) => n += 1,
+                Err(e) => self.log(format!("E - {} not written: {e}", file.display())),
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1791,7 +1814,7 @@ impl App {
             else {
                 return;
             };
-            match std::fs::write(&file, ascii) {
+            match write_safely(&file, ascii.as_bytes()) {
                 Ok(()) => self.log(format!("I - {} written as ASCII to {}", table.title, file.display())),
                 Err(e) => self.log(format!("E - ASCII report not written: {e}")),
             }
@@ -1810,7 +1833,7 @@ impl App {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| std::fs::write(&self.lib_path, s).map_err(|e| e.to_string())) {
+        match serde_json::to_string_pretty(&self.lib).map_err(|e| e.to_string()).and_then(|s| write_with_backup(&self.lib_path, s.as_bytes())) {
             Ok(()) => {
                 self.lib_unsaved = false;
                 self.log(format!("I - Library saved to {}", self.lib_path.display()))
@@ -3362,7 +3385,7 @@ impl App {
             return;
         }
         let now = ctx.input(|i| i.time);
-        if self.dirty() {
+        if self.dirty() || self.unconfirmed_rev == Some(self.project.rev) {
             if kept != Some(self.project.rev) && (kept.is_none() || now - self.autosave_at >= crate::autosave::EVERY_SECS) {
                 if let Ok(text) = serde_json::to_string(&self.project) {
                     crate::autosave::put(&crate::autosave::Snapshot {
@@ -3370,6 +3393,7 @@ impl App {
                         path: self.path.as_ref().map(|p| p.display().to_string()),
                         saved: crate::autosave::now(),
                         text,
+                        slot: None,
                     });
                     self.autosave_rev = Some(Some(self.project.rev));
                     self.autosave_at = now;
@@ -3407,7 +3431,7 @@ impl App {
             Some(0) => {
                 self.recover = None;
                 let path = snap.path.clone().map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("{}.ohm", snap.name)));
-                if self.load_project_text(path, Ok(snap.text)) {
+                if self.load_project_text(path, Ok(snap.text.clone())) {
                     // the web build cannot write to the original file again without a picker
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -3420,13 +3444,15 @@ impl App {
                     }
                     self.saved_rev = u64::MAX;
                     self.log("I - Unsaved work restored from the recovery copy: save it to keep it");
+                    // this window keeps its own copy of it from now on
+                    crate::autosave::discard(&snap);
                 } else {
-                    crate::autosave::clear();
+                    crate::autosave::discard(&snap);
                 }
             }
             Some(1) => {
                 self.recover = None;
-                crate::autosave::clear();
+                crate::autosave::discard(&snap);
                 self.log("I - Recovery copy discarded");
             }
             // × or Esc: neither restored nor deleted; the copy stays until this session's
@@ -3494,7 +3520,21 @@ impl App {
                     let ok = self.load_project_text(PathBuf::from(name), Ok(text));
                     crate::web::project_accept(ok);
                 }
+                Incoming::ProjectSaved { name, rev } if name.starts_with(crate::web::DOWNLOADED) => {
+                    let name = &name[crate::web::DOWNLOADED.len()..];
+                    self.log(format!("I - Project downloaded as {name}: the browser does not confirm the file was kept, so the recovery copy stays until the project is saved again"));
+                    self.saved_rev = rev;
+                    self.unconfirmed_rev = Some(rev);
+                    // the copy is brought up to the downloaded state at once
+                    self.autosave_at = f64::NEG_INFINITY;
+                    if let Some(act) = self.after_save.take() {
+                        if !self.dirty() {
+                            self.run_file_cmd(act, ctx);
+                        }
+                    }
+                }
                 Incoming::ProjectSaved { name, rev } => {
+                    self.unconfirmed_rev = None;
                     self.log(format!("I - Project saved to {name}"));
                     self.path = Some(PathBuf::from(name));
                     self.saved_rev = rev;
@@ -3833,6 +3873,25 @@ pub(crate) enum FileAct {
     Exit,
 }
 
+/// Run an importer on a file from outside: a fault inside it (a malformed file the reader did
+/// not expect) is reported as an error instead of closing the program with the user's work.
+/// (The web build cannot catch it; there the recovery copy is offered on the next start.)
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(e) => {
+            let why = e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned()).unwrap_or_else(|| "internal error".into());
+            Err(format!("the file could not be read ({why})"))
+        }
+    }
+}
+
+/// A project name made safe for a file name (no path separators or characters Windows refuses).
+pub(crate) fn file_safe(name: &str) -> String {
+    let s: String = name.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '_' } else { c }).collect();
+    if s.trim().is_empty() { "project".into() } else { s }
+}
+
 /// Write `bytes` to `path` without ever leaving a half-written project there (G27): write a
 /// temporary file next to it, flush it to disk, then replace the old file in one step. If
 /// anything fails, the previous file is untouched.
@@ -3853,6 +3912,18 @@ pub(crate) fn write_safely(path: &std::path::Path, bytes: &[u8]) -> Result<(), S
         let _ = std::fs::remove_file(&tmp);
     }
     res.map_err(|e| e.to_string())
+}
+
+/// `write_safely`, keeping the file it replaces as `<name>.bak` (the shared component
+/// library: one bad save must not cost the previous one).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_with_backup(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if path.exists() {
+        let mut bak = path.as_os_str().to_owned();
+        bak.push(".bak");
+        let _ = std::fs::copy(path, PathBuf::from(bak));
+    }
+    write_safely(path, bytes)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

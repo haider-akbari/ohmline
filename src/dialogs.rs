@@ -132,7 +132,9 @@ impl App {
                         crate::web::download(&format!("{}.csv", t.title), "text/csv", t.to_csv().as_bytes(), false);
                         #[cfg(not(target_arch = "wasm32"))]
                         if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{}.csv", t.title)).save_file() {
-                            let _ = std::fs::write(&path, t.to_csv());
+                            if let Err(e) = crate::app::write_safely(&path, t.to_csv().as_bytes()) {
+                                self.log(format!("E - {} not written: {e}", path.display()));
+                            }
                         }
                     }
                 });

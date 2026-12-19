@@ -49,6 +49,8 @@ extern "C" {
     async fn ohm_autosave_put(json: String) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn ohm_autosave_clear() -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn ohm_autosave_discard(key: String) -> Result<JsValue, JsValue>;
 }
 
 /// Where a picked PNG/JPEG goes.
@@ -187,6 +189,11 @@ pub fn autosave_clear() {
     run("Removing the recovery copy", ohm_autosave_clear(), |_| {});
 }
 
+/// Remove a recovery copy read at start-up (`key`: its storage key).
+pub fn autosave_discard(key: String) {
+    run("Removing the recovery copy", ohm_autosave_discard(key), |_| {});
+}
+
 /// W1: link the library just picked only if it was read successfully.
 pub fn lib_accept(ok: bool) {
     run("Linking the component database", ohm_lib_accept(ok), |_| {});
@@ -208,6 +215,9 @@ pub fn project_open() {
         }
     });
 }
+
+/// Prefix of a "saved" name that was only handed to the browser as a download.
+pub const DOWNLOADED: &str = "download:";
 
 pub fn project_save(text: String, as_new: bool, suggested: String, rev: u64) {
     run("Saving the project", ohm_proj_save(text, as_new, suggested), move |v| match v.and_then(|v| v.as_string()) {
