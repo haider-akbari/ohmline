@@ -45,6 +45,8 @@ Tried in the web app (headless Chromium): Ctrl+A then Ctrl+W on sheet 1 lists 14
 
 **Texts of symbols and fields (G154):** +LOC / =HLA / -NAME are separate texts, stacked in that order. Symbol: `render::gate_texts` adds the = and + lines with slots `tag_part_slot(tag, TagPart)`; `GateInst::text_fmt` holds a text's format; F2 on a symbol text is `Props::SymText(gate, slot)` (`dialogs.rs` `sym_text_props_ui`). Field: three `FreeText`s with `field` / `field_part`, kept by `Project::sync_field_labels` (runs in `touch` and after load); `Field::hide_texts` holds the deleted ones.
 
+**Editing texts (G155):** `src/textedit.rs`. F2 on a text (`Cmd::Properties` with a text selected) starts `start_inline_edit`; `inline_edit_ui` (end of `canvas`) draws the editor over the text and `commit_inline` writes it as one undo step. Text Properties (`Props::Text` / `Props::SymText`) is `text_props_ui`. `text_value` / `set_text_value` are the value rules (designation, =, + as Device Properties, with the S1/S2 check), `text_look` / `set_text_look` the format and place, `same_kind_texts` the "give this format to all" scope. F2 on anything that is not a text still opens its properties.
+
 **Designations (S1, S2):** `Project::designations_clash` is the one rule (case-insensitive name, =, +; signal references exempt; terminals of one strip share a name). Rename, F2, Device Table, strip rename, `assign_area` and Verify all use it.
 
 **Next features** (GAP_AND_AUDIT_LOG.md §1, in order): NC pins (C.23 / E.14, take G153), Recent Files (G85), Print Setup (G131), bulk-table widget (G87, G100, G123).

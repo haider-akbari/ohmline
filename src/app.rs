@@ -424,6 +424,12 @@ pub struct App {
     /// Edit ▸ Paste Extended… (G84/G132): the dialog, then the options the paste tool uses
     pub(crate) paste_ext_dlg: Option<PasteExt>,
     pub(crate) paste_ext: Option<PasteExt>,
+    /// F2: the text being typed over where it stands (G155)
+    pub(crate) inline_edit: Option<crate::textedit::InlineEdit>,
+    /// Text Properties: the typed value and why it cannot be kept
+    pub(crate) text_dlg: crate::textedit::TextDlg,
+    /// Copy format / Paste format: a text's style and height
+    pub(crate) fmt_clip: Option<(TextStyle, f32)>,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -775,6 +781,9 @@ impl App {
             attr_text: None,
             paste_ext_dlg: None,
             paste_ext: None,
+            inline_edit: None,
+            text_dlg: Default::default(),
+            fmt_clip: None,
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -3258,6 +3267,8 @@ impl App {
         self.draw_tool_preview(&mut pen, &clip, rect);
         self.draw_overlays(&mut pen, &clip, rect, mid_start);
         drop(pen);
+        // F2: the text typed over where it stands
+        self.inline_edit_ui(ui.ctx(), rect);
         self.stale_report_mark(ui, rect);
     }
 
@@ -6127,6 +6138,100 @@ mod tests {
         assert_eq!(nl.len(), 3);
         let nn = nl.iter().find(|t| t.field_part == FieldPart::Name).unwrap();
         assert_eq!([nn.x - nf.lo[0], nn.y - nf.lo[1]], off);
+    }
+
+    #[test]
+    fn f2_types_over_a_text_in_place_and_text_properties_formats_it() {
+        use crate::model::{FieldPart, TextType};
+        use crate::textedit::{InlineEdit, TextTarget};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        app.project = crate::seed::demo_project(&app.lib);
+        app.refresh();
+        let k = app.project.devices.values().find(|d| d.name == "K1").unwrap().id;
+        let g = app.project.gates.values().find(|g| g.device == k && g.sheet.is_some()).unwrap().id;
+        app.cur_sheet = app.project.gates[&g].sheet.unwrap();
+        let slot_of = |app: &super::App, tt: TextType| crate::render::gate_texts(&app.project, &app.derived, &app.project.gates[&g]).into_iter().find(|t| t.ttype == tt).map(|t| t.slot);
+        let name = slot_of(&app, TextType::DeviceTag).unwrap();
+        // F2 on a text means typing over it (a text target), on a symbol its properties
+        assert_eq!(TextTarget::of(super::Sel::Label(g, name)), Some(TextTarget::Sym(g, name)));
+        assert_eq!(TextTarget::of(super::Sel::Gate(g)), None);
+        app.start_inline_edit(TextTarget::Sym(g, name));
+        let ed = app.inline_edit.clone().expect("editing in place");
+        assert_eq!(ed.buf, "-K1", "the text as it is drawn");
+        // a designation used at this =/+ stays in the editor with the reason; nothing changes
+        let undo = app.undo.len();
+        let taken = InlineEdit { buf: "-Q1".into(), ..ed.clone() };
+        assert!(app.commit_inline(&taken).is_err());
+        assert_eq!((app.project.devices[&k].name.as_str(), app.undo.len()), ("K1", undo));
+        // a free one is kept, sign or not, as one undo step
+        assert!(app.commit_inline(&InlineEdit { buf: "-K9".into(), ..ed.clone() }).is_ok());
+        assert_eq!((app.project.devices[&k].name.as_str(), app.undo.len()), ("K9", undo + 1));
+        app.do_undo();
+        assert_eq!(app.project.devices[&k].name, "K1");
+        // the =HLA line of the designation: typed with its sign, stored without
+        app.project.devices.get_mut(&k).unwrap().hla = "A1".into();
+        app.project.touch();
+        app.refresh();
+        let hla = slot_of(&app, TextType::Hla).unwrap();
+        app.start_inline_edit(TextTarget::Sym(g, hla));
+        let ed = app.inline_edit.clone().unwrap();
+        assert_eq!(ed.buf, "=A1");
+        assert!(app.commit_inline(&InlineEdit { buf: "=A2".into(), ..ed }).is_ok());
+        assert_eq!(app.project.devices[&k].hla, "A2");
+        // a worked-out text (cross-reference, part number) is not typed over
+        app.refresh();
+        if let Some(r) = crate::render::gate_texts(&app.project, &app.derived, &app.project.gates[&g]).into_iter().find(|t| matches!(t.ttype, TextType::RefToMaster | TextType::RefToSlave | TextType::ComponentCode)) {
+            app.inline_edit = None;
+            app.start_inline_edit(TextTarget::Sym(g, r.slot));
+            assert!(app.inline_edit.is_none());
+        }
+        // a free text and a field's + text
+        let sheet = app.cur_sheet;
+        let tid = app.project.alloc();
+        app.project.texts.insert(tid, crate::model::FreeText { id: tid, sheet, x: 30.0, y: 30.0, h: 2.5, text: "Note".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None, field: None, field_part: Default::default() });
+        app.start_inline_edit(TextTarget::Free(tid));
+        let ed = app.inline_edit.clone().unwrap();
+        assert!(ed.multiline);
+        assert!(app.commit_inline(&InlineEdit { buf: "Two\nlines".into(), ..ed }).is_ok());
+        assert_eq!(app.project.texts[&tid].text, "Two\nlines");
+        if let Some(ft) = app.project.texts.values().find(|t| t.sheet == sheet && t.field_part == FieldPart::Loc && t.field.is_some()).map(|t| t.id) {
+            let fid = app.project.texts[&ft].field.unwrap();
+            app.start_inline_edit(TextTarget::Free(ft));
+            let ed = app.inline_edit.clone().unwrap();
+            assert!(app.commit_inline(&InlineEdit { buf: "+DOOR".into(), ..ed }).is_ok());
+            assert_eq!(app.project.fields[&fid].loc, "DOOR");
+        }
+
+        // Text Properties' format: bold 3.5 mm on one designation, then on all of them on the sheet
+        let mut look = app.text_look(TextTarget::Sym(g, name)).unwrap();
+        look.style.bold = true;
+        look.h = 3.5;
+        app.set_text_look(TextTarget::Sym(g, name), &look, false);
+        let gt = crate::render::gate_texts(&app.project, &app.derived, &app.project.gates[&g]).into_iter().find(|t| t.slot == name).unwrap();
+        assert!(gt.style.unwrap().bold && gt.h == 3.5);
+        let (all, what) = app.same_kind_texts(TextTarget::Sym(g, name), false);
+        assert_eq!(what, "device designations");
+        assert!(all.len() > 1);
+        for t in &all {
+            let cur = app.text_look(*t).unwrap();
+            app.set_text_look(*t, &crate::textedit::TextLook { style: look.style, h: look.h, ..cur }, false);
+        }
+        for t in all {
+            let l = app.text_look(t).unwrap();
+            assert!(l.style.bold && l.h == 3.5, "{t:?}");
+        }
+        // moved and turned from Text Properties' place fields, and back
+        let mut l = app.text_look(TextTarget::Sym(g, name)).unwrap();
+        l.at = [3.0, -2.0];
+        l.vertical = true;
+        app.set_text_look(TextTarget::Sym(g, name), &l, true);
+        assert_eq!(app.project.gates[&g].text_moves.get(&name), Some(&[3.0, -2.0]));
+        assert!(app.project.gates[&g].text_turns.contains_key(&name));
+        l.at = [0.0, 0.0];
+        l.vertical = false;
+        app.set_text_look(TextTarget::Sym(g, name), &l, true);
+        assert!(!app.project.gates[&g].text_moves.contains_key(&name) && !app.project.gates[&g].text_turns.contains_key(&name));
     }
 
     #[test]

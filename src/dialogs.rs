@@ -42,6 +42,7 @@ impl App {
             None => {
                 self.props_base = None;
                 self.props_draft = None;
+                self.text_dlg = Default::default();
             }
             _ => {}
         }
@@ -372,104 +373,12 @@ impl App {
     }
 
     /// S1/S2: why OK / Apply must wait: the device's designation is already used at its
-    /// =HLA / +LOC (case ignored). None when the dialog may be closed with its edits.
-    /// Text Properties of one text of a placed symbol (F2 on it). A designation, =HLA, +LOC,
-    /// function or shown attribute is the device's value, written as Device Properties writes
-    /// it (same draft, same designation check before OK / Apply); a fixed symbol text keeps a
-    /// value for this placement; references, pin and signal names are worked out and only
-    /// shown. Height here, the rest of the look on the format bar.
-    pub(crate) fn sym_text_props_ui(&mut self, ui: &mut egui::Ui, gid: Id, slot: u32) -> bool {
-        use crate::model::TextType;
-        let mut changed = false;
-        let Some(g) = self.project.gates.get(&gid).cloned() else {
-            ui.label("The symbol no longer exists.");
-            return false;
-        };
-        let Some(gt) = crate::render::gate_texts(&self.project, &self.derived, &g).into_iter().find(|t| t.slot == slot) else {
-            ui.label("This text is not drawn on the symbol now.");
-            return false;
-        };
-        let attr = self.project.devices.get(&g.device).and_then(|d| d.shown_attrs.iter().find(|k| crate::render::attr_slot(k) == slot).cloned());
-        let own_value = slot < crate::render::ATTR_SLOT && crate::render::tag_part_of(slot).is_none() && g.texts.contains_key(&slot);
-        let Some(d) = self.project.devices.get_mut(&g.device) else { return false };
-        let field = |ui: &mut egui::Ui, label: &str, v: &mut String, shown: Option<&mut bool>| -> bool {
-            let mut c = false;
-            egui::Grid::new("symtext_val").num_columns(2).show(ui, |ui| {
-                ui.label(label);
-                c |= ui.add(egui::TextEdit::singleline(v).desired_width(240.0)).changed();
-                ui.end_row();
-                if let Some(hide) = shown {
-                    ui.label("");
-                    let mut show = !*hide;
-                    if ui.checkbox(&mut show, "Shown").changed() {
-                        *hide = !show;
-                        c = true;
-                    }
-                    ui.end_row();
-                }
-            });
-            c
-        };
-        match (gt.ttype, &attr) {
-            (_, Some(k)) => {
-                let mut v = d.attributes.get(k).cloned().unwrap_or_else(|| gt.text.clone());
-                if field(ui, &format!("{k}:"), &mut v, None) {
-                    d.attributes.insert(k.clone(), v);
-                    changed = true;
-                }
-            }
-            (TextType::DeviceTag, _) if !own_value => changed |= field(ui, "Device designation:", &mut d.name, Some(&mut d.hide_name)),
-            (TextType::Hla, _) => changed |= field(ui, "Higher level assignment:", &mut d.hla, Some(&mut d.hide_hla)),
-            (TextType::Location, _) => changed |= field(ui, "Location:", &mut d.loc, Some(&mut d.hide_loc)),
-            (TextType::Function, _) if !own_value => changed |= field(ui, "Function:", &mut d.function, None),
-            (TextType::Fixed | TextType::Function | TextType::DeviceTag, _) => {
-                let mut v = g.texts.get(&slot).cloned().unwrap_or_else(|| gt.text.clone());
-                if field(ui, "Text (this placement):", &mut v, None) {
-                    if let Some(gi) = self.project.gates.get_mut(&gid) {
-                        gi.texts.insert(slot, v);
-                    }
-                    changed = true;
-                }
-                if own_value && ui.small_button("Back to the symbol's text").clicked() {
-                    if let Some(gi) = self.project.gates.get_mut(&gid) {
-                        gi.texts.remove(&slot);
-                    }
-                    changed = true;
-                }
-            }
-            _ => {
-                ui.label(egui::RichText::new(gt.text.replace('\n', " / ")).strong());
-                ui.label(egui::RichText::new("Worked out from the drawing (reference, pin, signal or part number): not edited here.").small().weak());
-            }
-        }
-        ui.separator();
-        let mut fmt = g.text_fmt.get(&slot).copied().unwrap_or_default();
-        let before = fmt;
-        ui.horizontal(|ui| {
-            ui.label("Height (mm)");
-            let mut h = gt.h;
-            if ui.add(egui::DragValue::new(&mut h).speed(0.1).range(0.5..=100.0)).changed() {
-                fmt.h = h;
-            }
-            if g.text_fmt.contains_key(&slot) && ui.small_button("Symbol's format").on_hover_text("Drop the format given on the sheet").clicked() {
-                fmt = Default::default();
-            }
-        });
-        ui.label(egui::RichText::new("Font, bold, italic, underline, alignment and colour: the format bar while the text is selected. Drag the text to move it.").small().weak());
-        if fmt != before {
-            if let Some(gi) = self.project.gates.get_mut(&gid) {
-                if fmt == crate::model::SymTextFmt::default() {
-                    gi.text_fmt.remove(&slot);
-                } else {
-                    gi.text_fmt.insert(slot, fmt);
-                }
-            }
-            changed = true;
-        }
-        changed
-    }
-
+    /// =HLA / +LOC (case ignored), or the typed text value cannot be kept. None when the
+    /// dialog may be closed with its edits.
     pub(crate) fn props_blocker(&self, pr: Props) -> Option<String> {
+        if let (Props::Text(_) | Props::SymText(..), Some(e)) = (pr, &self.text_dlg.error) {
+            return Some(e.clone());
+        }
         let id = match pr {
             Props::Device(id) => id,
             // a designation, = or + edited on the sheet: the same rule as in Device Properties
@@ -488,7 +397,7 @@ impl App {
                 changed |= self.device_props_ui(ui, id);
             }
             Props::SymText(gid, slot) => {
-                changed |= self.sym_text_props_ui(ui, gid, slot);
+                changed |= self.text_props_ui(ui, crate::textedit::TextTarget::Sym(gid, slot));
             }
             Props::Wire(id) => {
                 let k = self.derived.wirenet_of_wire.get(&id).copied();
@@ -617,37 +526,7 @@ impl App {
                 }
             }
             Props::Text(id) => {
-                // a field's +LOC, =HLA or name: the value is the field's, edited as in Field
-                // Properties
-                if let Some((fid, part)) = self.project.texts.get(&id).and_then(|t| t.field.map(|f| (f, t.field_part))) {
-                    if let Some(f) = self.project.fields.get_mut(&fid) {
-                        ui.label(format!("{} of the field", part.label()));
-                        changed |= match part {
-                            crate::model::FieldPart::Name => ui.text_edit_multiline(&mut f.text).changed(),
-                            crate::model::FieldPart::Hla => ui.text_edit_singleline(&mut f.hla).changed(),
-                            crate::model::FieldPart::Loc => ui.text_edit_singleline(&mut f.loc).changed(),
-                        };
-                    }
-                }
-                if let Some(t) = self.project.texts.get_mut(&id) {
-                    if t.field.is_none() {
-                        changed |= ui.text_edit_multiline(&mut t.text).changed();
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Height (mm)");
-                        changed |= ui.add(egui::DragValue::new(&mut t.h).speed(0.1).range(0.5..=100.0)).changed();
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Box (mm)");
-                        changed |= ui.add(egui::DragValue::new(&mut t.w).speed(0.5).range(0.0..=1000.0).prefix("W ")).on_hover_text("Width the text wraps in (0 = no wrapping)").changed();
-                        changed |= ui.add(egui::DragValue::new(&mut t.bh).speed(0.5).range(0.0..=1000.0).prefix("H ")).on_hover_text("Box height (0 = fits the lines)").changed();
-                        if (t.w > 0.0 || t.bh > 0.0) && ui.small_button("Fit text").on_hover_text("No box: one line per paragraph").clicked() {
-                            t.w = 0.0;
-                            t.bh = 0.0;
-                            changed = true;
-                        }
-                    });
-                }
+                changed |= self.text_props_ui(ui, crate::textedit::TextTarget::Free(id));
             }
             Props::FrameAttr(sheet_id, idx) => {
                 let hit = self.project.sheet(sheet_id).and_then(|s| crate::render::frame_attr_hits(&self.project, s).into_iter().nth(idx));

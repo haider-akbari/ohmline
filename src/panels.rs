@@ -472,15 +472,18 @@ impl App {
                                 self.delete_selected();
                             }
                         }
-                        Some(Sel::Text(_)) => {
-                            pill(ui, "TEXT");
+                        // a free text, a field's text or a symbol's text: one format bar; F2 types
+                        // over it in place, Properties shows all of it
+                        Some(s @ (Sel::Text(_) | Sel::Label(..))) => {
+                            pill(ui, if matches!(s, Sel::Label(..)) { "SYMBOL TEXT" } else { "TEXT" });
                             self.text_format_bar(ui);
-                        }
-                        // a symbol's text: formatted like a free text, F2 edits it
-                        Some(Sel::Label(..)) => {
-                            pill(ui, "SYMBOL TEXT");
-                            self.text_format_bar(ui);
-                            if ui.button("Properties (F2)").clicked() {
+                            ui.separator();
+                            if ui.button("Edit (F2)").on_hover_text("Type over the text where it stands").clicked() {
+                                if let Some(tg) = crate::textedit::TextTarget::of(s) {
+                                    self.start_inline_edit(tg);
+                                }
+                            }
+                            if ui.button("Properties…").on_hover_text("Value, format, place and format tools (double-click)").clicked() {
                                 self.open_props_for_sel();
                             }
                         }
@@ -1713,6 +1716,19 @@ impl App {
         if st.color.is_some() && ui.small_button("Auto").on_hover_text("Back to the drawing ink").clicked() {
             st.color = None;
         }
+        // format painter: one text's look onto others
+        if !(sel.is_empty() && labels.is_empty()) {
+            ui.separator();
+            if ui.small_button("Copy format").on_hover_text("Take this text's font, height, emphasis, alignment and colour").clicked() {
+                self.fmt_clip = Some((st0, h0));
+            }
+            if let Some((cs, ch)) = self.fmt_clip {
+                if ui.small_button("Paste format").on_hover_text("Give the selected texts the copied format").clicked() {
+                    st = cs;
+                    h = ch;
+                }
+            }
+        }
         if st == st0 && h == h0 {
             return;
         }
@@ -1790,7 +1806,7 @@ impl App {
 }
 
 /// A format-bar toggle drawn as lines: horizontal alignment (`h`) or vertical placement in a box (`v`).
-fn align_button(ui: &mut egui::Ui, on: bool, h: Option<crate::model::Align>, v: Option<crate::model::VAlign>) -> egui::Response {
+pub(crate) fn align_button(ui: &mut egui::Ui, on: bool, h: Option<crate::model::Align>, v: Option<crate::model::VAlign>) -> egui::Response {
     use crate::model::{Align, VAlign};
     let resp = ui.add(egui::Button::selectable(on, "").min_size(vec2(22.0, 20.0)));
     let r = resp.rect.shrink2(vec2(5.0, 4.0));

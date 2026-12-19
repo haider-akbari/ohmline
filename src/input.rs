@@ -340,7 +340,11 @@ impl App {
             }
             // F2 in the Sheets or Devices tree: rename the picked item there
             Cmd::Properties if self.tree_focus && self.start_tree_rename(ctx) => {}
-            Cmd::Properties if has_sheet => self.open_props_for_sel(),
+            // F2 on a text: edit it where it stands; on anything else: its properties
+            Cmd::Properties if has_sheet => match self.selection_snapshot().single().and_then(crate::textedit::TextTarget::of) {
+                Some(tg) => self.start_inline_edit(tg),
+                None => self.open_props_for_sel(),
+            },
             Cmd::Search => self.show_search = true,
             Cmd::Replace => self.show_replace = true,
             Cmd::ChangeSignals if has_sheet => self.open_change_signals(),

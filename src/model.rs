@@ -2058,13 +2058,6 @@ impl FieldPart {
             FieldPart::Name => 1,
         }
     }
-    pub fn label(self) -> &'static str {
-        match self {
-            FieldPart::Loc => "Location (+)",
-            FieldPart::Hla => "Higher level assignment (=)",
-            FieldPart::Name => "Field name",
-        }
-    }
 }
 
 /// Line style of an outline (fields, U9).
