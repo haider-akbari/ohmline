@@ -12,21 +12,32 @@ pub struct Table {
 
 impl Table {
     pub fn to_csv(&self) -> String {
+        self.to_csv_sep(';')
+    }
+
+    /// The table as a CSV file: UTF-8 with a byte order mark, so spreadsheet programs read
+    /// "Ø", "µ" or "–" correctly, separated by `,` or `;` (Project Properties ▸ CSV separator).
+    pub fn to_csv_file(&self, comma: bool) -> String {
+        format!("\u{feff}{}", self.to_csv_sep(if comma { ',' } else { ';' }))
+    }
+
+    fn to_csv_sep(&self, sep: char) -> String {
         let esc = |s: &str| {
             let lead = s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}').chars().next();
             let numeric = s.parse::<f64>().is_ok();
             // Prefix spreadsheet formula text; retain plain signed numeric values as numbers.
             let safe = if matches!(lead, Some('=' | '+' | '@')) || (lead == Some('-') && !numeric) { format!("'{s}") } else { s.to_string() };
-            if safe.contains(';') || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
+            if safe.contains(sep) || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
                 format!("\"{}\"", safe.replace('"', "\"\""))
             } else {
                 safe
             }
         };
-        let mut out = self.header.iter().map(|h| esc(h)).collect::<Vec<_>>().join(";");
+        let sep = sep.to_string();
+        let mut out = self.header.iter().map(|h| esc(h)).collect::<Vec<_>>().join(&sep);
         out.push('\n');
         for r in &self.rows {
-            out += &r.iter().map(|c| esc(c)).collect::<Vec<_>>().join(";");
+            out += &r.iter().map(|c| esc(c)).collect::<Vec<_>>().join(&sep);
             out.push('\n');
         }
         out
@@ -75,6 +86,15 @@ mod csv_tests {
     use super::Table;
 
     #[test]
+    fn natural_keys_keep_differently_written_numbers_apart() {
+        // trees and the parts list use the key as a map key: X1 and X01 are two strips
+        assert_ne!(super::natural_key("X1"), super::natural_key("X01"));
+        let mut v = vec!["X10", "X2", "X01", "X1"];
+        v.sort_by_cached_key(|s| super::natural_key(s));
+        assert_eq!(v, ["X01", "X1", "X2", "X10"]);
+    }
+
+    #[test]
     fn csv_quotes_record_separators_and_neutralizes_formula_text() {
         let t = Table {
             title: "test",
@@ -88,6 +108,16 @@ mod csv_tests {
             ],
         };
         assert_eq!(t.to_csv(), "Value\n'=1+1\n'  +SUM(A1:A2)\n\"'@HYPERLINK(\"\"x\"\")\"\n-12.5\n\"a\rb\"\n");
+    }
+
+    #[test]
+    fn csv_file_has_a_utf8_mark_and_the_chosen_separator() {
+        let t = Table { title: "test", header: vec!["Pos", "Description"], rows: vec![vec!["1".into(), "LED Ø 22mm, red".into()]] };
+        let semi = t.to_csv_file(false);
+        assert!(semi.starts_with('\u{feff}'));
+        assert_eq!(&semi['\u{feff}'.len_utf8()..], "Pos;Description\n1;LED Ø 22mm, red\n");
+        // with a comma separator a comma in a cell is quoted
+        assert_eq!(&t.to_csv_file(true)['\u{feff}'.len_utf8()..], "Pos,Description\n1,\"LED Ø 22mm, red\"\n");
     }
 
     #[test]

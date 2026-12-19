@@ -538,7 +538,7 @@ pub fn compute(p: &Project) -> Derived {
     let mut potentials: Vec<Potential> = vec![];
     let mut pot_of_pin = vec![0; np];
     let mut pin_order: Vec<usize> = (0..np).collect();
-    pin_order.sort_by_key(|&i| pin_sort_key(i));
+    pin_order.sort_by_cached_key(|&i| pin_sort_key(i));
     for &i in &pin_order {
         let r = pot.find(i);
         let pi = *root_to_pot.entry(r).or_insert_with(|| {

@@ -115,4 +115,4 @@ Also not yet tracked as gaps (user mentioned or seen in the guide): Cut / Paste 
 
 ## 6. Recently fixed – do not redo, but re-verify if you touch the code
 
-G1–G3, G6, G8, G12, G16, G24–G30, G32, G34, G44, G49–G55, G57–G59, and U21 (shapes and images in front of or behind the drawing, `docs/13_USER_ISSUE_LOG.md`). Their rows in the gap log name the test (`gNN_*`) and whether they were checked in the app. Re-run `cargo test` and `cargo run --example schematic_audit` after any change to `model.rs`, `engine.rs`, `reports.rs`, `listpages.rs` or `render.rs`.
+G1–G3, G6, G8, G12, G16, G24–G30, G32, G34, G44, G49–G55, G57–G59, and U21 (shapes and images in front of or behind the drawing, `docs/13_USER_ISSUE_LOG.md`). The production audit of Dec 2026 (BOM, terminal plan, ferrules, data safety, signal references, E³ import gaps) is in [20_PRODUCTION_AUDIT.md](20_PRODUCTION_AUDIT.md). Their rows in the gap log name the test (`gNN_*`) and whether they were checked in the app. Re-run `cargo test` and `cargo run --example schematic_audit` after any change to `model.rs`, `engine.rs`, `reports.rs`, `listpages.rs` or `render.rs`.

@@ -206,6 +206,12 @@ pub struct Summary {
     pub wires: usize,
     pub texts: usize,
     pub unmapped_nodes: usize,
+    /// devices without an E³ part: left out of the parts list, as E³ does
+    pub no_part: usize,
+    /// devices whose article number is the E³ part name (no ArticleNumber attribute)
+    pub article_from_part: usize,
+    /// devices whose part has no Supplier / Description attribute
+    pub no_description: usize,
 }
 
 // --- geometry -----------------------------------------------------------------------------
@@ -1020,7 +1026,8 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
                 sig_link: None,
                 // a terminal under its strip
                 parent: if r.term { strip_of_e3.get(&db.u(r.e3, 60)).copied() } else { None },
-                no_bom: has_attr(r.e3, "NotBOMRelevant"),
+                // a device without an E³ part (a sub-device such as Q1.MAIN) is no article
+                no_bom: has_attr(r.e3, "NotBOMRelevant") || (kind == CompKind::Device && !db.is(r.part, T_PART)),
                 origin: None,
             },
         );
@@ -1029,6 +1036,18 @@ pub fn import(file_name: &str, bytes: &[u8], lib: Library) -> Result<(Project, S
         }
         dev_of_e3.insert(r.e3, id);
         sum.devices += 1;
+        if kind == CompKind::Device {
+            if !db.is(r.part, T_PART) {
+                sum.no_part += 1;
+            } else {
+                if attr(r.part, "ArticleNumber").is_empty() {
+                    sum.article_from_part += 1;
+                }
+                if attr(r.part, "Description").is_empty() && attr(r.part, "Supplier").is_empty() {
+                    sum.no_description += 1;
+                }
+            }
+        }
         for (gi, &(y, _)) in r.gates.iter().enumerate() {
             let gid = p.alloc();
             let Some(y) = y else {

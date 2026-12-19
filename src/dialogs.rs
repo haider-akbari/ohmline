@@ -129,10 +129,10 @@ impl App {
                     if ui.button("Export this table as CSV…").clicked() {
                         let t = &tables[&tab];
                         #[cfg(target_arch = "wasm32")]
-                        crate::web::download(&format!("{}.csv", t.title), "text/csv", t.to_csv().as_bytes(), false);
+                        crate::web::download(&format!("{}.csv", t.title), "text/csv", t.to_csv_file(self.project.settings.csv_comma).as_bytes(), false);
                         #[cfg(not(target_arch = "wasm32"))]
                         if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).set_file_name(format!("{}.csv", t.title)).save_file() {
-                            if let Err(e) = crate::app::write_safely(&path, t.to_csv().as_bytes()) {
+                            if let Err(e) = crate::app::write_safely(&path, t.to_csv_file(self.project.settings.csv_comma).as_bytes()) {
                                 self.log(format!("E - {} not written: {e}", path.display()));
                             }
                         }
@@ -889,6 +889,14 @@ impl App {
                             changed |= ui.add(egui::TextEdit::singleline(&mut p.settings.sig_ref_suffix).desired_width(40.0).hint_text("suffix")).changed();
                             changed |= ui.checkbox(&mut p.settings.sig_ref_shorten, "Shorten on the same sheet").on_hover_text("A target on the same sheet leaves out structure and page (\".F4\")").changed();
                         });
+                        ui.end_row();
+                        ui.label("CSV separator");
+                        ui.horizontal(|ui| {
+                            changed |= ui.radio_value(&mut p.settings.csv_comma, false, "Semicolon ;").changed();
+                            changed |= ui.radio_value(&mut p.settings.csv_comma, true, "Comma ,").changed();
+                        })
+                        .response
+                        .on_hover_text("Choose what your spreadsheet program expects: ; in most European locales, , in English ones");
                         ui.end_row();
                         ui.label("Tree layout");
                         ui.horizontal(|ui| {
