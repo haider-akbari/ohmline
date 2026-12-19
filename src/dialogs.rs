@@ -959,7 +959,7 @@ impl App {
                                 changed |= ui.radio_value(&mut p.settings.verify_level, v, v.label()).changed();
                             }
                         })
-                        .on_hover_text("Release shows errors only, Development errors and warnings, Draft everything (G151)");
+                        .response.on_hover_text("Release shows errors only, Development errors and warnings, Draft everything (G151)");
                         ui.end_row();
                     });
                     ui.separator();
