@@ -65,6 +65,19 @@ enum SheetCmd {
     Highlight(Vec<Id>),
     /// G137 / G114: structure nodes
     Struct(StructCmd),
+    /// G117: Cut (true) / Copy of these sheets onto the tree clipboard
+    Clip(Vec<Id>, bool),
+    /// G132: Paste into an =HLA folder or after a sheet
+    Paste(Option<String>, Option<Id>),
+}
+
+/// G117 / G132: what Cut / Copy in a tree put on the tree's clipboard.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TreeClip {
+    /// sheets to copy (cut: to move) on Paste
+    Sheets { ids: Vec<Id>, cut: bool },
+    /// devices: Copy pastes unplaced copies, Cut moves them to the target's = / +
+    Devices { ids: Vec<Id>, cut: bool },
 }
 
 /// G137 / G114: what the structure-node dialog does.
@@ -147,6 +160,8 @@ pub(crate) enum SheetDrop {
 enum DevCmd {
     /// G137 / G114: structure nodes
     Struct(StructCmd),
+    /// G132: paste the tree clipboard's devices into this = / +
+    Paste(String, Option<String>),
     /// select a device or symbol in the tree (the Preview shows it), no jump
     Pick(TreePick),
     /// a folder that names no = / + picked: nothing stays picked (B8)
@@ -247,6 +262,10 @@ fn folder_menu(app: &App, r: &egui::Response, hla: &str, loc: Option<&str>, cmd:
         }
         if item(ui, "Rename", "F2", true) {
             *cmd = Some(DevCmd::RenameFolder(hla.to_string(), loc.map(str::to_string)));
+        }
+        // G132: devices cut / copied in this tree go into this folder's = / +
+        if item(ui, "Paste", "Ctrl+V", matches!(app.tree_clip, Some(TreeClip::Devices { .. }))) {
+            *cmd = Some(DevCmd::Paste(hla.to_string(), loc.map(str::to_string)));
         }
         ui.separator();
         if !hla.is_empty() {
@@ -521,6 +540,7 @@ impl App {
         let mut toggled_open: Option<Id> = None;
         let n_sel = self.sheet_sel.len();
         let has_hi = !self.hi_nets.is_empty() || !self.hi_gates.is_empty();
+        let has_clip = matches!(self.tree_clip, Some(TreeClip::Sheets { .. }));
         let dirty = if self.project.rev != self.saved_rev { "*" } else { "" };
 
         // ── =HLA folders (also those only devices or fields use), each with its sheets by
@@ -1036,9 +1056,20 @@ impl App {
                             cmd = Some(SheetCmd::Print(invoked_scope.clone()));
                         }
                         ui.separator();
-                        crate::menus::planned(ui, "Cut", "Shift+Delete");
+                        // G117 / G132: the tree clipboard
+                        if item(ui, "Cut", "Ctrl+X", !members.is_empty()) {
+                            cmd = Some(SheetCmd::Clip(members.clone(), true));
+                        }
                         crate::menus::planned(ui, "Cut External", "");
-                        crate::menus::planned(ui, "Copy", "Ctrl+C");
+                        if item(ui, "Copy", "Ctrl+C", !members.is_empty()) {
+                            cmd = Some(SheetCmd::Clip(members.clone(), false));
+                        }
+                        if item(ui, "Paste", "Ctrl+V", has_clip) {
+                            cmd = Some(match &node_hla {
+                                Some(h) => SheetCmd::Paste(Some(h.clone()), None),
+                                None => SheetCmd::Paste(None, members.last().copied()),
+                            });
+                        }
                         crate::menus::planned(ui, "Delete Forced", "");
                         crate::menus::planned(ui, "Lock Objects", "Ctrl+L");
                         // G117: a =HLA folder renames like F2; a sheet-code group or a sorted
@@ -1160,9 +1191,16 @@ impl App {
                             cmd = Some(SheetCmd::Print(invoked_scope.clone()));
                         }
                         ui.separator();
-                        crate::menus::planned(ui, "Cut", "Shift+Delete");
+                        if item(ui, "Cut", "Ctrl+X", true) {
+                            cmd = Some(SheetCmd::Clip(self.picked_tree_sheets(), true));
+                        }
                         crate::menus::planned(ui, "Cut External", "");
-                        crate::menus::planned(ui, "Copy", "Ctrl+C");
+                        if item(ui, "Copy", "Ctrl+C", true) {
+                            cmd = Some(SheetCmd::Clip(self.picked_tree_sheets(), false));
+                        }
+                        if item(ui, "Paste", "Ctrl+V", has_clip) {
+                            cmd = Some(SheetCmd::Paste(None, Some(id)));
+                        }
                         if item(ui, &format!("Delete{}", if sel_count > 1 { format!(" ({sel_count} sheets)") } else { String::new() }), "Delete", self.project.sheets.len() > 1) {
                             cmd = Some(SheetCmd::Delete);
                         }
@@ -1346,6 +1384,15 @@ impl App {
             }
             Some(SheetCmd::Highlight(ids)) => self.highlight_sheets(&ids),
             Some(SheetCmd::Struct(c)) => self.struct_cmd(c),
+            Some(SheetCmd::Clip(ids, cut)) => {
+                self.sheet_sel = ids.into_iter().collect();
+                self.tree_copy(cut);
+            }
+            Some(SheetCmd::Paste(hla, at)) => {
+                if let Some(clip) = self.tree_clip.clone() {
+                    self.tree_paste_to(clip, hla.map(|h| (h, None)), at);
+                }
+            }
             Some(SheetCmd::Open(id)) => self.goto_sheet(id),
             Some(SheetCmd::Close(id)) => self.close_sheet(id),
             Some(SheetCmd::CloseOthers(id)) => self.close_other_sheets(id),
@@ -2549,6 +2596,11 @@ impl App {
         let Some(cmd) = cmd else { return };
         match cmd {
             DevCmd::Struct(c) => self.struct_cmd(c),
+            DevCmd::Paste(h, l) => {
+                if let Some(clip) = self.tree_clip.clone() {
+                    self.tree_paste_to(clip, Some((h, l)), None);
+                }
+            }
             DevCmd::Rename(id) => self.tree_rename = Some(TreeRename::Device(id)),
             DevCmd::RenameFolder(h, l) => {
                 self.tree_rename = Some(match l {
@@ -2773,6 +2825,267 @@ impl App {
     /// Delete pressed while the Sheets, Devices or Signals tree has the focus (B8): the
     /// sheets or devices picked there, never the drawing's selection. Returns whether the key
     /// was for the tree (it always is while the tree has the focus).
+    /// The sheets the Sheets tree has picked, in project order.
+    fn picked_tree_sheets(&self) -> Vec<Id> {
+        if !self.sheet_sel.is_empty() {
+            self.project.sheets.iter().map(|s| s.id).filter(|id| self.sheet_sel.contains(id)).collect()
+        } else {
+            match self.tree_pick {
+                Some(TreePick::Sheet(id)) => vec![id],
+                _ => vec![],
+            }
+        }
+    }
+
+    /// The devices the Devices tree has picked.
+    fn picked_tree_devices(&self) -> Vec<Id> {
+        let mut ids: Vec<Id> = match self.tree_pick {
+            Some(TreePick::Device(id)) => vec![id],
+            Some(TreePick::Gate(g)) => self.project.gates.get(&g).map(|g| vec![g.device]).unwrap_or_default(),
+            _ => vec![],
+        };
+        for id in &self.dev_sel {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+        ids
+    }
+
+    /// G117: Ctrl+C / Ctrl+X in a tree: the picked sheets or devices go on the tree's
+    /// clipboard (nothing changes until Paste). True when something was taken.
+    pub(crate) fn tree_copy(&mut self, cut: bool) -> bool {
+        let what = if cut { "cut" } else { "copied" };
+        match self.left_tab {
+            LeftTab::Sheet => {
+                let all = self.picked_tree_sheets();
+                let ids: Vec<Id> = all.iter().copied().filter(|id| self.project.sheet(*id).map(|s| s.report.is_none()).unwrap_or(false)).collect();
+                if ids.len() < all.len() {
+                    self.log("W - Generated list sheets are not copied: insert them again from Tools ▸ Reports");
+                }
+                if ids.is_empty() {
+                    self.log("W - Pick the sheets to copy in the Sheets tree");
+                    return false;
+                }
+                self.log(format!("I - {} sheet(s) {what}: pick a sheet or an =HLA folder and paste (Ctrl+V)", ids.len()));
+                self.tree_clip = Some(TreeClip::Sheets { ids, cut });
+                self.tree_clip_sys = true;
+                true
+            }
+            LeftTab::Devices => {
+                let ids = self.picked_tree_devices();
+                if ids.is_empty() {
+                    self.log("W - Pick the devices to copy in the Devices tree");
+                    return false;
+                }
+                self.log(format!("I - {} device(s) {what}: pick an =HLA or +LOC folder and paste (Ctrl+V)", ids.len()));
+                self.tree_clip = Some(TreeClip::Devices { ids, cut });
+                self.tree_clip_sys = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// G132: Ctrl+V in a tree. Sheets: copies (or the cut sheets) go after the picked sheet,
+    /// into the picked =HLA folder, or to the end; they take its = / +. Devices: unplaced
+    /// copies (or the cut devices) go into the picked folder's = / +.
+    pub(crate) fn tree_paste(&mut self) {
+        let Some(clip) = self.tree_clip.clone() else {
+            self.log("I - Nothing to paste: Ctrl+C / Ctrl+X sheets or devices in the tree first");
+            return;
+        };
+        let folder = self.tree_folder.clone().filter(|f| f.0 == self.left_tab).map(|f| (f.1, f.2));
+        let at = self.picked_tree_sheets().last().copied();
+        self.tree_paste_to(clip, folder, at);
+    }
+
+    /// Paste the tree clipboard into this folder (=, +) or after this sheet.
+    pub(crate) fn tree_paste_to(&mut self, clip: TreeClip, folder: Option<(String, Option<String>)>, at: Option<Id>) {
+        match (clip, self.left_tab) {
+            (TreeClip::Sheets { ids, cut }, LeftTab::Sheet) => {
+                let ids: Vec<Id> = ids.into_iter().filter(|id| self.project.sheet(*id).is_some()).collect();
+                if ids.is_empty() {
+                    self.tree_clip = None;
+                    self.log("W - The copied sheets no longer exist");
+                    return;
+                }
+                // where: an =HLA folder, else after the picked sheet, else the end
+                let mut areas = std::collections::HashMap::new();
+                let target = match (&folder, at) {
+                    (Some((h, _)), _) => {
+                        areas.insert(format!("h{h}"), (h.clone(), None));
+                        SheetDrop::Folder(format!("h{h}"))
+                    }
+                    (None, Some(at)) => {
+                        let (h, l) = self.project.sheet(at).map(|s| (s.hla.clone(), s.loc.clone())).unwrap_or_default();
+                        let i = self.project.sheet_index(at);
+                        match self.project.sheets.get(i + 1).filter(|n| n.hla == h && n.loc == l && !ids.contains(&n.id)) {
+                            Some(next) => SheetDrop::Sheet(next.id),
+                            None => {
+                                areas.insert("paste".to_string(), (h, Some(l)));
+                                SheetDrop::Folder("paste".into())
+                            }
+                        }
+                    }
+                    (None, None) => SheetDrop::Project,
+                };
+                if cut {
+                    self.drop_sheets(ids, target, &areas);
+                    self.tree_clip = None;
+                    return;
+                }
+                self.checkpoint();
+                let depth = self.undo.len();
+                let Some(copies) = self.copy_sheets(&ids) else { return };
+                self.drop_sheets(copies.clone(), target, &areas);
+                // one undo step for copy and placement
+                self.undo.truncate(depth);
+                let names: Vec<String> = copies.iter().filter_map(|id| self.project.sheet(*id).map(|s| s.name.clone())).collect();
+                self.log(format!("I - {} sheet(s) pasted as {}", copies.len(), names.join(", ")));
+            }
+            (TreeClip::Devices { ids, cut }, LeftTab::Devices) => {
+                let Some((h, l)) = folder else {
+                    self.log("W - Pick the =HLA or +LOC folder to paste into");
+                    return;
+                };
+                let ids: Vec<Id> = ids.into_iter().filter(|id| self.project.devices.contains_key(id)).collect();
+                if cut {
+                    self.move_devices(&ids, &h, l.as_deref());
+                    self.tree_clip = None;
+                    return;
+                }
+                self.checkpoint();
+                let loc = l.clone().unwrap_or_default();
+                let mut names = vec![];
+                for id in &ids {
+                    let Some(src) = self.project.devices.get(id).cloned() else { continue };
+                    let Some(d) = self.project.create_device(&src.component, src.comp_version) else { continue };
+                    if let Some(dv) = self.project.devices.get_mut(&d) {
+                        dv.function = src.function.clone();
+                        dv.attributes = src.attributes.clone();
+                    }
+                    self.project.init_new_device(d, &h, &loc);
+                    names.push(self.project.designation(&self.project.devices[&d]));
+                }
+                if names.is_empty() {
+                    self.cancel_checkpoint();
+                    return;
+                }
+                self.project.touch();
+                self.log(format!("I - {} unplaced device(s) pasted: {}", names.len(), names.join(", ")));
+            }
+            (TreeClip::Sheets { .. }, _) => self.log("W - Sheets paste in the Sheets tree"),
+            (TreeClip::Devices { .. }, _) => self.log("W - Devices paste in the Devices tree"),
+        }
+    }
+
+    /// G132: copies of these sheets at the end of the project, with their drawing: fields,
+    /// symbols (new devices, as Paste makes them), connections, texts, shapes and images. No
+    /// undo step of its own; None (project back at the last checkpoint) when it fails.
+    pub(crate) fn copy_sheets(&mut self, ids: &[Id]) -> Option<Vec<Id>> {
+        let saved = (self.clipboard.clone(), self.clip_wires.clone(), self.clip_wire_ids.clone(), self.clip_sys, self.paste_macro.take(), std::mem::take(&mut self.paste_wires), self.cur_sheet);
+        let n_msgs = self.messages.len();
+        let mut out = vec![];
+        let mut ok = true;
+        for &src in ids {
+            let Some(s) = self.project.sheet(src).cloned() else { continue };
+            let id = self.project.alloc();
+            let mut ns = s.clone();
+            ns.id = id;
+            ns.name = match s.group_code() {
+                Some(code) => self.project.next_group_name(&code, None),
+                None => self.project.next_sheet_number(&s.hla, &s.loc),
+            };
+            self.project.sheets.push(ns);
+            if let Some(a) = self.project.sheet_attrs.get(&src).cloned() {
+                self.project.sheet_attrs.insert(id, a);
+            }
+            // fields first: pasted devices take the = / + of the field they land in
+            let fields: Vec<_> = self.project.fields.values().filter(|f| f.sheet == src).cloned().collect();
+            for mut f in fields {
+                f.id = self.project.alloc();
+                f.sheet = id;
+                self.project.fields.insert(f.id, f);
+            }
+            // symbols through the clipboard: new devices with fresh designations
+            let gates: Vec<Id> = self.project.gates.values().filter(|g| g.sheet == Some(src)).map(|g| g.id).collect();
+            if !gates.is_empty() && self.copy_gates(gates, None) {
+                let at = self.clipboard.first().and_then(|c| self.project.devices.get(&c.dev_key)).and_then(|_| {
+                    let c = &self.clipboard[0];
+                    self.project.gates.values().find(|g| g.device == c.dev_key && g.gate_no == c.gate_no && g.sheet == Some(src)).map(|g| [g.x, g.y])
+                });
+                self.clip_wires.clear();
+                self.cur_sheet = id;
+                let items = self.clipboard.clone();
+                if let Some(at) = at {
+                    let Some(map) = self.paste_items_map(at, &items) else {
+                        ok = false;
+                        break;
+                    };
+                    // a signal reference names its signal: the copy keeps that name
+                    for (old, new) in map {
+                        let Some(o) = self.project.devices.get(&old).cloned() else { continue };
+                        if self.project.device_comp(&o).map(|c| c.kind == CompKind::SignalRef).unwrap_or(false) {
+                            if let Some(d) = self.project.devices.get_mut(&new) {
+                                d.name = o.name.clone();
+                                d.sig_link = o.sig_link;
+                            }
+                        }
+                    }
+                }
+            }
+            // connections, texts, shapes, images as they are
+            let mut nmap = std::collections::HashMap::new();
+            let nodes: Vec<_> = self.project.nodes.values().filter(|n| n.sheet == src).cloned().collect();
+            for mut n in nodes {
+                let old = n.id;
+                n.id = self.project.alloc();
+                n.sheet = id;
+                nmap.insert(old, n.id);
+                self.project.nodes.insert(n.id, n);
+            }
+            let wires: Vec<_> = self.project.wires.values().filter(|w| w.sheet == src).cloned().collect();
+            for mut w in wires {
+                let (Some(a), Some(b)) = (nmap.get(&w.a), nmap.get(&w.b)) else { continue };
+                w.id = self.project.alloc();
+                w.sheet = id;
+                (w.a, w.b) = (*a, *b);
+                self.project.wires.insert(w.id, w);
+            }
+            let texts: Vec<_> = self.project.texts.values().filter(|t| t.sheet == src).cloned().collect();
+            for mut t in texts {
+                t.id = self.project.alloc();
+                t.sheet = id;
+                self.project.texts.insert(t.id, t);
+            }
+            let shapes: Vec<_> = self.project.shapes.values().filter(|t| t.sheet == src).cloned().collect();
+            for mut t in shapes {
+                t.id = self.project.alloc();
+                t.sheet = id;
+                self.project.shapes.insert(t.id, t);
+            }
+            let images: Vec<_> = self.project.images.values().filter(|t| t.sheet == src).cloned().collect();
+            for mut t in images {
+                t.id = self.project.alloc();
+                t.sheet = id;
+                self.project.images.insert(t.id, t);
+            }
+            out.push(id);
+        }
+        (self.clipboard, self.clip_wires, self.clip_wire_ids, self.clip_sys, self.paste_macro, self.paste_wires, self.cur_sheet) = saved;
+        self.clear_selection();
+        // the per-sheet copy / paste lines are noise here; keep warnings
+        let tail: Vec<String> = self.messages.drain(n_msgs.min(self.messages.len())..).filter(|m| !m.starts_with("I - ")).collect();
+        self.messages.extend(tail);
+        if !ok {
+            return None;
+        }
+        self.project.touch();
+        self.refresh();
+        Some(out)
+    }
+
     pub(crate) fn tree_delete_key(&mut self) -> bool {
         if self.tree_folder.as_ref().map(|f| f.0 == self.left_tab).unwrap_or(false) {
             self.log("W - Delete removes sheets and devices, not folders: pick them in the folder");

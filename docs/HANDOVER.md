@@ -4,12 +4,12 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 
 ## Current work in progress
 
-- Step 3 of the work list (PR open, not merged): G137 stored =HLA / +LOC nodes (empty folders, New Assignment / New Location, Delete Empty Node) and G114 Structure Node Properties (description, attributes). Lock Structure, Group Objects and Search Configuration (rest of G114) stay open.
-- Known gaps from PR #68: pin signal names kept by Unconnect Keep Signal are not shown in the UI; G82 only relabelled; sheet menu has no Terminal Table; desktop app not tried.
+- Step 4 (PR open, not merged): tree clipboard. Ctrl+X / C / V (and the menus) in the Sheets tree copy or move sheets; a copy brings its whole drawing with new devices. In the Devices tree, Copy pastes unplaced copies into a folder, Cut moves devices. Open: Paste Extended, Cut External, the drawing clipboard for texts / shapes / images / fields.
+- Known gaps from PR #68: kept pin signal names are not shown in the UI; G82 only relabelled; desktop app not tried.
 
 ## State of `main`
 
-- Head: `41f0882`, the merge of PR #68 (step 2 of the work list). CI passed.
+- Head: `90f665a`, the merge of PR #69 (step 3). CI passed.
 
 ## Delivered recently
 
@@ -21,6 +21,7 @@ Updated 18 Dec 2026. This note is for whoever picks Ohmline up next, a person or
 | #65 | Two audits against the E³ help, merged into one register: doc 18 (menus and context menus, G75–G136) and doc 19 (project window, B8 and G137–G149) |
 | #65 | Fixes: B8 (Delete / Ctrl+C / X / V in a focused tree no longer hit the drawing), G140 (delete query with "Don't show again"), G142 (device Delete for unplaced devices), G138 (folder Open / Close all its sheets), G117 folder part (Rename on =HLA folders, Highlight, Reset Highlight), G139 (new sheet number per =HLA / +LOC) |
 | #66, #67 | Menu audit folded into #65; this handover note |
+| #69 | Step 3: stored =HLA / +LOC nodes, Structure Node Properties (G137, G114 part) |
 | #68 | Step 2: empty menu containers, Keep / Delete Signals, Align objects, multi-selection, report dispatch, command scope, honest export labels (G75–G81, G83, G103) |
 | #68 (open WIP) | G75–G83 / G103 menu and selection corrections; invoked-object scoping and empty-scope warnings under G81. Native/web CI green at `1ef3137`; interactive frontend verification pending. |
 
@@ -39,7 +40,7 @@ Other open items in doc 11: G18 (BOM sheet layout of the E³ template), G19 (par
 
 ## Next
 
-Merge step 3, then step 4: tree Cut / Copy / Paste of sheets, folders and devices (G84, G117, G132), which can now use the stored structure nodes.
+Merge step 4, then step 5: the P1 reuse slice of doc 18 §7 (G82, G85–G89, G92, G96, G98, G100, G105, G123, G134, G136, G143).
 
 ## Decisions already made
 

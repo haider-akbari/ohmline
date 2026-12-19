@@ -28,10 +28,10 @@ DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
     "src/menus.rs": (69, 65),
-    "src/trees.rs": (71, 24),
+    "src/trees.rs": (67, 23),
     "src/panels.rs": (4, 4),
 }
-EXPECTED_TOTAL = (144, 86)
+EXPECTED_TOTAL = (140, 85)
 EXPECTED_EMPTY = (0, 0)
 EXPECTED_ACTIVE = 55
 EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 1}
@@ -39,7 +39,7 @@ EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
     ("src/menus.rs", "menu_bar"): (61, 60),
     ("src/menus.rs", "e3_context_menu"): (8, 8),
-    ("src/trees.rs", "flatten"): (47, 21),
+    ("src/trees.rs", "flatten"): (43, 19),
     ("src/trees.rs", "device_menu"): (10, 10),
     ("src/trees.rs", "strip_node"): (14, 9),
     ("src/panels.rs", "signal_row"): (4, 4),
@@ -179,7 +179,6 @@ LABEL_ISSUES = {
     "Workspace Configurations...": "G97",
     "Cut": "G117",
     "Cut External": "G117",
-    "Copy": "G117",
     "Delete Forced": "G117",
 }
 
@@ -600,6 +599,9 @@ def extract_calls(file: str, original: str, masked: str, menus: list[Span], arms
 
 
 def active_issue(file: str, function: str, label: str) -> str | None:
+    # the Sheets / Devices tree clipboard is wired (G117 / G132 tree part, fixed)
+    if file == "src/trees.rs" and function in ("flatten", "folder_menu") and label in ("Cut", "Copy", "Paste"):
+        return None
     # Do not turn healthy global commands into gaps merely because a related
     # tree/canvas command has a scope or wiring problem.
     if label == "Highlight all symbols":
