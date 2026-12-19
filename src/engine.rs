@@ -834,19 +834,25 @@ pub fn sig_paired(p: &Project, id: Id) -> bool {
     })
 }
 
-/// "Connect to": the references of the other direction that have no partner yet, as
-/// (device, "signal  page.column") sorted by page.
-pub fn sig_connect_candidates(p: &Project, id: Id) -> Vec<(Id, String)> {
+/// "Connect to": the references of the other direction, as (device, "signal  page.column")
+/// sorted by page. `only_free` keeps those without a partner yet (E³'s "Show only not
+/// referred references"); otherwise the referred ones are listed too, marked "(connected)".
+pub fn sig_connect_candidates(p: &Project, id: Id, only_free: bool) -> Vec<(Id, String)> {
     let Some(d) = p.devices.get(&id) else { return vec![] };
     let Some(dir) = sig_dir(p, d) else { return vec![] };
     let mut v: Vec<(usize, Id, String)> = p
         .devices
         .values()
-        .filter(|o| o.id != id && sig_dir(p, o).map(|x| x != dir).unwrap_or(false) && !sig_paired(p, o.id))
+        .filter(|o| o.id != id && sig_dir(p, o).map(|x| x != dir).unwrap_or(false))
         .filter_map(|o| {
+            let paired = sig_paired(p, o.id);
+            if only_free && paired {
+                return None;
+            }
             let g = p.gates.values().find(|g| g.device == o.id && g.sheet.is_some())?;
             let name = if o.name.is_empty() { "(no signal yet)".to_string() } else { o.name.clone() };
-            Some((p.sheet_index(g.sheet.unwrap()), o.id, format!("{name}   {}", gate_ref(p, g, None))))
+            let mark = if paired { "   (connected)" } else { "" };
+            Some((p.sheet_index(g.sheet.unwrap()), o.id, format!("{name}   {}{mark}", gate_ref(p, g, None))))
         })
         .collect();
     v.sort();
@@ -1026,8 +1032,25 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
     if other.is_empty() {
         other = same.iter().filter(|e| e.4 != Some(dir) && e.3.id != g.id).map(|e| e.3).collect();
     }
+    let me = same.iter().position(|e| e.3.id == g.id);
     let picked: Vec<&GateInst> = if !other.is_empty() {
-        other
+        match (p.settings.sig_ref_type, me) {
+            (SigRefType::AutoPointToPoint, Some(me)) => {
+                let opp = |e: &&(usize, i64, i64, &GateInst, Option<SigDir>)| e.4 != Some(dir);
+                // a pair linked with Connect to stays together
+                let linked = same.iter().filter(opp).find(|e| {
+                    let d = &p.devices[&e.3.device];
+                    d.sig_link == Some(dev.id) || dev.sig_link == Some(d.id)
+                });
+                let one = linked.or_else(|| match dir {
+                    // a source names the next destination, a destination the source before it
+                    SigDir::To => same[me + 1..].iter().find(opp).or_else(|| same[..me].iter().find(opp)),
+                    SigDir::From => same[..me].iter().rev().find(opp).or_else(|| same[me + 1..].iter().rev().find(opp)),
+                });
+                one.map(|e| vec![e.3]).unwrap_or(other)
+            }
+            _ => other,
+        }
     } else {
         // chain through the references on other sheets
         let pages: Vec<&GateInst> = same.iter().map(|e| e.3).filter(|x| x.sheet != g.sheet || x.id == g.id).collect();
@@ -1037,18 +1060,41 @@ pub fn signal_ref_targets(p: &Project, g: &GateInst) -> String {
         }
         vec![pages[(me + 1) % pages.len()]]
     };
-    // a reference on this same sheet leaves the page out: ".F4"
-    let short = |x: &GateInst| {
-        let r = gate_ref(p, x, g.sheet);
-        match (x.sheet == g.sheet, r.rfind('/').and_then(|k| r[k..].find('.').map(|i| k + i))) {
-            (true, Some(i)) => r[i..].to_string(),
-            _ => r,
-        }
-    };
+    let short = |x: &GateInst| sig_ref_text(p, x, g.sheet);
     let mut refs: Vec<(usize, String)> = picked.into_iter().map(|x| (p.sheet_index(x.sheet.unwrap()), short(x))).collect();
     refs.sort();
     refs.dedup();
     refs.into_iter().map(|r| r.1).collect::<Vec<_>>().join(" ")
+}
+
+/// One target of a signal reference as the settings write it: the standard `/page.cell`
+/// (".cell" on the same sheet), or the Reference Format with its placeholders, between the
+/// prefix and suffix.
+pub fn sig_ref_text(p: &Project, x: &GateInst, from_sheet: Option<Id>) -> String {
+    let Some(sid) = x.sheet else { return String::new() };
+    let st = &p.settings;
+    let same = from_sheet == Some(sid) && st.sig_ref_shorten;
+    let body = if st.sig_ref_format.trim().is_empty() {
+        let r = gate_ref(p, x, from_sheet);
+        // a reference on this same sheet leaves the page out: ".F4"
+        match (same, r.rfind('/').and_then(|k| r[k..].find('.').map(|i| k + i))) {
+            (true, Some(i)) => r[i..].to_string(),
+            _ => r,
+        }
+    } else {
+        let Some(sheet) = p.sheet(sid) else { return String::new() };
+        let grid = p.sheet_grid(sid);
+        let at = [x.x, x.y];
+        let (hla, loc, page) = if same { ("", "", "") } else { (sheet.hla.as_str(), sheet.loc.as_str(), sheet.name.as_str()) };
+        st.sig_ref_format
+            .replace("{hla}", hla)
+            .replace("{loc}", loc)
+            .replace("{page}", page)
+            .replace("{row}", &grid.row_of(at[1]))
+            .replace("{col}", &grid.column_of(at[0]).to_string())
+            .replace("{cell}", &p.cell_ref(sid, at))
+    };
+    format!("{}{}{}", st.sig_ref_prefix, body, st.sig_ref_suffix)
 }
 
 // ───────────────────────────── numbering ─────────────────────────────
@@ -3418,6 +3464,77 @@ mod tests {
         for g in p.gates.values().filter(|g| refs.contains(&g.device) && g.sheet.is_some()) {
             assert_eq!(signal_ref_targets(&p, g), "", "{g:?}");
         }
+    }
+
+    /// Four sheets: TO on the first, FROM on the second, TO on the third, FROM on the fourth,
+    /// all of signal SIGX. Returns the project and the four gates in that order.
+    fn four_sigx_refs() -> (Project, [GateInst; 4]) {
+        let lib = crate::seed::library();
+        let mut p = crate::seed::demo_project(&lib);
+        let mut gs = vec![];
+        for (i, comp) in ["SIG-OUT", "SIG-IN", "SIG-OUT", "SIG-IN"].iter().enumerate() {
+            let sh = p.add_sheet(&format!("9{}", i + 1), "refs", DocType::Schematic);
+            assert!(p.import_component(&lib, comp, 1));
+            let dev = p.create_device(comp, 1).unwrap();
+            let d = p.devices.get_mut(&dev).unwrap();
+            d.name = "SIGX".into();
+            d.sig_auto = false;
+            let gid = p.device_gates(dev)[0].id;
+            let g = p.gates.get_mut(&gid).unwrap();
+            g.sheet = Some(sh);
+            g.x = 100.0 + 40.0 * i as f32;
+            g.y = 60.0;
+            gs.push(g.clone());
+        }
+        p.touch();
+        (p, [gs[0].clone(), gs[1].clone(), gs[2].clone(), gs[3].clone()])
+    }
+
+    #[test]
+    fn signal_reference_type_point_to_point_names_one_partner_in_page_order() {
+        let (mut p, [to1, from1, to2, from2]) = four_sigx_refs();
+        let r = |p: &Project, g: &GateInst| sig_ref_text(p, g, None);
+        // auto star: an outgoing reference lists every incoming one
+        assert_eq!(signal_ref_targets(&p, &to1), format!("{} {}", r(&p, &from1), r(&p, &from2)));
+        p.settings.sig_ref_type = SigRefType::AutoPointToPoint;
+        assert_eq!(signal_ref_targets(&p, &to1), r(&p, &from1));
+        assert_eq!(signal_ref_targets(&p, &to2), r(&p, &from2));
+        assert_eq!(signal_ref_targets(&p, &from1), r(&p, &to1));
+        assert_eq!(signal_ref_targets(&p, &from2), r(&p, &to2));
+        // a pair linked with Connect to stays together
+        p.devices.get_mut(&from2.device).unwrap().sig_link = Some(to1.device);
+        assert_eq!(signal_ref_targets(&p, &from2), r(&p, &to1));
+    }
+
+    #[test]
+    fn signal_reference_format_fills_placeholders_between_prefix_and_suffix() {
+        let (mut p, [to1, from1, _, _]) = four_sigx_refs();
+        let standard = signal_ref_targets(&p, &from1);
+        assert!(standard.starts_with("/91."), "{standard}");
+        p.settings.sig_ref_format = "{page}-{col}".into();
+        p.settings.sig_ref_prefix = "(".into();
+        p.settings.sig_ref_suffix = ")".into();
+        p.settings.sig_ref_type = SigRefType::AutoPointToPoint;
+        let col = p.sheet_grid(to1.sheet.unwrap()).column_of(to1.x);
+        assert_eq!(signal_ref_targets(&p, &from1), format!("(91-{col})"));
+        // on the same sheet the page is left out, unless Shorten is off
+        assert_eq!(sig_ref_text(&p, &to1, to1.sheet), format!("(-{col})"));
+        p.settings.sig_ref_shorten = false;
+        assert_eq!(sig_ref_text(&p, &to1, to1.sheet), format!("(91-{col})"));
+        // a project without these settings saves none of them
+        let json = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!json.contains("sig_ref"), "{json}");
+    }
+
+    #[test]
+    fn connect_to_lists_referred_references_only_when_asked() {
+        let (p, [to1, _, _, _]) = four_sigx_refs();
+        // both incoming references already have a partner by name
+        let sigx = |v: Vec<(Id, String)>| v.into_iter().filter(|c| c.1.starts_with("SIGX")).collect::<Vec<_>>();
+        assert!(sigx(sig_connect_candidates(&p, to1.device, true)).is_empty());
+        let all = sigx(sig_connect_candidates(&p, to1.device, false));
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all.iter().all(|c| c.1.ends_with("(connected)")), "{all:?}");
     }
 
     #[test]

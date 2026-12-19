@@ -1028,7 +1028,7 @@ impl App {
             _ => "Signal FROM: the signal comes from another page",
         }).strong());
         ui.add_space(4.0);
-        let cands = engine::sig_connect_candidates(&self.project, id);
+        let cands = engine::sig_connect_candidates(&self.project, id, !self.sig_show_referred);
         let mut connect: Option<Id> = None;
         egui::Grid::new("sigref").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             let d = self.project.devices.get_mut(&id).unwrap();
@@ -1058,8 +1058,10 @@ impl App {
             ui.end_row();
             ui.label("Connect to:");
             let none = match dir {
-                Some(SigDir::To) => "(no unconnected FROM reference)",
-                _ => "(no unconnected TO reference)",
+                Some(SigDir::To) if !self.sig_show_referred => "(no unconnected FROM reference)",
+                _ if !self.sig_show_referred => "(no unconnected TO reference)",
+                Some(SigDir::To) => "(no FROM reference)",
+                _ => "(no TO reference)",
             };
             ui.add_enabled_ui(!cands.is_empty(), |ui| {
                 egui::ComboBox::from_id_salt("sig_connect").width(260.0).selected_text(if cands.is_empty() { none } else { "choose…" }).show_ui(ui, |ui| {
@@ -1070,6 +1072,10 @@ impl App {
                     }
                 });
             });
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut self.sig_show_referred, "Also list references that already have a partner")
+                .on_hover_text("Off: only references without a partner (E³'s \"Show only not referred references\"). Choosing a connected one moves it here.");
             ui.end_row();
             ui.label("References:");
             let g = self.project.gates.values().find(|g| g.device == id && g.sheet.is_some()).cloned();
