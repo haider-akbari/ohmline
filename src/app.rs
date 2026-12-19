@@ -417,6 +417,8 @@ pub struct App {
     pub(crate) sig_name: Option<SigNameDlg>,
     /// Devices tree ▸ strip ▸ Sort Terminals…
     pub(crate) sort_strip: Option<SortStripDlg>,
+    /// Insert ▸ Attribute Text… (G93)
+    pub(crate) attr_text: Option<AttrTextDlg>,
     pub(crate) search: String,
     pub(crate) show_coords: bool,
     pub(crate) coord: [f32; 2],
@@ -766,6 +768,7 @@ impl App {
             sig_pins: None,
             sig_name: None,
             sort_strip: None,
+            attr_text: None,
             search: String::new(),
             show_coords: false,
             coord: [0.0, 0.0],
@@ -2018,6 +2021,44 @@ impl App {
         self.project.touch();
     }
 
+    /// G93: Insert ▸ Attribute Text…: the selected symbol's device when one is selected.
+    pub(crate) fn open_attr_text(&mut self) {
+        let owner = match self.sel {
+            Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| AttrTextOf::Device(g.device)).unwrap_or(AttrTextOf::Sheet),
+            _ => AttrTextOf::Sheet,
+        };
+        self.attr_text = Some(AttrTextDlg { owner, pick: 0, show_name: false });
+    }
+
+    /// G93: place the chosen Attribute Text beside the selected symbol (else at the pointer)
+    /// and select it, so it can be moved straight away. Returns the new text.
+    pub(crate) fn place_attr_text(&mut self, dlg: &AttrTextDlg) -> Option<Id> {
+        let choices = attr_text_choices(&self.project, self.cur_sheet, dlg.owner);
+        let (name, token) = choices.get(dlg.pick)?.clone();
+        if self.project.sheet(self.cur_sheet).is_none() {
+            return None;
+        }
+        let at = match (dlg.owner, self.sel) {
+            (AttrTextOf::Device(_), Some(Sel::Gate(g))) => self.project.gates.get(&g).map(|g| [g.x + 8.0, g.y - 6.0]),
+            _ => None,
+        }
+        .or(self.mouse_mm)
+        .unwrap_or([40.0, 40.0]);
+        self.checkpoint();
+        let id = self.project.alloc();
+        let text = if dlg.show_name { format!("{name}={token}") } else { token };
+        let owner = match dlg.owner {
+            AttrTextOf::Device(d) => Some(d),
+            _ => None,
+        };
+        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: at[0], y: at[1], h: self.text_h, text, style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner });
+        self.project.touch();
+        self.clear_selection();
+        self.sel = Some(Sel::Text(id));
+        self.log(format!("I - Attribute text {name} placed"));
+        Some(id)
+    }
+
     /// Edit ▸ Replace… ▸ Replace All: one undo step for every text changed.
     pub(crate) fn replace_texts(&mut self) -> usize {
         let find = self.replace_find.clone();
@@ -2323,7 +2364,7 @@ impl App {
             }
         }
         for t in self.project.texts.values().filter(|t| t.sheet == self.cur_sheet) {
-            let (lo, hi) = crate::input::text_box(t);
+            let (lo, hi) = crate::input::text_box(&self.project, t);
             if mm[0] >= lo[0] && mm[0] <= hi[0] && mm[1] >= lo[1] - 0.3 && mm[1] <= hi[1] + 0.3 {
                 return Some(Sel::Text(t.id));
             }
@@ -3128,7 +3169,7 @@ impl App {
             }
             Some(Sel::Text(t)) => {
                 if let Some(tx) = self.project.texts.get(&t) {
-                    let (lo, hi) = crate::input::text_box(tx);
+                    let (lo, hi) = crate::input::text_box(&self.project, tx);
                     pen.rect(lo, hi, 0.2, SEL, None);
                 }
             }
@@ -4441,6 +4482,57 @@ mod tests {
     }
 
     #[test]
+    fn g93_attribute_text_shows_live_device_sheet_and_project_values() {
+        use super::{attr_text_choices, AttrTextDlg, AttrTextOf};
+        let ctx = eframe::egui::Context::default();
+        let mut app = super::App::new(&ctx, None, None);
+        let s = app.project.sheets.iter().find(|s| s.name == "1").unwrap().id;
+        app.goto_sheet(s);
+        let g = app.project.gates.values().find(|g| g.sheet == Some(s) && app.project.devices.contains_key(&g.device)).unwrap().id;
+        let dev = app.project.gates[&g].device;
+        app.project.devices.get_mut(&dev).unwrap().attributes.insert("Rated current".into(), "9 A".into());
+        app.sel = Some(super::Sel::Gate(g));
+        // the dialog starts on the selected symbol's device and offers its attributes
+        app.open_attr_text();
+        let mut dlg: AttrTextDlg = app.attr_text.take().unwrap();
+        assert_eq!(dlg.owner, AttrTextOf::Device(dev));
+        let choices = attr_text_choices(&app.project, s, dlg.owner);
+        dlg.pick = choices.iter().position(|c| c.0 == "Rated current").expect("device attribute offered");
+        dlg.show_name = true;
+        let id = app.place_attr_text(&dlg).unwrap();
+        assert_eq!(app.sel, Some(super::Sel::Text(id)), "selected to move it");
+        let shown = |app: &super::App| crate::render::free_text_string(&app.project, &app.project.texts[&id]);
+        assert_eq!(shown(&app), "Rated current=9 A");
+        // it follows the attribute, also in the exported drawing
+        app.project.devices.get_mut(&dev).unwrap().attributes.insert("Rated current".into(), "12 A".into());
+        assert_eq!(shown(&app), "Rated current=12 A");
+        app.refresh();
+        assert!(crate::drawexport::sheet_svg(&app.project, &app.derived, s).contains("Rated current=12 A"));
+        // designation and a device that is gone
+        let des = app.project.designation(&app.project.devices[&dev]);
+        app.project.texts.get_mut(&id).unwrap().text = "{dev} / {dattr:Missing}".into();
+        assert_eq!(shown(&app), format!("{des} / "));
+        app.project.texts.get_mut(&id).unwrap().owner = Some(999_999);
+        assert_eq!(shown(&app), " / ");
+        // sheet and project owners use the title-block placeholders
+        let sheet_choices = attr_text_choices(&app.project, s, AttrTextOf::Sheet);
+        assert!(sheet_choices.iter().any(|c| c.1 == "{page}"));
+        app.project.attributes.insert("Customer".into(), "ACME".into());
+        let proj = attr_text_choices(&app.project, s, AttrTextOf::Project);
+        let k = proj.iter().position(|c| c.1 == "{attr:Customer}").unwrap();
+        app.sel = None;
+        let pid = app.place_attr_text(&AttrTextDlg { owner: AttrTextOf::Project, pick: k, show_name: false }).unwrap();
+        assert_eq!(crate::render::free_text_string(&app.project, &app.project.texts[&pid]), "ACME");
+        assert!(app.project.texts[&pid].owner.is_none());
+        // a plain text with no placeholder is unchanged; one undo removes the placed text
+        app.do_undo();
+        assert!(!app.project.texts.contains_key(&pid));
+        // saved and loaded with its owner
+        let back: crate::model::Project = serde_json::from_str(&serde_json::to_string(&app.project).unwrap()).unwrap();
+        assert_eq!(back.texts[&id].owner, Some(999_999));
+    }
+
+    #[test]
     fn sort_terminals_orders_a_strip_without_renaming_unless_asked() {
         use crate::model::StripSort;
         let ctx = eframe::egui::Context::default();
@@ -5649,7 +5741,7 @@ mod tests {
         // a text: eight handles; dragging the right edge sets a box the text wraps in
         let id = app.project.alloc();
         let style = TextStyle { font: TextFont::Mono, bold: true, italic: true, underline: true, color: Some([200, 0, 0]), ..Default::default() };
-        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false });
+        app.project.texts.insert(id, FreeText { id, sheet, x: 50.0, y: 50.0, h: 2.5, text: "Pump room".into(), style, w: 0.0, bh: 0.0, vertical: false, owner: None });
         app.clear_selection();
         app.sel = Some(Sel::Text(id));
         let hs = app.selection_handles();
@@ -6175,7 +6267,7 @@ mod tests {
         let sheet = app.project.add_sheet("T", "t", crate::model::DocType::Schematic);
         app.cur_sheet = sheet;
         let t = app.project.alloc();
-        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        app.project.texts.insert(t, FreeText { id: t, sheet, x: 20.0, y: 20.0, h: 2.5, text: "NOTE".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
         let id = app.project.alloc();
         let style = ShapeStyle { fill: Some([255, 255, 0]), ..Default::default() };
         app.project.shapes.insert(id, SheetShape { id, sheet, kind: ShapeKind::Rect, pts: vec![[10.0, 10.0], [50.0, 50.0]], style, layer: Default::default() });
@@ -6568,7 +6660,7 @@ mod tests {
 
         // A mixed selection is included in zoom but never silently ignored by gate-only commands.
         let text = app.project.alloc();
-        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false });
+        app.project.texts.insert(text, FreeText { id: text, sheet, x: 500.0, y: 500.0, h: 2.5, text: "FAR".into(), style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: None });
         app.extra_texts = vec![text];
         let pin = app.derived.pins.iter().position(|pin| pin.gate == g1).unwrap();
         let potential = app.derived.pot_of_pin[pin];
@@ -7172,4 +7264,51 @@ pub(crate) struct SortStripDlg {
     pub how: crate::model::StripSort,
     pub renumber: bool,
     pub start: u32,
+}
+
+/// G93: whose attribute an Attribute Text shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AttrTextOf {
+    Device(Id),
+    Sheet,
+    Project,
+}
+
+/// G93: Insert ▸ Attribute Text…: owner, chosen attribute (label, placeholder) and NAME=VALUE.
+#[derive(Clone, Debug)]
+pub(crate) struct AttrTextDlg {
+    pub owner: AttrTextOf,
+    pub pick: usize,
+    pub show_name: bool,
+}
+
+/// G93: the attributes an owner offers, as (name shown, placeholder written into the text).
+pub(crate) fn attr_text_choices(p: &crate::model::Project, sheet: Id, owner: AttrTextOf) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = vec![];
+    match owner {
+        AttrTextOf::Device(id) => {
+            v.extend([("Designation", "{dev}"), ("Function", "{function}"), ("Article number", "{article}"), ("Description", "{description}")].map(|(a, b)| (a.to_string(), b.to_string())));
+            if let Some(d) = p.devices.get(&id) {
+                let mut names: std::collections::BTreeSet<String> = d.attributes.keys().cloned().collect();
+                if let Some(c) = p.device_comp(d) {
+                    names.extend(c.attributes.keys().cloned());
+                }
+                v.extend(names.into_iter().map(|n| (n.clone(), format!("{{dattr:{n}}}"))));
+            }
+        }
+        AttrTextOf::Sheet => {
+            v.extend(
+                [("Sheet", "{sheet}"), ("Title", "{title}"), ("Page", "{page}"), ("Pages", "{pages}"), ("Date", "{date}"), ("Issue", "{issue}"), ("Drawn by", "{drawn_by}"), ("=HLA", "{hla}"), ("+LOC", "{loc}"), ("Revision", "{revision}")]
+                    .map(|(a, b)| (a.to_string(), b.to_string())),
+            );
+            if let Some(a) = p.sheet_attrs.get(&sheet) {
+                v.extend(a.iter().map(|x| (x.name.clone(), format!("{{sattr:{}}}", x.name))));
+            }
+        }
+        AttrTextOf::Project => {
+            v.extend([("Project name", "{project}"), ("Order number", "{order}")].map(|(a, b)| (a.to_string(), b.to_string())));
+            v.extend(p.attributes.keys().map(|n| (n.clone(), format!("{{attr:{n}}}"))));
+        }
+    }
+    v
 }

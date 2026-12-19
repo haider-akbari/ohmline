@@ -27,17 +27,17 @@ ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs/18_E3_MENU_CONTEXT_GAP_LOG.md"
 SOURCES = ("src/menus.rs", "src/trees.rs", "src/panels.rs")
 EXPECTED = {
-    "src/menus.rs": (65, 61),
+    "src/menus.rs": (64, 60),
     "src/trees.rs": (61, 21),
     "src/panels.rs": (3, 3),
 }
-EXPECTED_TOTAL = (129, 78)
+EXPECTED_TOTAL = (128, 77)
 EXPECTED_EMPTY = (0, 0)
 EXPECTED_ACTIVE = 55
 EXPECTED_ACTIVE_BY_FILE = {"src/menus.rs": 31, "src/trees.rs": 23, "src/panels.rs": 1}
 EXPECTED_REFERENCE = 26
 EXPECTED_FUNCTIONS = {
-    ("src/menus.rs", "menu_bar"): (57, 56),
+    ("src/menus.rs", "menu_bar"): (56, 55),
     ("src/menus.rs", "e3_context_menu"): (8, 8),
     ("src/trees.rs", "flatten"): (37, 17),
     ("src/trees.rs", "device_menu"): (10, 10),
@@ -101,7 +101,6 @@ LABEL_ISSUES = {
     "Adjust Segment Length": "G106",
     "Assembly Properties...": "G93",
     "Assign Options...": "G88",
-    "Attribute Text...": "G93",
     "Block...": "G135",
     "Cable Duct...": "G91",
     "Cable...": "G89",

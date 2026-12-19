@@ -860,7 +860,7 @@ impl App {
         }
         for tid in &objects.texts {
             if let Some(t) = self.project.texts.get(tid) {
-                let (a, b) = text_box(t);
+                let (a, b) = text_box(&self.project, t);
                 add_bounds(a, b);
             }
         }
@@ -1924,7 +1924,7 @@ impl App {
                         self.checkpoint();
                         let id = self.project.alloc();
                         let g = self.project.settings.grid_mm;
-                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false });
+                        self.project.texts.insert(id, FreeText { id, sheet: self.cur_sheet, x: snap(mm[0], g / 2.0), y: snap(mm[1], g / 2.0), h: self.text_h, text: "Text".into(), style: self.text_style, w: 0.0, bh: 0.0, vertical: false, owner: None });
                         self.project.touch();
                         self.sel = Some(Sel::Text(id));
                         self.props = Some(Props::Text(id));
@@ -2753,6 +2753,64 @@ impl App {
                 self.sig_pins = Some(dlg);
             }
         }
+        if let Some(mut dlg) = self.attr_text.take() {
+            use crate::app::AttrTextOf;
+            let mut open = true;
+            let (mut ok, mut cancel) = (false, false);
+            let sel_dev = match self.sel {
+                Some(Sel::Gate(g)) => self.project.gates.get(&g).map(|g| g.device),
+                _ => None,
+            };
+            let dev_id = match dlg.owner {
+                AttrTextOf::Device(d) => Some(d),
+                _ => sel_dev,
+            };
+            let choices = crate::app::attr_text_choices(&self.project, self.cur_sheet, dlg.owner);
+            crate::dialog::Dialog::new("Attribute Text").open(&mut open).default_width(380.0).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Of");
+                    let before = dlg.owner;
+                    if let Some(d) = dev_id {
+                        let label = self.project.devices.get(&d).map(|x| format!("Device {}", self.project.designation(x))).unwrap_or_default();
+                        ui.radio_value(&mut dlg.owner, AttrTextOf::Device(d), label);
+                    }
+                    ui.radio_value(&mut dlg.owner, AttrTextOf::Sheet, "Sheet");
+                    ui.radio_value(&mut dlg.owner, AttrTextOf::Project, "Project");
+                    if dlg.owner != before {
+                        dlg.pick = 0;
+                    }
+                });
+                if dev_id.is_none() {
+                    ui.label("Select a symbol first to show one of its device's attributes.");
+                }
+                let shown = choices.get(dlg.pick).map(|c| c.0.clone()).unwrap_or_default();
+                egui::ComboBox::from_label("Attribute").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                    for (i, (name, _)) in choices.iter().enumerate() {
+                        ui.selectable_value(&mut dlg.pick, i, name);
+                    }
+                });
+                ui.checkbox(&mut dlg.show_name, "Show the name too (NAME=VALUE)");
+                if let Some((name, token)) = choices.get(dlg.pick) {
+                    let probe = FreeText { id: 0, sheet: self.cur_sheet, x: 0.0, y: 0.0, h: 2.5, text: if dlg.show_name { format!("{name}={token}") } else { token.clone() }, style: Default::default(), w: 0.0, bh: 0.0, vertical: false, owner: dev_id.filter(|_| matches!(dlg.owner, AttrTextOf::Device(_))) };
+                    let v = crate::render::free_text_string(&self.project, &probe);
+                    ui.label(format!("Shows now: {}", if v.trim().is_empty() { "(empty)".to_string() } else { v }));
+                }
+                ui.label("The text follows the attribute: change the value and the drawing shows the new one.");
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!choices.is_empty(), egui::Button::new("Place")).clicked() {
+                        ok = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+            if ok {
+                self.place_attr_text(&dlg);
+            } else if open && !cancel {
+                self.attr_text = Some(dlg);
+            }
+        }
         if let Some(mut dlg) = self.sort_strip.take() {
             use crate::model::StripSort;
             let mut open = true;
@@ -2932,8 +2990,8 @@ pub(crate) struct Resize {
 }
 
 /// The box of a free text on the sheet (as drawn and picked).
-pub(crate) fn text_box(t: &FreeText) -> ([f32; 2], [f32; 2]) {
-    let l = render::free_text_layout(t, &t.text);
+pub(crate) fn text_box(p: &Project, t: &FreeText) -> ([f32; 2], [f32; 2]) {
+    let l = render::free_text_layout(t, &render::free_text_string(p, t));
     (l.lo, l.hi)
 }
 
@@ -2962,7 +3020,7 @@ impl App {
             },
             Some(Sel::Text(id)) => match self.project.texts.get(&id) {
                 Some(t) => {
-                    let (lo, hi) = text_box(t);
+                    let (lo, hi) = text_box(&self.project, t);
                     rect_handles(lo, hi).iter().enumerate().map(|(i, p)| (ResizeWhat::Text(id, i as u8), *p)).collect()
                 }
                 None => vec![],
@@ -3013,7 +3071,7 @@ impl App {
             ResizeWhat::Text(id, i) => {
                 // the box changes, the text wraps in it; its size stays (format bar)
                 let Some(t0) = r.before.texts.get(&id) else { return };
-                let (lo0, hi0) = text_box(t0);
+                let (lo0, hi0) = text_box(&self.project, t0);
                 let fine = [snap(cur[0], 0.5), snap(cur[1], 0.5)];
                 let (lo, hi) = drag_rect(lo0, hi0, i, fine, (t0.h * 1.4).max(1.0));
                 if let Some(t) = self.project.texts.get_mut(&id) {

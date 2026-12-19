@@ -454,7 +454,9 @@ impl App {
                     self.tool = Tool::Text;
                 }
                 planned(ui, "Contour...", "");
-                planned(ui, "Attribute Text...", "");
+                if item(ui, "Attribute Text...", "", has_sheet) {
+                    self.open_attr_text();
+                }
                 planned(ui, "Variant Text...", "");
                 ui.separator();
                 if item(ui, "Connection", &crate::keymap::label(crate::keymap::Cmd::Connect), has_sheet) {

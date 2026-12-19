@@ -3379,6 +3379,10 @@ pub struct FreeText {
     /// Written upwards (turned 90° anticlockwise): (x, y) is where the first line starts
     #[serde(default, skip_serializing_if = "is_false")]
     pub vertical: bool,
+    /// Attribute Text (G93): the device whose `{dev}`, `{function}`, `{article}`,
+    /// `{description}` and `{dattr:Name}` the text shows
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<Id>,
 }
 
 fn is_zero(v: &f32) -> bool {
